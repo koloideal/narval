@@ -11,6 +11,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 add_library(narval_core
     core/src/api/api_catalog.cpp
+    core/src/api/api_import_layout.cpp
     core/src/domain/compatibility.cpp
     core/src/application/fap_inspector.cpp
     core/src/cpu/cpu_engine.cpp
@@ -52,6 +53,7 @@ if(BUILD_TESTING)
 
     add_executable(narval_core_tests
         tests/test_api_catalog.cpp
+        tests/test_api_import_layout.cpp
         tests/test_elf_loader.cpp
         tests/test_guest_memory.cpp
         tests/test_scheduler.cpp

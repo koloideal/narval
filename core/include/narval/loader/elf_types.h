@@ -59,6 +59,7 @@ struct RelocationSectionInfo {
 struct ImportSymbol {
     std::string name;
     std::uint32_t hash = 0;
+    std::uint8_t elf_type = 0;
 };
 
 } // namespace narval

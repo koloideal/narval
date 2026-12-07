@@ -32,6 +32,8 @@ struct ApiSymbolDescription {
     std::uint32_t hash = 0;
     ApiSymbolKind kind = ApiSymbolKind::Function;
     ApiSymbolAvailability availability = ApiSymbolAvailability::Implemented;
+    std::size_t backing_size = 0;
+    std::size_t backing_alignment = 4;
 };
 
 class ApiCatalog {

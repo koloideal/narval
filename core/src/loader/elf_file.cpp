@@ -231,7 +231,7 @@ Result<ElfFile> ElfFile::parse(std::span<const std::byte> bytes) {
     std::unordered_set<std::string> seen_imports;
     for(const auto& symbol : elf.symbols_) {
         if(symbol.is_undefined() && !symbol.name.empty() && seen_imports.insert(symbol.name).second) {
-            elf.imports_.push_back(ImportSymbol{symbol.name, elf_symbol_hash(symbol.name)});
+            elf.imports_.push_back(ImportSymbol{symbol.name, elf_symbol_hash(symbol.name), symbol.type()});
         }
     }
 
