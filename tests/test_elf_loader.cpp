@@ -7,6 +7,7 @@
 #include <narval/domain/symbol_hash.h>
 #include <narval/loader/fap_package.h>
 #include <narval/loader/memory_layout.h>
+#include <narval/loader/relocation_applier.h>
 #include <narval/loader/relocation_plan.h>
 #include <narval/loader/section_loader.h>
 #include <narval/memory/segmented_guest_memory.h>
@@ -209,6 +210,34 @@ TEST(FapInspectorTest, CombinesPackageAndCompatibilityReport) {
 namespace {
 
 
+
+
+TEST(RelocationApplierTest, AppliesAbs32AgainstExternalSymbol) {
+    const auto bytes = make_test_fap();
+    auto package_result = narval::FapPackage::parse(as_span(bytes));
+    ASSERT_TRUE(package_result) << package_result.error().message;
+
+    auto layout_result = narval::MemoryLayoutPlanner::plan(package_result.value().elf, narval::GuestPtr{0x10000000});
+    ASSERT_TRUE(layout_result) << layout_result.error().message;
+    auto plan_result = narval::RelocationPlanner::build(package_result.value().elf);
+    ASSERT_TRUE(plan_result) << plan_result.error().message;
+
+    narval::SegmentedGuestMemory memory;
+    ASSERT_TRUE(narval::SectionLoader::load(package_result.value().elf, layout_result.value(), memory));
+
+    narval::StaticExternalSymbolResolver external;
+    external.add("malloc", narval::GuestPtr{0x40000001});
+    ASSERT_TRUE(narval::RelocationApplier::apply(
+        package_result.value().elf,
+        layout_result.value(),
+        plan_result.value(),
+        memory,
+        external));
+
+    auto patched = memory.read_u32(narval::GuestPtr{0x10000000});
+    ASSERT_TRUE(patched) << patched.error().message;
+    EXPECT_EQ(patched.value(), 0x40004771u);
+}
 
 TEST(SectionLoaderTest, CopiesSectionsThenAppliesFinalPermissions) {
     const auto bytes = make_test_fap();
