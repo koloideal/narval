@@ -29,6 +29,15 @@ public:
         return entries_.erase(handle) != 0;
     }
 
+
+    template<typename T, typename Fn>
+    void for_each(Fn&& callback) const {
+        for(const auto& [handle, entry] : entries_) {
+            if(entry.type != std::type_index(typeid(T))) continue;
+            callback(handle, std::static_pointer_cast<T>(entry.object));
+        }
+    }
+
     std::size_t size() const {
         return entries_.size();
     }

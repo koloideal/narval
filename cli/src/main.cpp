@@ -11,6 +11,14 @@
 #include <narval/loader/memory_layout.h>
 #include <narval/loader/relocation_plan.h>
 #include <narval/memory/segmented_guest_memory.h>
+#include <narval/runtime/runtime_session.h>
+#include <narval/services/furi_service.h>
+#include <narval/services/input_hardware_service.h>
+#include <narval/services/libc_service.h>
+#include <narval/memory/handle_table.h>
+#ifdef NARVAL_WITH_UNICORN
+#include <narval/cpu/unicorn_cpu_engine.h>
+#endif
 #include <sstream>
 #include <string>
 #include <vector>
@@ -275,6 +283,113 @@ int command_load(const std::string& path, ApiResolutionMode mode) {
     }
 }
 
+
+#ifdef NARVAL_WITH_UNICORN
+int command_run(const std::string& path, bool trace) {
+    try {
+        const auto bytes = read_file(path);
+        auto engine_result = narval::UnicornCpuEngine::create();
+        if(!engine_result) {
+            std::cerr << "cpu error: " << engine_result.error().message << '\n';
+            return 5;
+        }
+        auto engine = std::move(engine_result.value());
+
+        ApiCatalog catalog{ApiProfile{"empty-bootstrap", 0, 0}};
+        for(const char* gpio_name : {"gpio_button_up", "gpio_button_down", "gpio_button_right", "gpio_button_left", "gpio_button_ok", "gpio_button_back"}) {
+            narval::ApiSymbolDescription gpio;
+            gpio.name = gpio_name;
+            gpio.kind = narval::ApiSymbolKind::Variable;
+            gpio.availability = narval::ApiSymbolAvailability::Implemented;
+            gpio.backing_size = 8;
+            gpio.backing_alignment = 4;
+            (void)catalog.register_symbol(gpio);
+        }
+        narval::ApiDispatcher dispatcher;
+        dispatcher.set_fallback_handler([](narval::ApiInvocation& invocation) {
+            invocation.set_result_u32(0);
+            return narval::Result<void>::success();
+        });
+        if(trace) {
+            dispatcher.set_trace_sink([](const narval::ApiTraceEvent& event) {
+                std::cout << "api " << event.name
+                          << " r0=0x" << std::hex << event.register_args[0]
+                          << " r1=0x" << std::hex << event.register_args[1]
+                          << " r2=0x" << std::hex << event.register_args[2]
+                          << " r3=0x" << std::hex << event.register_args[3] << std::dec << '\n';
+            });
+        }
+
+        narval::FapLoadOptions load_options;
+        load_options.resolution_mode = ApiResolutionMode::Lenient;
+        auto session_result = narval::RuntimeSession::create(
+            std::span<const std::byte>(bytes.data(), bytes.size()),
+            *engine,
+            engine->memory(),
+            catalog,
+            dispatcher,
+            load_options);
+        if(!session_result) {
+            std::cerr << "load error: " << session_result.error().message << '\n';
+            return 4;
+        }
+        auto session = std::move(session_result.value());
+
+        narval::LibcService libc{session->heap()};
+        auto registered = libc.register_handlers(dispatcher);
+        if(!registered) {
+            std::cerr << "service error: " << registered.error().message << '\n';
+            return 5;
+        }
+
+        narval::HandleTable handles;
+        narval::FuriService furi{handles};
+        registered = furi.register_handlers(dispatcher);
+        if(!registered) {
+            std::cerr << "service error: " << registered.error().message << '\n';
+            return 5;
+        }
+
+        narval::InputHardwareService input_hardware;
+        auto hardware_prepared = input_hardware.prepare(engine->memory(), session->image());
+        if(!hardware_prepared) {
+            std::cerr << "hardware error: " << hardware_prepared.error().message << '\n';
+            return 5;
+        }
+
+        std::cout << "Narval headless run: " << path << '\n';
+        std::uint64_t total_instructions = 0;
+        for(int slice = 0; slice < 20; ++slice) {
+            auto run = session->run_slice(100000);
+            if(!run) {
+                std::cerr << "runtime error: " << run.error().message << '\n';
+                return 6;
+            }
+            total_instructions += run.value().instructions_executed;
+            std::cout << "slice " << slice
+                      << ": status=" << static_cast<int>(run.value().status)
+                      << " instructions=" << run.value().instructions_executed;
+            if(run.value().return_value) std::cout << " return=" << *run.value().return_value;
+            std::cout << '\n';
+
+            if(run.value().status == narval::RuntimeSliceStatus::Finished) {
+                std::cout << "finished, total instructions=" << total_instructions << '\n';
+                return 0;
+            }
+            if(run.value().status == narval::RuntimeSliceStatus::Blocked) {
+                std::cout << "blocked after total instructions=" << total_instructions << '\n';
+                return 0;
+            }
+        }
+        std::cout << "slice budget exhausted, total instructions=" << total_instructions << '\n';
+        return 0;
+    } catch(const std::exception& error) {
+        std::cerr << "error: " << error.what() << '\n';
+        return 2;
+    }
+}
+#endif
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -316,6 +431,23 @@ int main(int argc, char** argv) {
             }
         }
         return command_load(argv[2], mode);
+    }
+    if(command == "run") {
+#ifdef NARVAL_WITH_UNICORN
+        if(argc < 3 || argc > 4) {
+            std::cerr << "error: run requires a FAP path and optional --trace\n";
+            return 2;
+        }
+        const bool trace = argc == 4 && std::string(argv[3]) == "--trace";
+        if(argc == 4 && !trace) {
+            std::cerr << "error: unknown run option '" << argv[3] << "'\n";
+            return 2;
+        }
+        return command_run(argv[2], trace);
+#else
+        std::cerr << "error: run requires NARVAL_WITH_UNICORN=ON\n";
+        return 2;
+#endif
     }
     if(command == "info") {
         if(argc != 3) {
