@@ -13,9 +13,10 @@ namespace narval {
 
 struct FapLoadOptions {
     GuestPtr section_base{0x10000000};
-    GuestPtr api_thunk_base{0x40000000};
-    GuestPtr api_variable_base{0x50000000};
+    GuestPtr api_thunk_base{0x60000000};
+    GuestPtr api_variable_base{0x70000000};
     ApiResolutionMode resolution_mode = ApiResolutionMode::Compatibility;
+    std::size_t section_start_alignment = 1;
 };
 
 struct LoadedFapImage {

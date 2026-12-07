@@ -2,12 +2,29 @@ cmake_minimum_required(VERSION 3.24)
 project(narval VERSION 0.1.0 LANGUAGES CXX)
 
 option(NARVAL_BUILD_CLI "Build the narval desktop CLI" ON)
-option(NARVAL_WITH_UNICORN "Enable the Unicorn CPU adapter when available" OFF)
+option(NARVAL_WITH_UNICORN "Enable the Unicorn CPU adapter" ON)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+
+if(NARVAL_WITH_UNICORN)
+    include(FetchContent)
+    set(UNICORN_ARCH "arm" CACHE STRING "Narval only needs the ARM backend" FORCE)
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build Unicorn statically" FORCE)
+    set(UNICORN_BUILD_TESTS OFF CACHE BOOL "Do not build Unicorn tests" FORCE)
+    set(UNICORN_INSTALL OFF CACHE BOOL "Do not install Unicorn" FORCE)
+    set(UNICORN_FUZZ OFF CACHE BOOL "Do not build Unicorn fuzzers" FORCE)
+    FetchContent_Declare(
+        unicorn
+        GIT_REPOSITORY https://github.com/unicorn-engine/unicorn.git
+        GIT_TAG v2.1.4
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(unicorn)
+endif()
 
 add_library(narval_core
     core/src/api/api_catalog.cpp
@@ -37,6 +54,12 @@ target_include_directories(narval_core
 
 target_compile_features(narval_core PUBLIC cxx_std_20)
 
+if(NARVAL_WITH_UNICORN)
+    target_sources(narval_core PRIVATE core/src/cpu/unicorn_cpu_engine.cpp)
+    target_link_libraries(narval_core PUBLIC unicorn)
+    target_compile_definitions(narval_core PUBLIC NARVAL_WITH_UNICORN=1)
+endif()
+
 if(MSVC)
     target_compile_options(narval_core PRIVATE /W4 /permissive-)
 else()
@@ -59,6 +82,7 @@ if(BUILD_TESTING)
         tests/test_elf_loader.cpp
         tests/test_guest_memory.cpp
         tests/test_scheduler.cpp
+        tests/test_unicorn_cpu_engine.cpp
     )
     target_link_libraries(narval_core_tests PRIVATE narval::core GTest::gtest_main)
     target_compile_options(narval_core_tests PRIVATE -Wall -Wextra -Wpedantic)

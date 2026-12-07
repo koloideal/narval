@@ -1,0 +1,509 @@
+#include <narval/cpu/unicorn_cpu_engine.h>
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <unicorn/arm.h>
+#include <unicorn/unicorn.h>
+#include <utility>
+#include <vector>
+
+namespace narval {
+namespace {
+
+Error unicorn_error(ErrorCode code, const char* operation, uc_err error) {
+    return Error::make(
+        code,
+        std::string(operation) + ": " + uc_strerror(error));
+}
+
+Error validation_error(ErrorCode code, std::string message) {
+    return Error::make(code, std::move(message));
+}
+
+std::uint64_t align_down_page(std::uint64_t value) {
+    return value & ~0xfffull;
+}
+
+std::uint64_t align_up_page(std::uint64_t value) {
+    return (value + 0xfffull) & ~0xfffull;
+}
+
+bool ranges_overlap(std::uint64_t lhs_base, std::uint64_t lhs_end, std::uint64_t rhs_base, std::uint64_t rhs_end) {
+    return lhs_base < rhs_end && rhs_base < lhs_end;
+}
+
+int permission_to_uc(MemoryPermission permissions) {
+    int result = 0;
+    if(has_permission(permissions, MemoryPermission::Read)) result |= UC_PROT_READ;
+    if(has_permission(permissions, MemoryPermission::Write)) result |= UC_PROT_WRITE;
+    if(has_permission(permissions, MemoryPermission::Execute)) result |= UC_PROT_EXEC;
+    return result;
+}
+
+constexpr int general_registers[13] = {
+    UC_ARM_REG_R0,
+    UC_ARM_REG_R1,
+    UC_ARM_REG_R2,
+    UC_ARM_REG_R3,
+    UC_ARM_REG_R4,
+    UC_ARM_REG_R5,
+    UC_ARM_REG_R6,
+    UC_ARM_REG_R7,
+    UC_ARM_REG_R8,
+    UC_ARM_REG_R9,
+    UC_ARM_REG_R10,
+    UC_ARM_REG_R11,
+    UC_ARM_REG_R12,
+};
+
+int fp_register(std::size_t index) {
+    return UC_ARM_REG_S0 + static_cast<int>(index);
+}
+
+class UnicornGuestMemory final : public GuestMemory {
+public:
+    explicit UnicornGuestMemory(uc_engine* uc) : uc_(uc) {}
+
+    Result<void> map(
+        GuestPtr base,
+        std::size_t size,
+        MemoryPermission permissions,
+        std::string name) override {
+        if(size == 0) {
+            return Result<void>::failure(validation_error(ErrorCode::InvalidArgument, "cannot map empty memory region"));
+        }
+        const std::uint64_t end = static_cast<std::uint64_t>(base.value) + size;
+        if(end > 0x100000000ull) {
+            return Result<void>::failure(validation_error(ErrorCode::OutOfBounds, "memory region crosses guest address space end"));
+        }
+        for(const auto& region : regions_) {
+            if(ranges_overlap(base.value, end, region.base.value, region.end())) {
+                return Result<void>::failure(validation_error(
+                    ErrorCode::MemoryConflict,
+                    "memory region overlaps existing region '" + region.name + "'"));
+            }
+        }
+
+        const std::uint64_t aligned_base = align_down_page(base.value);
+        const std::uint64_t aligned_end = align_up_page(end);
+        const uc_err error = uc_mem_map(
+            uc_,
+            aligned_base,
+            aligned_end - aligned_base,
+            permission_to_uc(permissions));
+        if(error != UC_ERR_OK) {
+            return Result<void>::failure(unicorn_error(ErrorCode::MemoryConflict, "uc_mem_map", error));
+        }
+
+        regions_.push_back(RegionRecord{
+            base,
+            size,
+            permissions,
+            std::move(name),
+            static_cast<std::uint32_t>(aligned_base),
+            static_cast<std::size_t>(aligned_end - aligned_base),
+        });
+        return Result<void>::success();
+    }
+
+    Result<void> unmap(GuestPtr base, std::size_t size) override {
+        const auto it = find_region_exact(base, size);
+        if(it == regions_.end()) {
+            return Result<void>::failure(validation_error(
+                ErrorCode::NotFound,
+                "exact memory region is not mapped; partial unmap is not supported"));
+        }
+
+        for(auto other = regions_.begin(); other != regions_.end(); ++other) {
+            if(other == it) continue;
+            if(ranges_overlap(
+                   it->aligned_base,
+                   it->aligned_base + it->aligned_size,
+                   other->base.value,
+                   other->end())) {
+                return Result<void>::failure(validation_error(
+                    ErrorCode::Unsupported,
+                    "cannot unmap a region whose page-aligned range is shared with another region"));
+            }
+        }
+
+        const uc_err error = uc_mem_unmap(uc_, it->aligned_base, it->aligned_size);
+        if(error != UC_ERR_OK) {
+            return Result<void>::failure(unicorn_error(ErrorCode::IoFailure, "uc_mem_unmap", error));
+        }
+        regions_.erase(it);
+        return Result<void>::success();
+    }
+
+    Result<void> protect(GuestPtr base, std::size_t size, MemoryPermission permissions) override {
+        const auto it = find_region_exact(base, size);
+        if(it == regions_.end()) {
+            return Result<void>::failure(validation_error(
+                ErrorCode::NotFound,
+                "exact memory region is not mapped; partial protect is not supported"));
+        }
+
+        const uc_err error = uc_mem_protect(
+            uc_,
+            it->aligned_base,
+            it->aligned_size,
+            permission_to_uc(permissions));
+        if(error != UC_ERR_OK) {
+            return Result<void>::failure(unicorn_error(ErrorCode::PermissionDenied, "uc_mem_protect", error));
+        }
+        it->permissions = permissions;
+        return Result<void>::success();
+    }
+
+    Result<void> write(GuestPtr address, std::span<const std::byte> bytes) override {
+        std::size_t written = 0;
+        while(written < bytes.size()) {
+            const std::uint32_t current = address.value + static_cast<std::uint32_t>(written);
+            RegionRecord* region = find_region_containing(current);
+            if(region == nullptr) {
+                return Result<void>::failure(validation_error(ErrorCode::OutOfBounds, "write to unmapped guest memory"));
+            }
+            if(!has_permission(region->permissions, MemoryPermission::Write)) {
+                return Result<void>::failure(validation_error(
+                    ErrorCode::PermissionDenied,
+                    "write to non-writable region '" + region->name + "'"));
+            }
+
+            const std::size_t offset = static_cast<std::size_t>(current - region->base.value);
+            const std::size_t chunk = std::min(region->size - offset, bytes.size() - written);
+            const uc_err error = uc_mem_write(uc_, current, bytes.data() + written, chunk);
+            if(error != UC_ERR_OK) {
+                return Result<void>::failure(unicorn_error(ErrorCode::IoFailure, "uc_mem_write", error));
+            }
+            written += chunk;
+        }
+        return Result<void>::success();
+    }
+
+    Result<std::vector<std::byte>> read(GuestPtr address, std::size_t size) const override {
+        std::vector<std::byte> output(size);
+        std::size_t read = 0;
+        while(read < size) {
+            const std::uint32_t current = address.value + static_cast<std::uint32_t>(read);
+            const RegionRecord* region = find_region_containing(current);
+            if(region == nullptr) {
+                return Result<std::vector<std::byte>>::failure(
+                    validation_error(ErrorCode::OutOfBounds, "read from unmapped guest memory"));
+            }
+            if(!has_permission(region->permissions, MemoryPermission::Read)) {
+                return Result<std::vector<std::byte>>::failure(validation_error(
+                    ErrorCode::PermissionDenied,
+                    "read from non-readable region '" + region->name + "'"));
+            }
+
+            const std::size_t offset = static_cast<std::size_t>(current - region->base.value);
+            const std::size_t chunk = std::min(region->size - offset, size - read);
+            const uc_err error = uc_mem_read(uc_, current, output.data() + read, chunk);
+            if(error != UC_ERR_OK) {
+                return Result<std::vector<std::byte>>::failure(
+                    unicorn_error(ErrorCode::IoFailure, "uc_mem_read", error));
+            }
+            read += chunk;
+        }
+        return Result<std::vector<std::byte>>::success(std::move(output));
+    }
+
+    Result<void> write_u32(GuestPtr address, std::uint32_t value) override {
+        std::array<std::byte, 4> bytes{};
+        for(std::size_t i = 0; i < bytes.size(); ++i) {
+            bytes[i] = static_cast<std::byte>((value >> (i * 8u)) & 0xffu);
+        }
+        return write(address, bytes);
+    }
+
+    Result<std::uint32_t> read_u32(GuestPtr address) const override {
+        auto bytes = read(address, 4);
+        if(!bytes) {
+            return Result<std::uint32_t>::failure(bytes.error());
+        }
+        std::uint32_t value = 0;
+        for(std::size_t i = 0; i < 4; ++i) {
+            value |= static_cast<std::uint32_t>(bytes.value()[i]) << (i * 8u);
+        }
+        return Result<std::uint32_t>::success(value);
+    }
+
+    bool is_mapped(GuestPtr address) const override {
+        return find_region_containing(address.value) != nullptr;
+    }
+
+    std::vector<MemoryRegion> regions() const override {
+        std::vector<MemoryRegion> result;
+        result.reserve(regions_.size());
+        for(const auto& region : regions_) {
+            result.push_back(MemoryRegion{region.base, region.size, region.permissions, region.name});
+        }
+        return result;
+    }
+
+private:
+    struct RegionRecord {
+        GuestPtr base;
+        std::size_t size = 0;
+        MemoryPermission permissions = MemoryPermission::None;
+        std::string name;
+        std::uint32_t aligned_base = 0;
+        std::size_t aligned_size = 0;
+
+        std::uint64_t end() const {
+            return static_cast<std::uint64_t>(base.value) + size;
+        }
+
+        bool contains(std::uint32_t address) const {
+            return address >= base.value && static_cast<std::uint64_t>(address) < end();
+        }
+    };
+
+    std::vector<RegionRecord>::iterator find_region_exact(GuestPtr base, std::size_t size) {
+        return std::find_if(regions_.begin(), regions_.end(), [&](const RegionRecord& region) {
+            return region.base == base && region.size == size;
+        });
+    }
+
+    RegionRecord* find_region_containing(std::uint32_t address) {
+        for(auto& region : regions_) {
+            if(region.contains(address)) return &region;
+        }
+        return nullptr;
+    }
+
+    const RegionRecord* find_region_containing(std::uint32_t address) const {
+        for(const auto& region : regions_) {
+            if(region.contains(address)) return &region;
+        }
+        return nullptr;
+    }
+
+    uc_engine* uc_;
+    std::vector<RegionRecord> regions_;
+};
+
+
+} // namespace
+
+struct UnicornCpuEngine::Impl {
+    uc_engine* uc = nullptr;
+    std::unique_ptr<UnicornGuestMemory> memory;
+    uc_hook code_hook_handle = 0;
+    std::uint64_t instructions_executed = 0;
+    std::uint32_t last_hook_pc = 0;
+    bool api_thunk_hit = false;
+    std::uint32_t api_thunk_hit_pc = 0;
+    GuestPtr api_thunk_base{0};
+    std::size_t api_thunk_size = 0;
+
+    ~Impl() {
+        if(uc != nullptr) {
+            memory.reset();
+            (void)uc_close(uc);
+        }
+    }
+};
+
+void UnicornCpuEngine::code_hook(uc_engine* uc, std::uint64_t address, std::uint32_t, void* user_data) {
+    auto* impl = static_cast<UnicornCpuEngine::Impl*>(user_data);
+    ++impl->instructions_executed;
+    impl->last_hook_pc = static_cast<std::uint32_t>(address);
+    if(impl->api_thunk_size != 0 &&
+       address >= impl->api_thunk_base.value &&
+       address < static_cast<std::uint64_t>(impl->api_thunk_base.value) + impl->api_thunk_size) {
+        impl->api_thunk_hit = true;
+        impl->api_thunk_hit_pc = static_cast<std::uint32_t>(address);
+        (void)uc_emu_stop(uc);
+    }
+}
+
+UnicornCpuEngine::UnicornCpuEngine() : impl_(std::make_unique<Impl>()) {}
+
+UnicornCpuEngine::~UnicornCpuEngine() = default;
+
+Result<std::unique_ptr<UnicornCpuEngine>> UnicornCpuEngine::create() {
+    std::unique_ptr<UnicornCpuEngine> engine(new UnicornCpuEngine());
+    uc_engine* uc = nullptr;
+    uc_err error = uc_open(UC_ARCH_ARM, static_cast<uc_mode>(UC_MODE_THUMB | UC_MODE_MCLASS), &uc);
+    if(error != UC_ERR_OK) {
+        return Result<std::unique_ptr<UnicornCpuEngine>>::failure(
+            unicorn_error(ErrorCode::IoFailure, "uc_open", error));
+    }
+
+    error = uc_ctl_set_cpu_model(uc, UC_CPU_ARM_CORTEX_M4);
+    if(error != UC_ERR_OK) {
+        const std::string message = uc_strerror(error);
+        (void)uc_close(uc);
+        return Result<std::unique_ptr<UnicornCpuEngine>>::failure(
+            Error::make(ErrorCode::Unsupported, "uc_ctl_set_cpu_model(Cortex-M4): " + message));
+    }
+
+    engine->impl_->uc = uc;
+    engine->impl_->memory = std::make_unique<UnicornGuestMemory>(uc);
+    error = uc_hook_add(
+        uc,
+        &engine->impl_->code_hook_handle,
+        UC_HOOK_CODE,
+        reinterpret_cast<void*>(&UnicornCpuEngine::code_hook),
+        engine->impl_.get(),
+        1,
+        0);
+    if(error != UC_ERR_OK) {
+        const std::string message = uc_strerror(error);
+        (void)uc_close(uc);
+        engine->impl_->uc = nullptr;
+        return Result<std::unique_ptr<UnicornCpuEngine>>::failure(
+            Error::make(ErrorCode::IoFailure, "uc_hook_add(UC_HOOK_CODE): " + message));
+    }
+
+    return Result<std::unique_ptr<UnicornCpuEngine>>::success(std::move(engine));
+}
+
+GuestMemory& UnicornCpuEngine::memory() {
+    return *impl_->memory;
+}
+
+Result<void> UnicornCpuEngine::restore(const CpuContext& context) {
+    for(std::size_t i = 0; i < context.r.size(); ++i) {
+        const uc_err error = uc_reg_write(impl_->uc, general_registers[i], &context.r[i]);
+        if(error != UC_ERR_OK) return Result<void>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_write(general)", error));
+    }
+
+    const std::uint32_t pc = context.pc & ~1u;
+    const std::pair<int, std::uint32_t> core_registers[] = {
+        {UC_ARM_REG_SP, context.sp},
+        {UC_ARM_REG_LR, context.lr},
+        {UC_ARM_REG_PC, pc},
+        {UC_ARM_REG_CPSR, context.cpsr},
+        {UC_ARM_REG_FPSCR, context.fpscr},
+    };
+    for(const auto& [reg, value] : core_registers) {
+        const uc_err error = uc_reg_write(impl_->uc, reg, &value);
+        if(error != UC_ERR_OK) return Result<void>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_write(core)", error));
+    }
+
+    for(std::size_t i = 0; i < context.s.size(); ++i) {
+        const uc_err error = uc_reg_write(impl_->uc, fp_register(i), &context.s[i]);
+        if(error != UC_ERR_OK) return Result<void>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_write(fp)", error));
+    }
+
+    return Result<void>::success();
+}
+
+Result<CpuContext> UnicornCpuEngine::capture() const {
+    CpuContext context;
+    for(std::size_t i = 0; i < context.r.size(); ++i) {
+        const uc_err error = uc_reg_read(impl_->uc, general_registers[i], &context.r[i]);
+        if(error != UC_ERR_OK) {
+            return Result<CpuContext>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_read(general)", error));
+        }
+    }
+
+    const std::pair<int, std::uint32_t*> core_registers[] = {
+        {UC_ARM_REG_SP, &context.sp},
+        {UC_ARM_REG_LR, &context.lr},
+        {UC_ARM_REG_PC, &context.pc},
+        {UC_ARM_REG_CPSR, &context.cpsr},
+        {UC_ARM_REG_FPSCR, &context.fpscr},
+    };
+    for(const auto& [reg, output] : core_registers) {
+        const uc_err error = uc_reg_read(impl_->uc, reg, output);
+        if(error != UC_ERR_OK) {
+            return Result<CpuContext>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_read(core)", error));
+        }
+    }
+    context.pc &= ~1u;
+
+    for(std::size_t i = 0; i < context.s.size(); ++i) {
+        const uc_err error = uc_reg_read(impl_->uc, fp_register(i), &context.s[i]);
+        if(error != UC_ERR_OK) {
+            return Result<CpuContext>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_read(fp)", error));
+        }
+    }
+
+    return Result<CpuContext>::success(std::move(context));
+}
+
+Result<RunOutcome> UnicornCpuEngine::run_slice(RunBudget budget) {
+    if(budget.max_instructions == 0) {
+        return Result<RunOutcome>::failure(
+            validation_error(ErrorCode::InvalidArgument, "run budget must allow at least one instruction"));
+    }
+
+    std::uint32_t start_pc = 0;
+    uc_err error = uc_reg_read(impl_->uc, UC_ARM_REG_PC, &start_pc);
+    if(error != UC_ERR_OK) {
+        return Result<RunOutcome>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_read(pc)", error));
+    }
+    start_pc &= ~1u;
+
+    impl_->instructions_executed = 0;
+    impl_->last_hook_pc = start_pc;
+    impl_->api_thunk_hit = false;
+    impl_->api_thunk_hit_pc = 0;
+
+    const std::uint32_t stop_pc = budget.stop_pc & ~1u;
+    error = uc_emu_start(
+        impl_->uc,
+        start_pc | 1u,
+        budget.has_stop_pc ? stop_pc : 0,
+        0,
+        static_cast<std::size_t>(budget.max_instructions));
+
+    auto captured = capture();
+    RunOutcome outcome;
+    outcome.instructions_executed = impl_->instructions_executed;
+    outcome.pc = captured ? captured.value().pc : impl_->last_hook_pc;
+
+    if(impl_->api_thunk_hit) {
+        outcome.reason = RunStopReason::ApiThunkHit;
+        outcome.pc = impl_->api_thunk_hit_pc;
+        return Result<RunOutcome>::success(outcome);
+    }
+
+    if(error == UC_ERR_OK) {
+        if(budget.has_stop_pc && (outcome.pc & ~1u) == stop_pc) {
+            outcome.reason = RunStopReason::Finished;
+        } else {
+            outcome.reason = RunStopReason::BudgetExhausted;
+        }
+        return Result<RunOutcome>::success(outcome);
+    }
+
+    switch(error) {
+    case UC_ERR_READ_UNMAPPED:
+    case UC_ERR_WRITE_UNMAPPED:
+    case UC_ERR_FETCH_UNMAPPED:
+    case UC_ERR_READ_PROT:
+    case UC_ERR_WRITE_PROT:
+    case UC_ERR_FETCH_PROT:
+    case UC_ERR_READ_UNALIGNED:
+    case UC_ERR_WRITE_UNALIGNED:
+    case UC_ERR_FETCH_UNALIGNED:
+        outcome.reason = RunStopReason::MemoryFault;
+        break;
+    case UC_ERR_INSN_INVALID:
+        outcome.reason = RunStopReason::InvalidInstruction;
+        break;
+    default:
+        outcome.reason = RunStopReason::EngineError;
+        break;
+    }
+    outcome.diagnostic = uc_strerror(error);
+    return Result<RunOutcome>::success(outcome);
+}
+
+Result<void> UnicornCpuEngine::set_api_thunk_region(GuestPtr base, std::size_t size) {
+    const std::uint64_t end = static_cast<std::uint64_t>(base.value) + size;
+    if(end > 0x100000000ull) {
+        return Result<void>::failure(
+            validation_error(ErrorCode::OutOfBounds, "API thunk region crosses guest address space end"));
+    }
+    impl_->api_thunk_base = base;
+    impl_->api_thunk_size = size;
+    return Result<void>::success();
+}
+
+} // namespace narval

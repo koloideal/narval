@@ -45,6 +45,10 @@ Rust не используется в первом skeleton, чтобы не д�
 Если позже будет написан собственный Thumb-2 interpreter, решение можно пересмотреть локально за
 интерфейсом `CpuEngine`.
 
+Unicorn интегрируется через CMake FetchContent, pinned tag `v2.1.4`, только ARM backend
+(`UNICORN_ARCH=arm`); `NARVAL_WITH_UNICORN` по умолчанию ON, но может быть выключен для чистых
+loader/unit builds. Это решение для spike/MVP, не необратимая архитектурная зависимость.
+
 ## 3. Архитектурные зоны ответственности
 
 Не должно быть god object вроде `Emulator`, который знает всё. Есть маленький public facade, но он
@@ -120,6 +124,9 @@ Loader pipeline
 9. Чтение/запись за границами mapped memory — structured error, не silent corruption.
 10. Эмулятор не обязан воспроизводить точные адреса Flipper RAM. Важны ABI и layout, не физический
     адресный план оригинального MCU.
+11. Unicorn-backed memory работает page-granular. Поэтому executable/data regions, требующие разных
+    permissions, должны выделяться с page-separated starts при использовании этого backend. Логический
+    `GuestMemory` интерфейс остаётся byte-exact, даже если backing map округляется до страниц.
 
 Условная guest memory map:
 
@@ -128,17 +135,23 @@ Loader pipeline
 0x10000000  loaded sections (.text/.rodata/.data/.bss)
 0x20000000  guest heap
 0x30000000  guest stacks / execution contexts
-0x40000000  imported API thunks/trampolines
-0x50000000  imported API variables / backing structs
+0x60000000  imported API thunks/trampolines (executable external-RAM window)
+0x70000000  imported API variables / backing structs
 ```
 
 Карта может меняться, но только централизованно в memory layout module.
+Диапазон 0x40000000..0x5fffffff нельзя использовать для executable thunks под Cortex-M/Unicorn:
+это peripheral/XN окно ARM memory map, и fetch там завершается CPU exception.
 
 ### 4.2 ABI и API boundary
 
 1. Target ABI — ARM EABI little-endian, Thumb-2, Cortex-M4, hard-float:
    `-mcpu=cortex-m4 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16`.
 2. Integer/pointer args и возврат следуют AAPCS; hard-float marshalling не упрощаем.
+   `CpuContext.pc` хранит canonical even instruction address; bit0 у imported/exported function
+   pointers остаётся частью function pointer value и снимается только на CPU execution boundary.
+   Unicorn M-class требует Thumb entry start с установленным bit0, но это detail адаптера, а не
+   portable contract runtime.
 3. Variadic functions (`printf`, `snprintf`, `furi_log_print_format`, wrappers) — отдельная зона
    ответственности. Их нельзя «просто пробросить» в host libc.
 4. `%s`, `%p` и подобные форматы должны читать данные из guest memory, а не host memory.
@@ -258,6 +271,8 @@ ViewDispatcher и слабая scheduler-модель у нас являются
    assets без явного решения о license posture.
 2. Чистая реализация по документации/наблюдаемому ABI предпочтительнее для core runtime.
 3. u8g2 и другие third-party компоненты подключаются только после проверки license compatibility.
+   Unicorn distribution содержит GPLv2 text и lineage QEMU; перед публичным/commercial distribution
+   нужен отдельный license decision. Держать adapter строго заменяемым — часть защиты от этого риска.
 4. В репозиторий не коммитятся проприетарные или сомнительные дампы/прошивки/иконки.
 
 ## 8. Compatibility policy

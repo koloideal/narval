@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <narval/cpu/cpu_context.h>
 #include <narval/domain/error.h>
+#include <narval/domain/guest_ptr.h>
+#include <cstddef>
 #include <optional>
 #include <string>
 
@@ -10,6 +12,8 @@ namespace narval {
 
 struct RunBudget {
     std::uint64_t max_instructions = 100000;
+    std::uint32_t stop_pc = 0;
+    bool has_stop_pc = false;
 };
 
 enum class RunStopReason {
@@ -35,6 +39,7 @@ public:
     virtual Result<void> restore(const CpuContext& context) = 0;
     virtual Result<CpuContext> capture() const = 0;
     virtual Result<RunOutcome> run_slice(RunBudget budget) = 0;
+    virtual Result<void> set_api_thunk_region(GuestPtr base, std::size_t size) = 0;
 };
 
 const char* to_string(RunStopReason reason);

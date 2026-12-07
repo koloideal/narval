@@ -1,5 +1,7 @@
 #include <narval/loader/memory_layout.h>
 
+#include <algorithm>
+
 namespace narval {
 namespace {
 
@@ -26,7 +28,10 @@ GuestPtr MemoryLayoutPlan::end_address() const {
     return GuestPtr{base.value + static_cast<std::uint32_t>(span_size)};
 }
 
-Result<MemoryLayoutPlan> MemoryLayoutPlanner::plan(const ElfFile& elf, GuestPtr base) {
+Result<MemoryLayoutPlan> MemoryLayoutPlanner::plan(
+    const ElfFile& elf,
+    GuestPtr base,
+    std::size_t minimum_section_start_alignment) {
     MemoryLayoutPlan plan;
     plan.base = base;
 
@@ -38,8 +43,10 @@ Result<MemoryLayoutPlan> MemoryLayoutPlanner::plan(const ElfFile& elf, GuestPtr 
             continue;
         }
 
-        const std::uint32_t alignment = section.alignment == 0 ? 1 : section.alignment;
-        if(!is_power_of_two(alignment)) {
+        const std::uint32_t section_alignment = section.alignment == 0 ? 1 : section.alignment;
+        const std::size_t alignment = static_cast<std::size_t>(
+            std::max<std::uint64_t>(section_alignment, minimum_section_start_alignment));
+        if(!is_power_of_two(static_cast<std::uint32_t>(alignment))) {
             return Result<MemoryLayoutPlan>::failure(layout_error(
                 "section '" + section.name + "' has non-power-of-two alignment " + std::to_string(alignment)));
         }
@@ -64,7 +71,7 @@ Result<MemoryLayoutPlan> MemoryLayoutPlanner::plan(const ElfFile& elf, GuestPtr 
             section.name,
             GuestPtr{static_cast<std::uint32_t>(cursor)},
             section.size,
-            alignment,
+            static_cast<std::size_t>(alignment),
             permissions,
             section.type == sht_nobits ? SectionLoadSource::ZeroFill : SectionLoadSource::FileBytes,
         });

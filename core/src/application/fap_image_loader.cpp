@@ -43,7 +43,7 @@ Result<LoadedFapImage> FapImageLoader::load(
     }
     FapPackage package = std::move(package_result.value());
 
-    auto layout_result = MemoryLayoutPlanner::plan(package.elf, options.section_base);
+    auto layout_result = MemoryLayoutPlanner::plan(package.elf, options.section_base, options.section_start_alignment);
     if(!layout_result) {
         return Result<LoadedFapImage>::failure(layout_result.error());
     }

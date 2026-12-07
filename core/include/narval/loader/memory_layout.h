@@ -35,7 +35,10 @@ struct MemoryLayoutPlan {
 
 class MemoryLayoutPlanner {
 public:
-    static Result<MemoryLayoutPlan> plan(const ElfFile& elf, GuestPtr base);
+    static Result<MemoryLayoutPlan> plan(
+        const ElfFile& elf,
+        GuestPtr base,
+        std::size_t minimum_section_start_alignment = 1);
 };
 
 const char* to_string(SectionLoadSource source);
