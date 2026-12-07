@@ -1,0 +1,8 @@
+build/
+cmake-build-*/
+.gradle/
+*.user
+*.swp
+*.swo
+.DS_Store
+compile_commands.json

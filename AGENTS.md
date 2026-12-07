@@ -1,0 +1,381 @@
+# Narval — архитектурные правила и инварианты
+
+Narval — runtime для запуска немодифицированных Flipper Zero `.fap` приложений на Android.
+Первый практический фокус — игры и UI-oriented приложения. Аппаратно-зависимые NFC/Sub-GHz/IR/GPIO
+функции в MVP заглушаются корректными «пустыми» backend'ами, а не удаляются из модели.
+
+Этот файл — основной источник архитектурных решений. Перед изменением runtime, loader'а,
+scheduler'а или API-слоя сначала прочитай этот документ. Если решение меняется, обнови файл в том же
+изменении.
+
+## 1. Принципиальная модель
+
+Narval — это **HLE runtime приложений**, а не эмулятор полного железа Flipper и не полная эмуляция
+прошивки.
+
+Мы исполняем настоящий Cortex-M4/Thumb-2 guest code, но реализуем firmware API высокоуровнево на
+host-стороне:
+
+```text
+FAP guest code
+  -> CPU execution engine
+  -> imported firmware API thunk
+  -> Narval API boundary
+  -> host-side firmware services
+```
+
+Полная эмуляция STM32WB55, interrupt/DMA/SPI/radio core и всей прошивки осознанно не является целью
+MVP. Такой путь на порядок дороже и не нужен для запуска простых приложений.
+
+## 2. Технологический стек
+
+```text
+Android UI:      Kotlin + Jetpack Compose, framebuffer через SurfaceView/Canvas
+Runtime core:    C++20
+CPU engine:      сначала Unicorn, но строго за интерфейсом CpuEngine
+Canvas/text:     реализация поведения u8g2/Flipper canvas; шрифты подключаются отдельно
+Build core:      CMake + CTest
+Build Android:   Gradle/Kotlin DSL + Android NDK/CMake
+Desktop debug:   headless CLI на C++
+Tools:           Python только для corpus analysis/generation/regression helpers
+Tests:           GoogleTest/CTest + Python integration/corpus runner
+```
+
+Rust не используется в первом skeleton, чтобы не добавлять лишний FFI поверх Unicorn/JNI/u8g2.
+Если позже будет написан собственный Thumb-2 interpreter, решение можно пересмотреть локально за
+интерфейсом `CpuEngine`.
+
+## 3. Архитектурные зоны ответственности
+
+Не должно быть god object вроде `Emulator`, который знает всё. Есть маленький public facade, но он
+только координирует use cases и не реализует ELF/API/GUI/CPU сам.
+
+### 3.1 Слои
+
+```text
+Adapters
+  cli/                 headless CLI, файловый ввод/вывод, PBM/PNG dump
+  android/             Compose UI, JNI bridge, Android lifecycle/storage/input
+       |
+       v
+Application facade
+  core/application/    install/load/start/stop/input/subscribe use cases
+       |
+       v
+Runtime orchestration
+  core/runtime/        RuntimeSession, guest execution scheduler, continuations
+       |
+       +-------------> core/cpu/       CpuEngine interface, guest CPU context, run slices
+       +-------------> core/memory/    guest address space, heap, handles, typed access
+       +-------------> core/api/       ABI boundary, resolver, profiles, call marshalling
+       +-------------> core/services/  firmware service implementations
+       |
+       v
+Domain / platform-neutral model
+  core/domain/         manifests, symbols, errors, compatibility, value types
+       ^
+       |
+Loader pipeline
+  core/loader/         ELF parser, section model, relocation plan, assets reader
+```
+
+Правило зависимостей:
+
+- `domain` ни от кого не зависит;
+- `loader`, `memory`, `cpu`, `api`, `services` не знают про CLI/Android;
+- `runtime` знает интерфейсы портов, но не конкретный Unicorn, Android или host filesystem;
+- конкретные реализации портов живут в adapters или `core/*/impl` и подключаются composition root'ом;
+- CLI/Android зависят только от application facade и DTO, не копаются внутри CPU/memory.
+
+### 3.2 Основные порты
+
+Интерфейсы являются архитектурными seams. Их нельзя удалять или обходить напрямую без обновления
+этого файла.
+
+- `CpuEngine` — выполнение guest instructions, сохранение/восстановление `CpuContext`, hooks.
+- `GuestMemory` — map/unmap/protect/read/write/allocate guest memory.
+- `ApiResolver` — разрешение import symbols по имени/hash с учётом API profile.
+- `ApiInvoker` / ABI boundary — чтение аргументов, вызов host implementation, запись результата.
+- `Clock` — виртуальное время, tick conversion, timers.
+- `InputSink` — внешние key events.
+- `FramebufferSink` — уведомление UI о новом frame.
+- `LogSink` — structured runtime logs.
+- `VirtualStorageBackend` — backing storage для `/ext` и `/int`.
+- `HardwareBackend` — NFC/Sub-GHz/IR/GPIO и другие периферийные сервисы.
+
+## 4. Ключевые runtime-инварианты
+
+### 4.1 Guest memory
+
+1. Все guest pointers — 32-bit little-endian. В коде используется явный тип `GuestPtr`, а не
+   `uint32_t` «просто число» и не host pointer.
+2. Host pointers никогда не записываются в guest memory.
+3. Opaque host objects передаются гостю как стабильные 32-bit handles из `HandleTable`.
+4. Структуры, которые guest читает напрямую, должны физически лежать в guest memory с точным
+   ARM32 layout, packing, alignment и endianness.
+5. Null page не mapped; null dereference должен диагностироваться сразу.
+6. `.text`/`.rodata`/`.data`/`.bss` имеют разные permissions там, где engine/platform это позволяет.
+7. `.bss` всегда зануляется.
+8. `malloc/calloc/realloc/free` выделяют память только в guest heap.
+9. Чтение/запись за границами mapped memory — structured error, не silent corruption.
+10. Эмулятор не обязан воспроизводить точные адреса Flipper RAM. Важны ABI и layout, не физический
+    адресный план оригинального MCU.
+
+Условная guest memory map:
+
+```text
+0x00000000  null guard, not mapped
+0x10000000  loaded sections (.text/.rodata/.data/.bss)
+0x20000000  guest heap
+0x30000000  guest stacks / execution contexts
+0x40000000  imported API thunks/trampolines
+0x50000000  imported API variables / backing structs
+```
+
+Карта может меняться, но только централизованно в memory layout module.
+
+### 4.2 ABI и API boundary
+
+1. Target ABI — ARM EABI little-endian, Thumb-2, Cortex-M4, hard-float:
+   `-mcpu=cortex-m4 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16`.
+2. Integer/pointer args и возврат следуют AAPCS; hard-float marshalling не упрощаем.
+3. Variadic functions (`printf`, `snprintf`, `furi_log_print_format`, wrappers) — отдельная зона
+   ответственности. Их нельзя «просто пробросить» в host libc.
+4. `%s`, `%p` и подобные форматы должны читать данные из guest memory, а не host memory.
+5. Передача/возврат структур по значению реализуется только после явного ABI rule для конкретного
+   случая.
+6. Импорты бывают функциями **и переменными**. Для переменных нужны backing objects в guest memory.
+7. Неизвестный import не должен молча становиться no-op. Он либо блокирует load, либо явно stubbed
+   и попадает в compatibility report.
+8. API version в manifest — диагностический сигнал и вход для profile selection, но не единственный
+   критерий запуска. Основной критерий — разрешимость и поведенческая поддержка конкретных imports.
+9. `ApiResolver` должен быть profile-aware, даже если изначально поддерживается один профиль.
+10. Реализации API не размещаются внутри resolver. Resolver связывает символ и thunk; host behavior
+    живёт в services.
+
+### 4.3 Scheduler и callbacks
+
+Это центральный инвариант проекта. Его нельзя «временно» заменить блокирующими host threads без
+отдельного архитектурного решения.
+
+1. Не создаём host thread на каждый guest `furi_thread` как базовую модель.
+2. Базовая модель — green threads/execution contexts внутри runtime.
+3. Любой blocking API вызов рассматривается как suspension point:
+   - сохранить guest CPU context;
+   - сохранить continuation/return pc;
+   - пометить execution context blocked;
+   - выйти из CPU execution;
+   - позже записать return value в guest registers и продолжить.
+4. Input callbacks, timer callbacks и thread bodies — отдельные guest execution contexts.
+5. Callback в guest вызывается через явный `GuestCall` механизм: установить args/registers/stack,
+   направить LR на magic return address, выполнить bounded slice, восстановить/завершить context.
+6. Scheduler запускает каждый context ограниченным budget инструкций/времени для кооперативной
+   preemption.
+7. `furi_delay_*` использует virtual time, а не host sleep.
+8. Mutex/semaphore/queue/timer должны быть моделью runtime, а не набором случайных no-op.
+9. В MVP callbacks предполагаются короткими и неблокирующимися, но это ограничение должно быть
+   явно задокументировано и диагностировано.
+10. Nested callbacks/reentrancy должны учитываться в `CpuEngine` contract. Если Unicorn ограничивает
+    nested execution, это инкапсулируется там, а не протекает во всю систему.
+
+### 4.4 Firmware services
+
+1. Services разделены по доменам: core/furi, gui/canvas, storage, notification, hardware.
+2. Service implementation может хранить host state и выдавать guest handles, но не должен знать про
+   CLI/Android.
+3. GUI behavior принадлежит firmware services, а не Android UI. Android только показывает framebuffer
+   и передаёт input.
+4. Первый GUI slice — direct `ViewPort` + `Canvas`; `ViewDispatcher`, scenes и widgets — отдельный
+   более поздний слой.
+5. Framebuffer canonical format: 128×64, 1bpp, page/column ordering как у Flipper/u8g2. На границе
+   UI можно конвертировать, но внутри services формат не должен «плыть».
+6. Notification/audio/vibration API в MVP могут быть no-op только там, где это семантически безопасно,
+   и должны учитываться в compatibility report.
+
+### 4.5 Storage
+
+1. `/ext` и `/int` — virtual namespaces, backed by app-private host storage.
+2. Любой host filesystem adapter обязан jail'ить пути против `../`, symlink escape и absolute-path
+   escape.
+3. `.fapassets` распаковываются в virtual app assets area, совместимую с ожиданиями приложений.
+4. Storage API должен моделировать файлы/директории и ошибки уровня Flipper, а не напрямую торчать
+   host errno наружу.
+
+### 4.6 Hardware
+
+1. Не моделируем аппаратное отсутствие NFC/Sub-GHz/IR как ошибку инициализации: на реальном Flipper
+   эти устройства физически есть.
+2. Default backend — `NullHardware`: устройство существует, но вокруг пусто/ничего не подключено.
+3. Следующий уровень — `ScriptedHardware`: виртуальные карты, сигналы, GPIO replay.
+4. Долгосрочно возможен `FlipperBridge`: проброс hardware operations на реальное устройство. Это не
+   MVP, но seam не должен мешать такому backend'у.
+
+## 5. FAP/ELF facts, которые считаются подтверждёнными
+
+- FAP — 32-bit little-endian relocatable ARM ELF/EABI5 object, обычно `ET_REL`; загрузка идёт по
+  section headers, не по program headers.
+- `.fapmeta` содержит magic `0x52474448`, manifest version, API major/minor, hardware target,
+  stack size, app version, name и optional icon. Текущая supported manifest version в inspected
+  source — 1.
+- `.fapassets` — custom assets archive; loader извлекает его в app assets area.
+- Apps with `stack_size == 0` являются plugins/libraries, а не standalone apps.
+- Entry point вызывается примерно как `int32_t entry(void* args)` после init arrays/static
+  constructors; fini/destructors вызываются при выходе.
+- Импорты разрешаются по GNU-style hash имени: initial `0x1505`, затем `h = h * 33 + c` для каждого
+  byte.
+- Loader должен поддерживать как минимум `R_ARM_ABS32`, `R_ARM_REL32`, `R_ARM_TARGET1`,
+  `R_ARM_CALL`, `R_ARM_THM_PC22`, `R_ARM_THM_JUMP24`, `R_ARM_THM_MOVW_ABS_NC`,
+  `R_ARM_THM_MOVT_ABS`; для сложных Thumb branches нужны trampolines.
+- В реальных FAP встречаются обычные `.rel.*` и иногда custom `.fast.rel.*`. Первый этап может не
+  поддерживать fast relocations, но должен явно распознавать и диагностировать их.
+- Официальный loader требует совпадения API major; minor фактически не участвует в gate. Однако
+  Narval по умолчанию использует compatibility mode по фактическим imports, а strict official gate —
+  отдельным режимом.
+- Последняя проверенная official `api_symbols.csv` имела порядка 4k rows и тысячи функций, но игры
+  обычно используют маленькое подмножество.
+- В анализированном corpus 15 игр было около 262 unique imports. Tetris — порядка 45 imports.
+  Развитие API должно быть corpus-driven, а не «реализуем всё подряд».
+
+## 6. Внешний референс fapemu
+
+Существует desktop Python проект `ZDStudios/Flipper-Zero-Emulator`, компонент `fapemu`:
+
+- использует Unicorn для реального Thumb-2 кода;
+- парсит ELF/manifest/relocations;
+- реализует часть firmware functions на Python;
+- паркует app на blocking `furi_message_queue_get`;
+- вызывает guest draw/input callbacks;
+- заявлено около 180 функций и запуск нескольких простых catalog apps.
+
+Это важный executable specification/test oracle. Перед копированием кода обязательно проверить
+license. Даже если license не позволяет reuse, проект полезен для сравнения архитектурных решений и
+поведения. Narval не должен слепо копировать его ограничения: inline threads, отсутствие полноценного
+ViewDispatcher и слабая scheduler-модель у нас являются архитектурными задачами первого класса.
+
+## 7. Лицензионные ограничения
+
+1. Flipper firmware GPL-лицензирован. Нельзя бездумно копировать реализации `furi`/`gui`, шрифты или
+   assets без явного решения о license posture.
+2. Чистая реализация по документации/наблюдаемому ABI предпочтительнее для core runtime.
+3. u8g2 и другие third-party компоненты подключаются только после проверки license compatibility.
+4. В репозиторий не коммитятся проприетарные или сомнительные дампы/прошивки/иконки.
+
+## 8. Compatibility policy
+
+Compatibility определяется по символам и поведению, не только по `major.minor`.
+
+Уровни:
+
+```text
+Compatible           — все imports реализованы и покрыты поведенческими тестами
+Loadable             — все imports разрешаются, но семантика не полностью подтверждена
+PartiallyCompatible  — часть imports stubbed/missing, запуск возможен экспериментально
+Incompatible         — критические imports отсутствуют или ABI/формат не поддержан
+```
+
+CLI обязан уметь выводить:
+
+- manifest API/version/target/stack;
+- required imports;
+- implemented/stubbed/missing;
+- unsupported relocations/sections;
+- warnings по API profile.
+
+Режимы resolver'а:
+
+- `strict` — максимально близко к официальному loader: major gate + missing imports = load failure;
+- `compatibility` — default: numeric version в основном warning, решают imports/profile;
+- `lenient` — экспериментальный запуск с явными stubs и подробным отчётом.
+
+## 9. Правила изменения кода
+
+1. Не создавать god objects и общий mutable `Context`, через который все ходят ко всем.
+2. Каждый модуль имеет узкий публичный интерфейс. Если интерфейс шире 5–7 операций, сначала подумать,
+   не является ли это несколькими зонами ответственности.
+3. Не допускать circular dependencies между loader/runtime/services/cpu.
+4. Host platform details не проникают ниже application facade/adapters.
+5. Guest/host pointer conversion должен быть явным и проверяемым.
+6. Error handling — structured errors/status, не магические `-1` без контекста.
+7. Новые API реализуются по corpus priority: сначала частые imports реальных FAP.
+8. Для каждой реализуемой группы API нужен минимум unit/integration test или corpus regression case.
+9. Не использовать host threads для скрытия scheduling проблем без архитектурного обсуждения.
+10. Не коммитить secrets, firmware dumps, реальные пользовательские файлы или большие binary corpus.
+11. Комментарии нужны только там, где объясняется неочевидный ABI/layout/scheduler invariant.
+12. Любое изменение инвариантов из этого файла должно обновлять этот файл.
+
+## 10. Этапы реализации
+
+### Stage 0 — foundation
+
+- CMake workspace;
+- core library skeleton;
+- CLI skeleton;
+- structured errors/logging;
+- unit test harness.
+
+### Stage 1 — inspectable loader
+
+- ELF32 parser по section headers;
+- manifest parser;
+- section inventory;
+- undefined/import symbol extraction;
+- GNU hash implementation;
+- `narval info <file.fap>`.
+
+### Stage 2 — memory and relocation planner
+
+- guest memory map;
+- section layout allocation;
+- `.bss` zeroing;
+- relocation parser/planner;
+- missing/unsupported relocation diagnostics;
+- fast relocation detection.
+
+### Stage 3 — CPU spike
+
+- Unicorn adapter за `CpuEngine`;
+- execute simple synthetic Thumb-2 blob;
+- hook API thunk addresses;
+- save/restore context;
+- bounded execution slice.
+
+### Stage 4 — minimal runtime
+
+- API thunk table;
+- hard-float integer/pointer marshalling subset;
+- guest heap allocator;
+- entrypoint invocation;
+- libc memory/string subset;
+- strict/lenient missing import behavior.
+
+### Stage 5 — interactive core
+
+- virtual clock/timers;
+- message queues/mutexes;
+- input callback invocation;
+- main-loop parking/resumption;
+- direct ViewPort/Canvas framebuffer.
+
+### Stage 6 — Android shell
+
+- JNI bridge;
+- Compose app picker/logs/errors;
+- framebuffer renderer;
+- on-screen controls;
+- app-private virtual storage.
+
+Позже: `.fapassets`, storage/flipper_format, icons/font fidelity, ViewDispatcher/widgets,
+notification behavior, hardware backends, profiles и corpus regression matrix.
+
+## 11. Verification
+
+После создания skeleton базовые команды:
+
+```sh
+cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/debug -j
+ctest --test-dir build/debug --output-on-failure
+```
+
+Если команды меняются, этот раздел обновляется. Перед завершением задачи нужно прогнать доступные
+проверки. Для C++ изменений желательно держать код совместимым с ASan/UBSan отдельной debug-сборкой.
