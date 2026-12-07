@@ -43,6 +43,17 @@ Result<LoadedFapImage> FapImageLoader::load(
     }
     FapPackage package = std::move(package_result.value());
 
+    if(options.resolution_mode == ApiResolutionMode::Strict &&
+       package.manifest.api_version.major != catalog.profile().major) {
+        const bool too_old = package.manifest.api_version.major < catalog.profile().major;
+        return Result<LoadedFapImage>::failure(Error::make(
+            ErrorCode::Unsupported,
+            std::string("FAP load: strict API gate rejected application as ") +
+                (too_old ? "too old" : "too new") +
+                " (app major " + std::to_string(package.manifest.api_version.major) +
+                ", profile major " + std::to_string(catalog.profile().major) + ")"));
+    }
+
     auto layout_result = MemoryLayoutPlanner::plan(package.elf, options.section_base, options.section_start_alignment);
     if(!layout_result) {
         return Result<LoadedFapImage>::failure(layout_result.error());

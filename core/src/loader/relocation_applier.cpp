@@ -101,6 +101,71 @@ Result<void> apply_movw_movt(
     return write_u16(memory, place + 2, new_lower);
 }
 
+
+Result<void> apply_thumb_branch(
+    GuestMemory& memory,
+    GuestPtr place,
+    GuestPtr symbol_address,
+    std::uint32_t type) {
+    auto upper_result = read_u16(memory, place);
+    if(!upper_result) return Result<void>::failure(upper_result.error());
+    auto lower_result = read_u16(memory, place + 2);
+    if(!lower_result) return Result<void>::failure(lower_result.error());
+
+    const std::uint16_t hi = upper_result.value();
+    const std::uint16_t lo = lower_result.value();
+    const std::uint32_t sign = (hi >> 10u) & 1u;
+    const std::uint32_t j1_initial = (lo >> 13u) & 1u;
+    const std::uint32_t j2_initial = (lo >> 11u) & 1u;
+    const std::uint32_t i1_initial = (j1_initial ^ sign) ^ 1u;
+    const std::uint32_t i2_initial = (j2_initial ^ sign) ^ 1u;
+    const std::uint32_t imm10_initial = hi & 0x3ffu;
+    const std::uint32_t imm11_initial = lo & 0x7ffu;
+
+    std::int32_t encoded_offset = static_cast<std::int32_t>(
+        (sign << 24u) |
+        (i1_initial << 23u) |
+        (i2_initial << 22u) |
+        (imm10_initial << 12u) |
+        (imm11_initial << 1u));
+    if((encoded_offset & 0x01000000) != 0) encoded_offset -= 0x02000000;
+
+    const bool to_thumb = (symbol_address.value & 1u) != 0;
+    const bool is_call = type == 10; // R_ARM_THM_PC22 / R_ARM_THM_CALL
+    std::uint32_t blx_bit = 1u << 12u;
+
+    std::int64_t offset = static_cast<std::int64_t>(encoded_offset) +
+        static_cast<std::int64_t>(symbol_address.value) -
+        static_cast<std::int64_t>(place.value);
+    if(!to_thumb && is_call) {
+        blx_bit = 0;
+        offset = (offset + 3) & ~std::int64_t{3};
+    }
+
+    if(!to_thumb || offset >= 0x1000000 || offset < -0x1000000) {
+        return Result<void>::failure(Error::make(
+            ErrorCode::Unimplemented,
+            "relocation apply: Thumb branch requires a trampoline or ARM-mode target support"));
+    }
+
+    const std::uint32_t final_sign = (static_cast<std::uint32_t>(offset) >> 24u) & 1u;
+    const std::uint32_t i1 = (static_cast<std::uint32_t>(offset) >> 23u) & 1u;
+    const std::uint32_t i2 = (static_cast<std::uint32_t>(offset) >> 22u) & 1u;
+    const std::uint32_t j1 = final_sign ^ (i1 ^ 1u);
+    const std::uint32_t j2 = final_sign ^ (i2 ^ 1u);
+    const std::uint32_t imm10 = (static_cast<std::uint32_t>(offset) >> 12u) & 0x3ffu;
+    const std::uint32_t imm11 = (static_cast<std::uint32_t>(offset) >> 1u) & 0x7ffu;
+
+    const auto new_hi = static_cast<std::uint16_t>(
+        (hi & 0xf800u) | (final_sign << 10u) | imm10);
+    const auto new_lo = static_cast<std::uint16_t>(
+        (lo & 0xc000u) | (j1 << 13u) | blx_bit | (j2 << 11u) | imm11);
+
+    auto upper_write = write_u16(memory, place, new_hi);
+    if(!upper_write) return upper_write;
+    return write_u16(memory, place + 2, new_lo);
+}
+
 } // namespace
 
 void StaticExternalSymbolResolver::add(std::string name, GuestPtr address) {
@@ -163,9 +228,8 @@ Result<void> RelocationApplier::apply(
         case 10: // R_ARM_THM_PC22
         case 28: // R_ARM_CALL
         case 30: // R_ARM_THM_JUMP24
-            return Result<void>::failure(Error::make(
-                ErrorCode::Unimplemented,
-                "relocation apply: Thumb/ARM branch relocations are parsed but not applied yet"));
+            applied = apply_thumb_branch(memory, place, symbol_address.value(), entry.type);
+            break;
         default:
             return Result<void>::failure(Error::make(
                 ErrorCode::Unsupported,

@@ -74,7 +74,9 @@ void write_section_header(
     put_u32(bytes, base + 36, entry_size);
 }
 
-std::vector<std::byte> make_test_fap() {
+std::vector<std::byte> make_test_fap(
+    std::uint32_t relocation_type = 2,
+    std::vector<std::byte> text = {std::byte{0x70}, std::byte{0x47}, std::byte{0}, std::byte{0}}) {
     constexpr std::size_t section_count = 7;
     std::vector<std::byte> bytes(52, std::byte{0});
 
@@ -87,7 +89,6 @@ std::vector<std::byte> make_test_fap() {
     bytes[6] = std::byte{1}; // current version
     bytes[8] = std::byte{5}; // EABI version
 
-    const std::vector<std::byte> text{std::byte{0x70}, std::byte{0x47}, std::byte{0}, std::byte{0}};
     const std::size_t text_offset = append_bytes(bytes, text, 4);
 
     std::vector<std::byte> manifest(85, std::byte{0});
@@ -119,7 +120,7 @@ std::vector<std::byte> make_test_fap() {
 
     std::vector<std::byte> rel(8, std::byte{0});
     put_u32(rel, 0, 0); // patch start of .text
-    put_u32(rel, 4, (1u << 8u) | 2u); // symbol 1, R_ARM_ABS32
+    put_u32(rel, 4, (1u << 8u) | relocation_type);
     const std::size_t rel_offset = append_bytes(bytes, rel, 4);
 
     const std::string shstrtab_text("\0.text\0.fapmeta\0.symtab\0.strtab\0.rel.text\0.shstrtab\0", 52);
@@ -321,6 +322,96 @@ TEST(RelocationPlannerTest, ParsesSyntheticAbs32Entry) {
     EXPECT_TRUE(plan.entries[0].supported);
     EXPECT_EQ(plan.unsupported_count(), 0u);
     EXPECT_EQ(plan.error_count(), 0u);
+}
+
+
+TEST(RelocationApplierTest, AppliesDirectThumbBranchRelocation) {
+    const std::vector<std::byte> branch_template{
+        std::byte{0x00}, std::byte{0xf0},
+        std::byte{0x00}, std::byte{0xf8},
+    };
+    const auto bytes = make_test_fap(10, branch_template);
+    auto package_result = narval::FapPackage::parse(as_span(bytes));
+    ASSERT_TRUE(package_result) << package_result.error().message;
+
+    auto layout_result = narval::MemoryLayoutPlanner::plan(package_result.value().elf, narval::GuestPtr{0x10000000});
+    ASSERT_TRUE(layout_result) << layout_result.error().message;
+    auto plan_result = narval::RelocationPlanner::build(package_result.value().elf);
+    ASSERT_TRUE(plan_result) << plan_result.error().message;
+
+    narval::SegmentedGuestMemory memory;
+    ASSERT_TRUE(narval::SectionLoader::load(package_result.value().elf, layout_result.value(), memory));
+
+    narval::StaticExternalSymbolResolver external;
+    external.add("malloc", narval::GuestPtr{0x10002001});
+    ASSERT_TRUE(narval::RelocationApplier::apply(
+        package_result.value().elf,
+        layout_result.value(),
+        plan_result.value(),
+        memory,
+        external));
+
+    auto patched = memory.read(narval::GuestPtr{0x10000000}, 4);
+    ASSERT_TRUE(patched) << patched.error().message;
+    const std::uint16_t hi = static_cast<std::uint16_t>(patched.value()[0]) |
+        static_cast<std::uint16_t>(static_cast<std::uint16_t>(patched.value()[1]) << 8u);
+    const std::uint16_t lo = static_cast<std::uint16_t>(patched.value()[2]) |
+        static_cast<std::uint16_t>(static_cast<std::uint16_t>(patched.value()[3]) << 8u);
+    const std::uint32_t sign = (hi >> 10u) & 1u;
+    const std::uint32_t j1 = (lo >> 13u) & 1u;
+    const std::uint32_t j2 = (lo >> 11u) & 1u;
+    const std::uint32_t i1 = (j1 ^ sign) ^ 1u;
+    const std::uint32_t i2 = (j2 ^ sign) ^ 1u;
+    const std::uint32_t decoded =
+        (sign << 24u) | (i1 << 23u) | (i2 << 22u) |
+        ((hi & 0x3ffu) << 12u) | ((lo & 0x7ffu) << 1u);
+    EXPECT_EQ(decoded, 0x2000u);
+}
+
+TEST(RelocationApplierTest, RejectsOutOfRangeThumbBranchUntilTrampolinesExist) {
+    const std::vector<std::byte> branch_template{
+        std::byte{0x00}, std::byte{0xf0},
+        std::byte{0x00}, std::byte{0xf8},
+    };
+    const auto bytes = make_test_fap(10, branch_template);
+    auto package_result = narval::FapPackage::parse(as_span(bytes));
+    ASSERT_TRUE(package_result) << package_result.error().message;
+
+    auto layout_result = narval::MemoryLayoutPlanner::plan(package_result.value().elf, narval::GuestPtr{0x10000000});
+    ASSERT_TRUE(layout_result) << layout_result.error().message;
+    auto plan_result = narval::RelocationPlanner::build(package_result.value().elf);
+    ASSERT_TRUE(plan_result) << plan_result.error().message;
+
+    narval::SegmentedGuestMemory memory;
+    ASSERT_TRUE(narval::SectionLoader::load(package_result.value().elf, layout_result.value(), memory));
+
+    narval::StaticExternalSymbolResolver external;
+    external.add("malloc", narval::GuestPtr{0x50000001});
+    const auto applied = narval::RelocationApplier::apply(
+        package_result.value().elf,
+        layout_result.value(),
+        plan_result.value(),
+        memory,
+        external);
+    ASSERT_FALSE(applied);
+    EXPECT_EQ(applied.error().code, narval::ErrorCode::Unimplemented);
+}
+
+TEST(FapImageLoaderTest, StrictModeAppliesOfficialMajorGate) {
+    const auto bytes = make_test_fap();
+    narval::ApiCatalog catalog{narval::ApiProfile{"test", 86, 0}};
+    narval::ApiSymbolDescription malloc;
+    malloc.name = "malloc";
+    malloc.kind = narval::ApiSymbolKind::Function;
+    malloc.availability = narval::ApiSymbolAvailability::Implemented;
+    ASSERT_TRUE(catalog.register_symbol(malloc));
+
+    narval::SegmentedGuestMemory memory;
+    narval::FapLoadOptions options;
+    options.resolution_mode = narval::ApiResolutionMode::Strict;
+    const auto image = narval::FapImageLoader::load(as_span(bytes), memory, catalog, options);
+    ASSERT_FALSE(image);
+    EXPECT_EQ(image.error().code, narval::ErrorCode::Unsupported);
 }
 
 } // namespace
