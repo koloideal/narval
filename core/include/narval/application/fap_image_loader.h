@@ -34,6 +34,7 @@ public:
         GuestMemory& memory,
         const ApiCatalog& catalog,
         const FapLoadOptions& options);
+    static void unload(LoadedFapImage& image, GuestMemory& memory);
 };
 
 } // namespace narval

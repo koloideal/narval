@@ -28,6 +28,8 @@ endif()
 
 add_library(narval_core
     core/src/api/api_catalog.cpp
+    core/src/api/api_dispatcher.cpp
+    core/src/api/api_invocation.cpp
     core/src/api/api_import_resolver.cpp
     core/src/api/api_import_layout.cpp
     core/src/domain/compatibility.cpp
@@ -42,6 +44,7 @@ add_library(narval_core
     core/src/loader/section_loader.cpp
     core/src/memory/guest_heap.cpp
     core/src/memory/segmented_guest_memory.cpp
+    core/src/runtime/runtime_session.cpp
     core/src/runtime/scheduler.cpp
     core/src/services/service_registry.cpp
 )

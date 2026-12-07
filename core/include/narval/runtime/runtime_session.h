@@ -1,0 +1,99 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <narval/api/api_dispatcher.h>
+#include <narval/application/fap_image_loader.h>
+#include <narval/cpu/cpu_context.h>
+#include <narval/cpu/cpu_engine.h>
+#include <narval/domain/error.h>
+#include <narval/memory/guest_heap.h>
+#include <optional>
+#include <span>
+
+namespace narval {
+
+struct RuntimeMemoryOptions {
+    GuestPtr heap_base{0x20000000};
+    std::size_t heap_size = 1024 * 1024;
+    GuestPtr stack_base{0x30000000};
+    std::size_t minimum_stack_size = 4096;
+    std::uint32_t magic_return_pc = 0x00008000;
+};
+
+enum class RuntimeSliceStatus {
+    Suspended,
+    Blocked,
+    Finished,
+    Failed,
+};
+
+struct RuntimeSliceResult {
+    RuntimeSliceStatus status = RuntimeSliceStatus::Failed;
+    std::uint64_t instructions_executed = 0;
+    std::optional<std::uint32_t> return_value;
+    std::optional<WaitDescriptor> wait;
+    std::optional<std::string> diagnostic;
+};
+
+class RuntimeSession {
+public:
+    static Result<std::unique_ptr<RuntimeSession>> create(
+        std::span<const std::byte> fap_bytes,
+        CpuEngine& cpu,
+        GuestMemory& memory,
+        const ApiCatalog& catalog,
+        const ApiDispatcher& dispatcher,
+        FapLoadOptions load_options = {},
+        RuntimeMemoryOptions memory_options = {},
+        GuestPtr entry_args = GuestPtr{0});
+
+    ~RuntimeSession();
+
+    RuntimeSession(const RuntimeSession&) = delete;
+    RuntimeSession& operator=(const RuntimeSession&) = delete;
+
+    Result<RuntimeSliceResult> run_slice(std::uint64_t max_instructions);
+    Result<void> wake_blocked();
+
+    const LoadedFapImage& image() const;
+    GuestHeap& heap();
+    bool finished() const;
+    bool blocked() const;
+
+private:
+    RuntimeSession(
+        LoadedFapImage image,
+        GuestHeap heap,
+        GuestPtr stack_base,
+        std::size_t stack_size,
+        CpuEngine& cpu,
+        GuestMemory& memory,
+        const ApiDispatcher& dispatcher,
+        RuntimeMemoryOptions memory_options,
+        GuestPtr entry_args);
+
+    CpuContext make_initial_context() const;
+    void mark_failed(std::string diagnostic);
+
+    LoadedFapImage image_;
+    GuestHeap heap_;
+    GuestPtr stack_base_;
+    std::size_t stack_size_ = 0;
+    CpuEngine* cpu_;
+    GuestMemory* memory_;
+    const ApiDispatcher* dispatcher_;
+    RuntimeMemoryOptions memory_options_;
+    GuestPtr entry_args_;
+
+    CpuContext context_;
+    bool started_ = false;
+    bool finished_ = false;
+    bool blocked_ = false;
+    bool failed_ = false;
+    WaitDescriptor blocked_wait_{};
+    std::uint32_t blocked_result_ = 0;
+    std::string failure_diagnostic_;
+};
+
+} // namespace narval

@@ -129,4 +129,9 @@ Result<LoadedFapImage> FapImageLoader::load(
     });
 }
 
+
+void FapImageLoader::unload(LoadedFapImage& image, GuestMemory& memory) {
+    unload_image(memory, image.memory_layout, image.api_import_plan);
+}
+
 } // namespace narval
