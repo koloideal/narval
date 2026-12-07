@@ -8,6 +8,7 @@
 #include <narval/cpu/cpu_engine.h>
 #include <narval/domain/error.h>
 #include <narval/memory/guest_heap.h>
+#include <narval/runtime/guest_work_queue.h>
 #include <optional>
 #include <span>
 
@@ -19,6 +20,8 @@ struct RuntimeMemoryOptions {
     GuestPtr stack_base{0x30000000};
     std::size_t minimum_stack_size = 4096;
     std::uint32_t magic_return_pc = 0x00008000;
+    GuestPtr callback_stack_base{0x30010000};
+    std::size_t callback_stack_size = 4096;
 };
 
 enum class RuntimeSliceStatus {
@@ -32,6 +35,7 @@ struct RuntimeSliceResult {
     RuntimeSliceStatus status = RuntimeSliceStatus::Failed;
     std::uint64_t instructions_executed = 0;
     std::optional<std::uint32_t> return_value;
+    std::optional<std::uint32_t> result_when_woken;
     std::optional<WaitDescriptor> wait;
     std::optional<std::string> diagnostic;
 };
@@ -54,6 +58,8 @@ public:
     RuntimeSession& operator=(const RuntimeSession&) = delete;
 
     Result<RuntimeSliceResult> run_slice(std::uint64_t max_instructions);
+    Result<bool> pump_guest_work(std::uint64_t max_instructions);
+    void set_guest_work_queue(GuestWorkQueue& queue);
     Result<void> wake_blocked();
 
     const LoadedFapImage& image() const;
@@ -74,6 +80,7 @@ private:
         GuestPtr entry_args);
 
     CpuContext make_initial_context() const;
+    Result<RuntimeSliceResult> execute_context(CpuContext& context, std::uint64_t max_instructions);
     void mark_failed(std::string diagnostic);
 
     LoadedFapImage image_;
@@ -83,6 +90,7 @@ private:
     CpuEngine* cpu_;
     GuestMemory* memory_;
     const ApiDispatcher* dispatcher_;
+    GuestWorkQueue* work_queue_ = nullptr;
     RuntimeMemoryOptions memory_options_;
     GuestPtr entry_args_;
 

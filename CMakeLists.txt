@@ -45,9 +45,11 @@ add_library(narval_core
     core/src/memory/guest_heap.cpp
     core/src/memory/guest_string.cpp
     core/src/memory/segmented_guest_memory.cpp
+    core/src/runtime/guest_work_queue.cpp
     core/src/runtime/runtime_session.cpp
     core/src/runtime/scheduler.cpp
     core/src/services/furi_service.cpp
+    core/src/services/gui_service.cpp
     core/src/services/input_hardware_service.cpp
     core/src/services/libc_service.cpp
     core/src/services/service_registry.cpp

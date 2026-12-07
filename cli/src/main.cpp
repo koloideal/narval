@@ -13,7 +13,9 @@
 #include <narval/memory/segmented_guest_memory.h>
 #include <narval/runtime/runtime_session.h>
 #include <narval/services/furi_service.h>
+#include <narval/services/gui_service.h>
 #include <narval/services/input_hardware_service.h>
+#include <narval/runtime/guest_work_queue.h>
 #include <narval/services/libc_service.h>
 #include <narval/memory/handle_table.h>
 #ifdef NARVAL_WITH_UNICORN
@@ -284,6 +286,22 @@ int command_load(const std::string& path, ApiResolutionMode mode) {
 }
 
 
+
+void write_pbm(const narval::MonoFramebuffer& framebuffer, const std::string& path) {
+    std::ofstream out(path, std::ios::binary);
+    out << "P4\n128 64\n";
+    for(std::uint32_t y = 0; y < narval::MonoFramebuffer::height; ++y) {
+        for(std::uint32_t byte_x = 0; byte_x < 16; ++byte_x) {
+            std::uint8_t packed = 0;
+            for(std::uint32_t bit = 0; bit < 8; ++bit) {
+                const std::uint32_t x = byte_x * 8 + bit;
+                if(framebuffer.pixel(x, y)) packed |= static_cast<std::uint8_t>(0x80u >> bit);
+            }
+            out.put(static_cast<char>(packed));
+        }
+    }
+}
+
 #ifdef NARVAL_WITH_UNICORN
 int command_run(const std::string& path, bool trace) {
     try {
@@ -350,6 +368,15 @@ int command_run(const std::string& path, bool trace) {
             return 5;
         }
 
+        narval::GuestWorkQueue guest_work;
+        narval::GuiService gui{handles, guest_work};
+        registered = gui.register_handlers(dispatcher);
+        if(!registered) {
+            std::cerr << "service error: " << registered.error().message << '\n';
+            return 5;
+        }
+        session->set_guest_work_queue(guest_work);
+
         narval::InputHardwareService input_hardware;
         auto hardware_prepared = input_hardware.prepare(engine->memory(), session->image());
         if(!hardware_prepared) {
@@ -359,8 +386,8 @@ int command_run(const std::string& path, bool trace) {
 
         std::cout << "Narval headless run: " << path << '\n';
         std::uint64_t total_instructions = 0;
-        for(int slice = 0; slice < 20; ++slice) {
-            auto run = session->run_slice(100000);
+        for(int slice = 0; slice < 60; ++slice) {
+            auto run = session->run_slice(20000);
             if(!run) {
                 std::cerr << "runtime error: " << run.error().message << '\n';
                 return 6;
@@ -380,6 +407,29 @@ int command_run(const std::string& path, bool trace) {
                 std::cout << "blocked after total instructions=" << total_instructions << '\n';
                 return 0;
             }
+
+            for(int work_index = 0; work_index < 8; ++work_index) {
+                auto pumped = session->pump_guest_work(50000);
+                if(!pumped) {
+                    std::cerr << "callback error: " << pumped.error().message << '\n';
+                    return 7;
+                }
+                if(!pumped.value()) break;
+            }
+
+            furi.advance_ticks(10);
+            for(const auto& expired : furi.collect_expired_timers()) {
+                narval::GuestWorkItem item;
+                item.function = narval::GuestPtr{expired.callback};
+                item.args = {expired.context, 0, 0, 0};
+                item.arg_count = 1;
+                item.debug_name = "furi-timer";
+                guest_work.push(std::move(item));
+            }
+        }
+        if(const char* framebuffer_out = std::getenv("NARVAL_FB_OUT")) {
+            write_pbm(gui.framebuffer(), framebuffer_out);
+            std::cout << "framebuffer written to " << framebuffer_out << '\n';
         }
         std::cout << "slice budget exhausted, total instructions=" << total_instructions << '\n';
         return 0;

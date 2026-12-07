@@ -1,6 +1,8 @@
 #include <narval/runtime/runtime_session.h>
 
 #include <algorithm>
+#include <iomanip>
+#include <sstream>
 
 namespace narval {
 namespace {
@@ -11,6 +13,12 @@ std::size_t align_up_size(std::size_t value, std::size_t alignment) {
 
 Error runtime_error(ErrorCode code, std::string message) {
     return Error::make(code, "runtime: " + std::move(message));
+}
+
+std::string hex32(std::uint32_t value) {
+    std::ostringstream out;
+    out << "0x" << std::hex << value;
+    return out.str();
 }
 
 } // namespace
@@ -60,10 +68,23 @@ Result<std::unique_ptr<RuntimeSession>> RuntimeSession::create(
         return Result<std::unique_ptr<RuntimeSession>>::failure(stack_mapped.error());
     }
 
+    auto callback_stack_mapped = memory.map(
+        memory_options.callback_stack_base,
+        memory_options.callback_stack_size,
+        MemoryPermission::Read | MemoryPermission::Write,
+        "guest-callback-stack");
+    if(!callback_stack_mapped) {
+        (void)memory.unmap(memory_options.stack_base, stack_size);
+        (void)memory.unmap(memory_options.heap_base, memory_options.heap_size);
+        FapImageLoader::unload(image, memory);
+        return Result<std::unique_ptr<RuntimeSession>>::failure(callback_stack_mapped.error());
+    }
+
     auto thunk_region = cpu.set_api_thunk_region(
         image.api_import_plan.thunk_base,
         image.api_import_plan.thunk_span_size);
     if(!thunk_region) {
+        (void)memory.unmap(memory_options.callback_stack_base, memory_options.callback_stack_size);
         (void)memory.unmap(memory_options.stack_base, stack_size);
         (void)memory.unmap(memory_options.heap_base, memory_options.heap_size);
         FapImageLoader::unload(image, memory);
@@ -104,40 +125,19 @@ RuntimeSession::RuntimeSession(
 
 RuntimeSession::~RuntimeSession() {
     if(memory_ == nullptr) return;
+    (void)memory_->unmap(memory_options_.callback_stack_base, memory_options_.callback_stack_size);
     (void)memory_->unmap(stack_base_, stack_size_);
     (void)memory_->unmap(heap_.base(), heap_.size());
     FapImageLoader::unload(image_, *memory_);
 }
 
-Result<RuntimeSliceResult> RuntimeSession::run_slice(std::uint64_t max_instructions) {
-    if(failed_) {
-        return Result<RuntimeSliceResult>::failure(runtime_error(ErrorCode::InvalidArgument, failure_diagnostic_));
-    }
-    if(max_instructions == 0) {
-        return Result<RuntimeSliceResult>::failure(runtime_error(ErrorCode::InvalidArgument, "run slice requires non-zero instruction budget"));
-    }
-
+Result<RuntimeSliceResult> RuntimeSession::execute_context(CpuContext& context, std::uint64_t max_instructions) {
     RuntimeSliceResult result;
-    if(finished_) {
-        result.status = RuntimeSliceStatus::Finished;
-        result.return_value = context_.r[0];
-        return Result<RuntimeSliceResult>::success(result);
-    }
-    if(blocked_) {
-        result.status = RuntimeSliceStatus::Blocked;
-        result.wait = blocked_wait_;
-        return Result<RuntimeSliceResult>::success(result);
-    }
-
-    if(!started_) {
-        context_ = make_initial_context();
-        started_ = true;
-    }
-
     std::uint64_t remaining = max_instructions;
     std::uint64_t executed_total = 0;
-    for(std::size_t dispatch_count = 0; dispatch_count < 1024 && remaining != 0; ++dispatch_count) {
-        auto restored = cpu_->restore(context_);
+
+    while(remaining != 0) {
+        auto restored = cpu_->restore(context);
         if(!restored) return Result<RuntimeSliceResult>::failure(restored.error());
 
         RunBudget budget;
@@ -149,7 +149,7 @@ Result<RuntimeSliceResult> RuntimeSession::run_slice(std::uint64_t max_instructi
 
         auto captured = cpu_->capture();
         if(!captured) return Result<RuntimeSliceResult>::failure(captured.error());
-        context_ = captured.value();
+        context = captured.value();
         executed_total += run.value().instructions_executed;
         if(run.value().instructions_executed <= remaining) {
             remaining -= run.value().instructions_executed;
@@ -158,10 +158,9 @@ Result<RuntimeSliceResult> RuntimeSession::run_slice(std::uint64_t max_instructi
         }
 
         if(run.value().reason == RunStopReason::Finished) {
-            finished_ = true;
             result.status = RuntimeSliceStatus::Finished;
             result.instructions_executed = executed_total;
-            result.return_value = context_.r[0];
+            result.return_value = context.r[0];
             return Result<RuntimeSliceResult>::success(result);
         }
         if(run.value().reason == RunStopReason::BudgetExhausted) {
@@ -170,42 +169,110 @@ Result<RuntimeSliceResult> RuntimeSession::run_slice(std::uint64_t max_instructi
             return Result<RuntimeSliceResult>::success(result);
         }
         if(run.value().reason != RunStopReason::ApiThunkHit) {
-            mark_failed(
+            const std::string diagnostic =
                 std::string("guest execution stopped: ") + to_string(run.value().reason) +
-                " at pc 0x" + std::to_string(run.value().pc) +
-                (run.value().diagnostic ? " (" + *run.value().diagnostic + ")" : ""));
-            return Result<RuntimeSliceResult>::failure(runtime_error(ErrorCode::IoFailure, failure_diagnostic_));
+                " at pc " + hex32(run.value().pc) +
+                (run.value().diagnostic ? " (" + *run.value().diagnostic + ")" : "");
+            return Result<RuntimeSliceResult>::failure(runtime_error(ErrorCode::IoFailure, diagnostic));
         }
 
         auto dispatched = dispatcher_->dispatch(
             image_.api_import_plan,
             GuestPtr{run.value().pc},
-            context_,
+            context,
             *memory_);
-        if(!dispatched) {
-            mark_failed(dispatched.error().message);
-            return Result<RuntimeSliceResult>::failure(dispatched.error());
-        }
+        if(!dispatched) return Result<RuntimeSliceResult>::failure(dispatched.error());
 
         if(dispatched.value().block_requested) {
-            blocked_ = true;
-            blocked_wait_ = *dispatched.value().wait;
-            blocked_result_ = dispatched.value().result_when_woken;
             result.status = RuntimeSliceStatus::Blocked;
             result.instructions_executed = executed_total;
-            result.wait = blocked_wait_;
-            return Result<RuntimeSliceResult>::success(result);
-        }
-
-        if(remaining == 0) {
-            result.status = RuntimeSliceStatus::Suspended;
-            result.instructions_executed = executed_total;
+            result.wait = *dispatched.value().wait;
+            result.result_when_woken = dispatched.value().result_when_woken;
             return Result<RuntimeSliceResult>::success(result);
         }
     }
 
-    mark_failed("API dispatch limit exceeded in one runtime slice");
-    return Result<RuntimeSliceResult>::failure(runtime_error(ErrorCode::IoFailure, failure_diagnostic_));
+    result.status = RuntimeSliceStatus::Suspended;
+    result.instructions_executed = executed_total;
+    return Result<RuntimeSliceResult>::success(result);
+}
+
+Result<RuntimeSliceResult> RuntimeSession::run_slice(std::uint64_t max_instructions) {
+    if(failed_) {
+        return Result<RuntimeSliceResult>::failure(runtime_error(ErrorCode::InvalidArgument, failure_diagnostic_));
+    }
+    if(max_instructions == 0) {
+        return Result<RuntimeSliceResult>::failure(runtime_error(ErrorCode::InvalidArgument, "run slice requires non-zero instruction budget"));
+    }
+
+    RuntimeSliceResult immediate;
+    if(finished_) {
+        immediate.status = RuntimeSliceStatus::Finished;
+        immediate.return_value = context_.r[0];
+        return Result<RuntimeSliceResult>::success(immediate);
+    }
+    if(blocked_) {
+        immediate.status = RuntimeSliceStatus::Blocked;
+        immediate.wait = blocked_wait_;
+        return Result<RuntimeSliceResult>::success(immediate);
+    }
+
+    if(!started_) {
+        context_ = make_initial_context();
+        started_ = true;
+    }
+
+    auto executed = execute_context(context_, max_instructions);
+    if(!executed) {
+        mark_failed(executed.error().message);
+        return Result<RuntimeSliceResult>::failure(executed.error());
+    }
+    auto result = executed.value();
+    if(result.status == RuntimeSliceStatus::Finished) {
+        finished_ = true;
+    } else if(result.status == RuntimeSliceStatus::Blocked) {
+        blocked_ = true;
+        blocked_wait_ = *result.wait;
+        blocked_result_ = result.result_when_woken.value_or(0);
+    }
+    return Result<RuntimeSliceResult>::success(result);
+}
+
+Result<bool> RuntimeSession::pump_guest_work(std::uint64_t max_instructions) {
+    if(work_queue_ == nullptr) return Result<bool>::success(false);
+    auto item = work_queue_->pop();
+    if(!item) return Result<bool>::success(false);
+
+    CpuContext callback_context;
+    callback_context.pc = item->function.value;
+    callback_context.lr = memory_options_.magic_return_pc | 1u;
+    callback_context.sp = (memory_options_.callback_stack_base.value +
+        static_cast<std::uint32_t>(memory_options_.callback_stack_size)) & ~7u;
+    for(std::size_t i = 0; i < item->arg_count && i < 4; ++i) {
+        callback_context.r[i] = item->args[i];
+    }
+
+    auto executed = execute_context(callback_context, max_instructions);
+    if(!executed) {
+        mark_failed(executed.error().message + " while running " + item->debug_name);
+        return Result<bool>::failure(executed.error());
+    }
+    if(executed.value().status == RuntimeSliceStatus::Suspended) {
+        work_queue_->push_front(std::move(*item));
+        return Result<bool>::failure(runtime_error(
+            ErrorCode::Unsupported,
+            "guest callback exceeded its execution budget; resumable nested contexts are not implemented yet"));
+    }
+    if(executed.value().status == RuntimeSliceStatus::Blocked) {
+        return Result<bool>::failure(runtime_error(
+            ErrorCode::Unsupported,
+            "blocking guest callback execution is not supported: " + item->debug_name));
+    }
+    return Result<bool>::success(true);
+}
+
+void RuntimeSession::set_guest_work_queue(GuestWorkQueue& queue) {
+    work_queue_ = &queue;
 }
 
 Result<void> RuntimeSession::wake_blocked() {
