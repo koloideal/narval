@@ -40,6 +40,7 @@ add_library(narval_core
     core/src/loader/relocation_applier.cpp
     core/src/loader/relocation_plan.cpp
     core/src/loader/section_loader.cpp
+    core/src/memory/guest_heap.cpp
     core/src/memory/segmented_guest_memory.cpp
     core/src/runtime/scheduler.cpp
     core/src/services/service_registry.cpp
@@ -80,6 +81,7 @@ if(BUILD_TESTING)
         tests/test_api_catalog.cpp
         tests/test_api_import_layout.cpp
         tests/test_elf_loader.cpp
+        tests/test_guest_heap.cpp
         tests/test_guest_memory.cpp
         tests/test_scheduler.cpp
         tests/test_unicorn_cpu_engine.cpp
