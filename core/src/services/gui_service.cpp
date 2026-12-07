@@ -203,6 +203,10 @@ Result<void> GuiService::view_port_update(ApiInvocation& invocation) {
     auto view_port = view_port_from(invocation, 0);
     if(!view_port) return Result<void>::failure(view_port.error());
     if(view_port.value()->enabled && view_port.value()->draw_callback != 0 && work_queue_->empty()) {
+        framebuffer_.clear();
+        if(auto canvas = handles_->get<CanvasObject>(canvas_handle_)) {
+            canvas->orientation = view_port.value()->orientation;
+        }
         GuestWorkItem item;
         item.function = GuestPtr{view_port.value()->draw_callback};
         item.args = {canvas_handle_, view_port.value()->draw_context, 0, 0};
@@ -244,19 +248,27 @@ Result<void> GuiService::canvas_set_font(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+void GuiService::set_canvas_pixel(CanvasObject& canvas, std::int32_t x, std::int32_t y) {
+    if(canvas.orientation == 2) {
+        canvas.framebuffer->set_pixel(127 - y, x, canvas.color);
+    } else {
+        canvas.framebuffer->set_pixel(x, y, canvas.color);
+    }
+}
+
 void GuiService::fill_rect(CanvasObject& canvas, std::int32_t x, std::int32_t y, std::uint32_t w, std::uint32_t h, bool fill) {
     if(fill) {
         for(std::uint32_t yy = 0; yy < h; ++yy)
             for(std::uint32_t xx = 0; xx < w; ++xx)
-                canvas.framebuffer->set_pixel(x + static_cast<std::int32_t>(xx), y + static_cast<std::int32_t>(yy), canvas.color);
+                set_canvas_pixel(canvas, x + static_cast<std::int32_t>(xx), y + static_cast<std::int32_t>(yy));
     } else {
         for(std::uint32_t xx = 0; xx < w; ++xx) {
-            canvas.framebuffer->set_pixel(x + static_cast<std::int32_t>(xx), y, canvas.color);
-            canvas.framebuffer->set_pixel(x + static_cast<std::int32_t>(xx), y + static_cast<std::int32_t>(h) - 1, canvas.color);
+            set_canvas_pixel(canvas, x + static_cast<std::int32_t>(xx), y);
+            set_canvas_pixel(canvas, x + static_cast<std::int32_t>(xx), y + static_cast<std::int32_t>(h) - 1);
         }
         for(std::uint32_t yy = 0; yy < h; ++yy) {
-            canvas.framebuffer->set_pixel(x, y + static_cast<std::int32_t>(yy), canvas.color);
-            canvas.framebuffer->set_pixel(x + static_cast<std::int32_t>(w) - 1, y + static_cast<std::int32_t>(yy), canvas.color);
+            set_canvas_pixel(canvas, x, y + static_cast<std::int32_t>(yy));
+            set_canvas_pixel(canvas, x + static_cast<std::int32_t>(w) - 1, y + static_cast<std::int32_t>(yy));
         }
     }
 }
@@ -268,7 +280,7 @@ void GuiService::draw_line(CanvasObject& canvas, std::int32_t x1, std::int32_t y
     const std::int32_t sy = y1 < y2 ? 1 : -1;
     std::int32_t error = dx + dy;
     while(true) {
-        canvas.framebuffer->set_pixel(x1, y1, canvas.color);
+        set_canvas_pixel(canvas, x1, y1);
         if(x1 == x2 && y1 == y2) break;
         const std::int32_t e2 = 2 * error;
         if(e2 >= dy) { error += dy; x1 += sx; }
@@ -281,7 +293,7 @@ Result<void> GuiService::canvas_draw_dot(ApiInvocation& invocation) {
     if(!canvas) return Result<void>::failure(canvas.error());
     auto x = arg(invocation, 1); if(!x) return Result<void>::failure(x.error());
     auto y = arg(invocation, 2); if(!y) return Result<void>::failure(y.error());
-    canvas.value()->framebuffer->set_pixel(static_cast<std::int32_t>(x.value()), static_cast<std::int32_t>(y.value()), canvas.value()->color);
+    set_canvas_pixel(*canvas.value(), static_cast<std::int32_t>(x.value()), static_cast<std::int32_t>(y.value()));
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -332,7 +344,7 @@ void GuiService::draw_glyph(CanvasObject& canvas, std::int32_t x, std::int32_t y
     for(std::int32_t column = 0; column < 5; ++column) {
         for(std::int32_t row = 0; row < 7; ++row) {
             if((glyph->columns[static_cast<std::size_t>(column)] & (1u << row)) != 0) {
-                canvas.framebuffer->set_pixel(x + column, y + row, canvas.color);
+                set_canvas_pixel(canvas, x + column, y + row);
             }
         }
     }

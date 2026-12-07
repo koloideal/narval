@@ -39,6 +39,7 @@ private:
         MonoFramebuffer* framebuffer;
         std::uint32_t color = 1;
         std::uint32_t font = 0;
+        std::uint32_t orientation = 0;
     };
     struct ViewPortObject {
         std::uint32_t draw_callback = 0;
@@ -71,6 +72,7 @@ private:
 
     Result<std::shared_ptr<CanvasObject>> canvas_from(ApiInvocation& invocation);
     Result<std::shared_ptr<ViewPortObject>> view_port_from(ApiInvocation& invocation, std::size_t index);
+    void set_canvas_pixel(CanvasObject& canvas, std::int32_t x, std::int32_t y);
     void draw_text(CanvasObject& canvas, std::int32_t x, std::int32_t y, const std::string& text);
     void draw_glyph(CanvasObject& canvas, std::int32_t x, std::int32_t y, char c);
     void fill_rect(CanvasObject& canvas, std::int32_t x, std::int32_t y, std::uint32_t w, std::uint32_t h, bool fill);
