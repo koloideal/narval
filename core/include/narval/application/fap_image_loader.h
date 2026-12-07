@@ -1,0 +1,38 @@
+#pragma once
+
+#include <narval/api/api_catalog.h>
+#include <narval/api/api_import_layout.h>
+#include <narval/domain/error.h>
+#include <narval/loader/fap_package.h>
+#include <narval/loader/memory_layout.h>
+#include <narval/loader/relocation_plan.h>
+#include <narval/memory/guest_memory.h>
+#include <span>
+
+namespace narval {
+
+struct FapLoadOptions {
+    GuestPtr section_base{0x10000000};
+    GuestPtr api_thunk_base{0x40000000};
+    GuestPtr api_variable_base{0x50000000};
+    ApiResolutionMode resolution_mode = ApiResolutionMode::Compatibility;
+};
+
+struct LoadedFapImage {
+    FapPackage package;
+    MemoryLayoutPlan memory_layout;
+    RelocationPlan relocation_plan;
+    ApiImportLayoutPlan api_import_plan;
+    GuestPtr entry_point;
+};
+
+class FapImageLoader {
+public:
+    static Result<LoadedFapImage> load(
+        std::span<const std::byte> bytes,
+        GuestMemory& memory,
+        const ApiCatalog& catalog,
+        const FapLoadOptions& options);
+};
+
+} // namespace narval

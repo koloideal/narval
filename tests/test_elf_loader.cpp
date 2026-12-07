@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <narval/application/fap_image_loader.h>
 #include <narval/application/fap_inspector.h>
 #include <narval/domain/symbol_hash.h>
 #include <narval/loader/fap_package.h>
@@ -211,6 +212,33 @@ namespace {
 
 
 
+
+
+TEST(FapImageLoaderTest, LoadsSyntheticImageEndToEnd) {
+    const auto bytes = make_test_fap();
+    narval::ApiCatalog catalog{narval::ApiProfile{"test", 87, 1}};
+    narval::ApiSymbolDescription malloc;
+    malloc.name = "malloc";
+    malloc.kind = narval::ApiSymbolKind::Function;
+    malloc.availability = narval::ApiSymbolAvailability::Implemented;
+    ASSERT_TRUE(catalog.register_symbol(malloc));
+
+    narval::SegmentedGuestMemory memory;
+    narval::FapLoadOptions options;
+    auto image = narval::FapImageLoader::load(as_span(bytes), memory, catalog, options);
+    ASSERT_TRUE(image) << image.error().message;
+
+    EXPECT_EQ(image.value().entry_point.value, 0x10000000u);
+    ASSERT_EQ(image.value().api_import_plan.placements.size(), 1u);
+    EXPECT_EQ(image.value().api_import_plan.placements[0].name, "malloc");
+
+    auto patched = memory.read_u32(narval::GuestPtr{0x10000000});
+    ASSERT_TRUE(patched) << patched.error().message;
+    EXPECT_EQ(patched.value(), image.value().api_import_plan.placements[0].resolved_address.value + 0x4770u);
+
+    const std::array<std::byte, 1> patch{std::byte{0}};
+    EXPECT_FALSE(memory.write(narval::GuestPtr{0x10000000}, patch));
+}
 
 TEST(RelocationApplierTest, AppliesAbs32AgainstExternalSymbol) {
     const auto bytes = make_test_fap();
