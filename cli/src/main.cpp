@@ -7,6 +7,7 @@
 #include <map>
 #include <narval/application/fap_inspector.h>
 #include <narval/domain/symbol_hash.h>
+#include <narval/loader/memory_layout.h>
 #include <narval/loader/relocation_plan.h>
 #include <sstream>
 #include <string>
@@ -105,6 +106,27 @@ void print_sections(const FapInspectionReport& report) {
     }
 }
 
+
+void print_memory_layout(const FapInspectionReport& report) {
+    auto layout_result = narval::MemoryLayoutPlanner::plan(report.package.elf, narval::GuestPtr{0x10000000});
+    if(!layout_result) {
+        std::cout << "\nMemory layout\n  error: " << layout_result.error().message << '\n';
+        return;
+    }
+
+    const auto& layout = layout_result.value();
+    std::cout << "\nMemory layout\n"
+              << "  loadable sections: " << layout.placements.size() << '\n'
+              << "  span:              " << layout.span_size << " bytes\n";
+    for(const auto& placement : layout.placements) {
+        std::cout << "  " << placement.name
+                  << " at=" << hex32(placement.address.value)
+                  << " size=" << placement.size
+                  << " source=" << narval::to_string(placement.source)
+                  << '\n';
+    }
+}
+
 void print_imports(const FapInspectionReport& report) {
     const auto& imports = report.package.elf.imports();
     std::cout << "\nImports (" << imports.size() << ")\n";
@@ -185,6 +207,7 @@ int command_info(const std::string& path) {
         std::cout << '\n';
         print_elf(report.value());
         print_sections(report.value());
+        print_memory_layout(report.value());
         print_imports(report.value());
         print_relocations(report.value());
         print_compatibility(report.value().compatibility);

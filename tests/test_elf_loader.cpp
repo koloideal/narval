@@ -6,6 +6,7 @@
 #include <narval/application/fap_inspector.h>
 #include <narval/domain/symbol_hash.h>
 #include <narval/loader/fap_package.h>
+#include <narval/loader/memory_layout.h>
 #include <narval/loader/relocation_plan.h>
 #include <span>
 #include <string>
@@ -204,6 +205,25 @@ TEST(FapInspectorTest, CombinesPackageAndCompatibilityReport) {
 } // namespace
 
 namespace {
+
+
+TEST(MemoryLayoutPlannerTest, PlacesAllocatableSectionsInGuestSpace) {
+    const auto bytes = make_test_fap();
+    auto package_result = narval::FapPackage::parse(as_span(bytes));
+    ASSERT_TRUE(package_result) << package_result.error().message;
+
+    auto layout_result = narval::MemoryLayoutPlanner::plan(package_result.value().elf, narval::GuestPtr{0x10000000});
+    ASSERT_TRUE(layout_result) << layout_result.error().message;
+    const auto& layout = layout_result.value();
+
+    ASSERT_EQ(layout.placements.size(), 1u);
+    EXPECT_EQ(layout.placements[0].name, ".text");
+    EXPECT_EQ(layout.placements[0].address.value, 0x10000000u);
+    EXPECT_EQ(layout.placements[0].size, 4u);
+    EXPECT_TRUE(narval::has_permission(layout.placements[0].permissions, narval::MemoryPermission::Execute));
+    EXPECT_EQ(layout.placements[0].source, narval::SectionLoadSource::FileBytes);
+    EXPECT_EQ(layout.end_address().value, 0x10000004u);
+}
 
 TEST(RelocationPlannerTest, ParsesSyntheticAbs32Entry) {
     const auto bytes = make_test_fap();
