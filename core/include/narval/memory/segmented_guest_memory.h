@@ -12,6 +12,7 @@ public:
         MemoryPermission permissions,
         std::string name) override;
     Result<void> unmap(GuestPtr base, std::size_t size) override;
+    Result<void> protect(GuestPtr base, std::size_t size, MemoryPermission permissions) override;
     Result<void> write(GuestPtr address, std::span<const std::byte> bytes) override;
     Result<std::vector<std::byte>> read(GuestPtr address, std::size_t size) const override;
     Result<void> write_u32(GuestPtr address, std::uint32_t value) override;

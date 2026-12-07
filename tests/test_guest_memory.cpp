@@ -75,3 +75,25 @@ TEST(SegmentedGuestMemoryTest, U32UsesLittleEndianGuestLayout) {
 }
 
 } // namespace
+
+namespace {
+
+TEST(SegmentedGuestMemoryTest, ProtectChangesRegionPermissions) {
+    SegmentedGuestMemory memory;
+    ASSERT_TRUE(memory.map(
+        GuestPtr{0x3000},
+        4,
+        MemoryPermission::Read | MemoryPermission::Write | MemoryPermission::Execute,
+        "text"));
+
+    const std::array<std::byte, 1> input{std::byte{1}};
+    ASSERT_TRUE(memory.write(GuestPtr{0x3000}, input));
+    ASSERT_TRUE(memory.protect(GuestPtr{0x3000}, 4, MemoryPermission::Read | MemoryPermission::Execute));
+    EXPECT_FALSE(memory.write(GuestPtr{0x3000}, input));
+
+    auto output = memory.read(GuestPtr{0x3000}, 1);
+    ASSERT_TRUE(output);
+    EXPECT_EQ(output.value()[0], std::byte{1});
+}
+
+} // namespace

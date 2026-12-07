@@ -18,6 +18,7 @@ add_library(narval_core
     core/src/loader/fap_package.cpp
     core/src/loader/memory_layout.cpp
     core/src/loader/relocation_plan.cpp
+    core/src/loader/section_loader.cpp
     core/src/memory/segmented_guest_memory.cpp
     core/src/runtime/scheduler.cpp
     core/src/services/service_registry.cpp

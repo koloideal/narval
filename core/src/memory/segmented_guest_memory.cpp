@@ -61,6 +61,22 @@ Result<void> SegmentedGuestMemory::unmap(GuestPtr base, std::size_t size) {
     return Result<void>::success();
 }
 
+Result<void> SegmentedGuestMemory::protect(
+    GuestPtr base,
+    std::size_t size,
+    MemoryPermission permissions) {
+    const auto it = std::find_if(segments_.begin(), segments_.end(), [&](const Segment& segment) {
+        return segment.base == base && segment.bytes.size() == size;
+    });
+    if(it == segments_.end()) {
+        return Result<void>::failure(memory_error(
+            ErrorCode::NotFound,
+            "exact memory region is not mapped; partial protect is not supported"));
+    }
+    it->permissions = permissions;
+    return Result<void>::success();
+}
+
 Result<void> SegmentedGuestMemory::write(GuestPtr address, std::span<const std::byte> bytes) {
     std::size_t written = 0;
     while(written < bytes.size()) {

@@ -8,6 +8,8 @@
 #include <narval/loader/fap_package.h>
 #include <narval/loader/memory_layout.h>
 #include <narval/loader/relocation_plan.h>
+#include <narval/loader/section_loader.h>
+#include <narval/memory/segmented_guest_memory.h>
 #include <span>
 #include <string>
 #include <vector>
@@ -206,6 +208,28 @@ TEST(FapInspectorTest, CombinesPackageAndCompatibilityReport) {
 
 namespace {
 
+
+
+TEST(SectionLoaderTest, CopiesSectionsThenAppliesFinalPermissions) {
+    const auto bytes = make_test_fap();
+    auto package_result = narval::FapPackage::parse(as_span(bytes));
+    ASSERT_TRUE(package_result) << package_result.error().message;
+
+    auto layout_result = narval::MemoryLayoutPlanner::plan(package_result.value().elf, narval::GuestPtr{0x10000000});
+    ASSERT_TRUE(layout_result) << layout_result.error().message;
+
+    narval::SegmentedGuestMemory memory;
+    ASSERT_TRUE(narval::SectionLoader::load(package_result.value().elf, layout_result.value(), memory));
+
+    auto loaded = memory.read(narval::GuestPtr{0x10000000}, 4);
+    ASSERT_TRUE(loaded) << loaded.error().message;
+    EXPECT_EQ(loaded.value()[0], std::byte{0x70});
+    EXPECT_EQ(loaded.value()[1], std::byte{0x47});
+
+    ASSERT_TRUE(narval::SectionLoader::protect(layout_result.value(), memory));
+    const std::array<std::byte, 1> patch{std::byte{0}};
+    EXPECT_FALSE(memory.write(narval::GuestPtr{0x10000000}, patch));
+}
 
 TEST(MemoryLayoutPlannerTest, PlacesAllocatableSectionsInGuestSpace) {
     const auto bytes = make_test_fap();

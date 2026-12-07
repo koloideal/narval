@@ -49,6 +49,7 @@ public:
         MemoryPermission permissions,
         std::string name) = 0;
     virtual Result<void> unmap(GuestPtr base, std::size_t size) = 0;
+    virtual Result<void> protect(GuestPtr base, std::size_t size, MemoryPermission permissions) = 0;
     virtual Result<void> write(GuestPtr address, std::span<const std::byte> bytes) = 0;
     virtual Result<std::vector<std::byte>> read(GuestPtr address, std::size_t size) const = 0;
     virtual Result<void> write_u32(GuestPtr address, std::uint32_t value) = 0;
