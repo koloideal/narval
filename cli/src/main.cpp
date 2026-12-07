@@ -5,10 +5,12 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <narval/application/fap_image_loader.h>
 #include <narval/application/fap_inspector.h>
 #include <narval/domain/symbol_hash.h>
 #include <narval/loader/memory_layout.h>
 #include <narval/loader/relocation_plan.h>
+#include <narval/memory/segmented_guest_memory.h>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -16,10 +18,13 @@
 namespace {
 
 using narval::ApiCatalog;
+using narval::ApiResolutionMode;
+using narval::ApiResolutionState;
 using narval::ApiProfile;
 using narval::CompatibilityReport;
 using narval::FapInspectionReport;
 using narval::FapInspector;
+using narval::FapLoadOptions;
 
 std::string hex32(std::uint32_t value) {
     std::ostringstream out;
@@ -38,6 +43,8 @@ void print_usage() {
               << "\n"
               << "Usage:\n"
               << "  narval info <file.fap>   Inspect ELF, manifest, imports, relocations\n"
+              << "  narval load <file.fap> [--lenient|--compatibility|--strict]\n"
+              << "                         Validate full memory/relocation loading path\n"
               << "  narval hash <symbol>     Print Flipper firmware API symbol hash\n"
               << "  narval help              Show this help\n";
 }
@@ -218,6 +225,56 @@ int command_info(const std::string& path) {
     }
 }
 
+
+std::size_t count_api_state(const narval::ApiImportLayoutPlan& plan, ApiResolutionState state) {
+    std::size_t count = 0;
+    for(const auto& placement : plan.placements) {
+        if(placement.state == state) ++count;
+    }
+    return count;
+}
+
+int command_load(const std::string& path, ApiResolutionMode mode) {
+    try {
+        const auto bytes = read_file(path);
+        ApiCatalog catalog{ApiProfile{"empty-bootstrap", 0, 0}};
+        narval::SegmentedGuestMemory memory;
+        FapLoadOptions options;
+        options.resolution_mode = mode;
+
+        auto image = narval::FapImageLoader::load(
+            std::span<const std::byte>(bytes.data(), bytes.size()),
+            memory,
+            catalog,
+            options);
+        if(!image) {
+            std::cerr << "load error: " << image.error().message << '\n';
+            return 4;
+        }
+
+        const auto& loaded = image.value();
+        std::cout << "Narval FAP load validation: " << path << "\n\n"
+                  << "  status:            loaded\n"
+                  << "  mode:              " << narval::to_string(mode) << '\n'
+                  << "  entry:             " << hex32(loaded.entry_point.value) << '\n'
+                  << "  sections:          " << loaded.memory_layout.placements.size() << '\n'
+                  << "  relocation fixups: " << loaded.relocation_plan.entries.size() << '\n'
+                  << "  api placements:    " << loaded.api_import_plan.placements.size() << '\n'
+                  << "    implemented:     " << count_api_state(loaded.api_import_plan, ApiResolutionState::Implemented) << '\n'
+                  << "    stubbed:         " << count_api_state(loaded.api_import_plan, ApiResolutionState::Stubbed) << '\n'
+                  << "    missing/lenient: " << count_api_state(loaded.api_import_plan, ApiResolutionState::Missing) << '\n';
+
+        if(count_api_state(loaded.api_import_plan, ApiResolutionState::Missing) != 0) {
+            std::cout << "\n  note: empty bootstrap catalog was used; unresolved symbols are only\n"
+                      << "        structural placeholders in lenient mode, not runnable API behavior.\n";
+        }
+        return 0;
+    } catch(const std::exception& error) {
+        std::cerr << "error: " << error.what() << '\n';
+        return 2;
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -238,6 +295,27 @@ int main(int argc, char** argv) {
         }
         std::cout << hex32(narval::elf_symbol_hash(argv[2])) << '\n';
         return 0;
+    }
+    if(command == "load") {
+        if(argc < 3 || argc > 4) {
+            std::cerr << "error: load requires a FAP path and optional resolution mode\n";
+            return 2;
+        }
+        ApiResolutionMode mode = ApiResolutionMode::Compatibility;
+        if(argc == 4) {
+            const std::string mode_name = argv[3];
+            if(mode_name == "--strict") {
+                mode = ApiResolutionMode::Strict;
+            } else if(mode_name == "--compatibility") {
+                mode = ApiResolutionMode::Compatibility;
+            } else if(mode_name == "--lenient") {
+                mode = ApiResolutionMode::Lenient;
+            } else {
+                std::cerr << "error: unknown resolution mode '" << mode_name << "'\n";
+                return 2;
+            }
+        }
+        return command_load(argv[2], mode);
     }
     if(command == "info") {
         if(argc != 3) {
