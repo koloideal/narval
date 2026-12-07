@@ -4,8 +4,10 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <narval/application/fap_inspector.h>
 #include <narval/domain/symbol_hash.h>
+#include <narval/loader/relocation_plan.h>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -120,6 +122,33 @@ void print_relocations(const FapInspectionReport& report) {
                   << " count=" << relocation.relocation_count
                   << " kind=" << (relocation.kind == narval::RelocationSectionKind::Rel ? "REL" : "RELA")
                   << '\n';
+    }
+
+    auto plan_result = narval::RelocationPlanner::build(report.package.elf);
+    if(!plan_result) {
+        std::cout << "  relocation plan error: " << plan_result.error().message << '\n';
+        return;
+    }
+
+    const auto& plan = plan_result.value();
+    std::map<std::uint32_t, std::size_t> type_counts;
+    for(const auto& entry : plan.entries) {
+        ++type_counts[entry.type];
+    }
+
+    std::cout << "  entries:           " << plan.entries.size() << '\n'
+              << "  unsupported:       " << plan.unsupported_count() << '\n';
+    if(!type_counts.empty()) {
+        std::cout << "  types:\n";
+        for(const auto& [type, count] : type_counts) {
+            std::cout << "    " << narval::arm_relocation_name(type)
+                      << " (" << type << "): " << count << '\n';
+        }
+    }
+
+    const auto error_count = plan.error_count();
+    if(error_count != 0) {
+        std::cout << "  diagnostics errors: " << error_count << '\n';
     }
 }
 

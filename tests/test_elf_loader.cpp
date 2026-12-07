@@ -6,6 +6,7 @@
 #include <narval/application/fap_inspector.h>
 #include <narval/domain/symbol_hash.h>
 #include <narval/loader/fap_package.h>
+#include <narval/loader/relocation_plan.h>
 #include <span>
 #include <string>
 #include <vector>
@@ -198,6 +199,27 @@ TEST(FapInspectorTest, CombinesPackageAndCompatibilityReport) {
     EXPECT_EQ(report.value().compatibility.implemented_count(), 1u);
     EXPECT_EQ(report.value().compatibility.missing_count(), 0u);
     EXPECT_EQ(report.value().compatibility.level, narval::CompatibilityLevel::Loadable);
+}
+
+} // namespace
+
+namespace {
+
+TEST(RelocationPlannerTest, ParsesSyntheticAbs32Entry) {
+    const auto bytes = make_test_fap();
+    auto package_result = narval::FapPackage::parse(as_span(bytes));
+    ASSERT_TRUE(package_result) << package_result.error().message;
+
+    auto plan_result = narval::RelocationPlanner::build(package_result.value().elf);
+    ASSERT_TRUE(plan_result) << plan_result.error().message;
+    const auto& plan = plan_result.value();
+
+    ASSERT_EQ(plan.entries.size(), 1u);
+    EXPECT_EQ(plan.entries[0].type, 2u);
+    EXPECT_EQ(plan.entries[0].symbol_index, 1u);
+    EXPECT_TRUE(plan.entries[0].supported);
+    EXPECT_EQ(plan.unsupported_count(), 0u);
+    EXPECT_EQ(plan.error_count(), 0u);
 }
 
 } // namespace
