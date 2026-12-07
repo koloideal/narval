@@ -419,3 +419,24 @@ ctest --test-dir build/debug --output-on-failure
 
 Если команды меняются, этот раздел обновляется. Перед завершением задачи нужно прогнать доступные
 проверки. Для C++ изменений желательно держать код совместимым с ASan/UBSan отдельной debug-сборкой.
+
+## 12. Текущий проверенный vertical slice
+
+По состоянию на текущий skeleton уже подтверждено end-to-end:
+
+- реальный `tetris.fap` загружается и исполняется через Unicorn;
+- entrypoint доходит до main loop и выполняет >1 млн guest instructions без падения;
+- работают первые host implementations libc/Furi/ViewPort/Canvas;
+- draw callbacks и timer callbacks исполняются как guest work items;
+- CLI может выгружать framebuffer в binary PBM через `NARVAL_FB_OUT`.
+
+Это не означает полной корректности. Известные критические ограничения текущего slice:
+
+1. `.fast.rel.*` ещё не интерпретируются; Tetris исполняется, но это не доказывает корректность всех relocations.
+2. Orientation transform и точные canvas/font/icon semantics требуют сверки с official u8g2/Flipper implementation.
+3. Input callbacks ещё не имеют завершённого payload/scratch-memory механизма.
+4. Blocking continuations реализованы только структурно; реальная модель wake/resume ещё не полная.
+5. Timer advancement в CLI временно внешний и приблизительный, а не полноценный виртуальный Clock.
+6. Android shell ещё не реализован.
+
+Любая дальнейшая работа должна сначала сохранять уже достигнутый vertical slice регрессионными тестами.
