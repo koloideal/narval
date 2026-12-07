@@ -11,7 +11,9 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 add_library(narval_core
     core/src/api/api_catalog.cpp
+    core/src/domain/compatibility.cpp
     core/src/application/fap_inspector.cpp
+    core/src/cpu/cpu_engine.cpp
     core/src/loader/elf_file.cpp
     core/src/loader/fap_package.cpp
     core/src/memory/segmented_guest_memory.cpp

@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 #include <vector>
+#include <string_view>
 
 namespace narval {
 

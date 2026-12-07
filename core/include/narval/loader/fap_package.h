@@ -4,6 +4,8 @@
 #include <narval/domain/manifest.h>
 #include <narval/loader/elf_file.h>
 
+#include <span>
+
 namespace narval {
 
 struct FapPackage {
