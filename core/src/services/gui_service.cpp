@@ -721,7 +721,160 @@ Result<void> GuiService::canvas_draw_str_aligned(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+
+namespace {
+
+// Heatshrink decoder for firmware-compressed icon frames.
+// Flipper SDK compresses icon bitmaps with window_sz2=8 and lookahead_sz2=4,
+// bits packed MSB first; backreferences encode index then count, both biased by one.
+class HeatshrinkDecoder {
+public:
+    HeatshrinkDecoder(const std::uint8_t* data, std::size_t size)
+        : data_(data), size_(size) {}
+
+    std::vector<std::uint8_t> decode(std::size_t expected_size) {
+        std::vector<std::uint8_t> output;
+        output.reserve(expected_size + 16);
+        while(output.size() < expected_size) {
+            int tag = read_bit();
+            if(tag < 0) break;
+            if(tag == 1) {
+                int literal = read_bits(8);
+                if(literal < 0) break;
+                output.push_back(static_cast<std::uint8_t>(literal));
+            } else {
+                int index = read_bits(8);
+                int count = read_bits(4);
+                if(index < 0 || count < 0) break;
+                index += 1;
+                count += 1;
+                if(static_cast<std::size_t>(index) > output.size()) break;
+                for(int i = 0; i < count; ++i) {
+                    output.push_back(output[output.size() - static_cast<std::size_t>(index)]);
+                    if(output.size() >= expected_size) break;
+                }
+            }
+        }
+        return output;
+    }
+
+private:
+    int read_bit() {
+        if(static_cast<std::size_t>(byte_pos_) >= size_) return -1;
+        int bit = (data_[byte_pos_] >> (7 - bit_pos_)) & 1;
+        ++bit_pos_;
+        if(bit_pos_ == 8) {
+            bit_pos_ = 0;
+            ++byte_pos_;
+        }
+        return bit;
+    }
+
+    int read_bits(int count) {
+        int value = 0;
+        for(int i = 0; i < count; ++i) {
+            int bit = read_bit();
+            if(bit < 0) return -1;
+            value = (value << 1) | bit;
+        }
+        return value;
+    }
+
+    const std::uint8_t* data_;
+    std::size_t size_;
+    int byte_pos_ = 0;
+    int bit_pos_ = 0;
+};
+
+} // namespace
+
 Result<void> GuiService::canvas_draw_icon(ApiInvocation& invocation) {
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto x = arg(invocation, 1);
+    if(!x) return Result<void>::failure(x.error());
+    auto y = arg(invocation, 2);
+    if(!y) return Result<void>::failure(y.error());
+    auto icon_ptr = arg(invocation, 3);
+    if(!icon_ptr) return Result<void>::failure(icon_ptr.error());
+    if(icon_ptr.value() == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+
+    auto& memory = invocation.memory();
+    auto header = memory.read(GuestPtr{icon_ptr.value()}, 12);
+    if(!header) return Result<void>::failure(header.error());
+    const auto& bytes = header.value();
+    const std::uint32_t width = static_cast<std::uint8_t>(bytes[0]) |
+        (static_cast<std::uint32_t>(static_cast<std::uint8_t>(bytes[1])) << 8u);
+    const std::uint32_t height = static_cast<std::uint8_t>(bytes[2]) |
+        (static_cast<std::uint32_t>(static_cast<std::uint8_t>(bytes[3])) << 8u);
+    if(width == 0 || height == 0 || width > 128 || height > 64) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const std::uint32_t frames_array =
+        static_cast<std::uint8_t>(bytes[8]) |
+        (static_cast<std::uint32_t>(static_cast<std::uint8_t>(bytes[9])) << 8u) |
+        (static_cast<std::uint32_t>(static_cast<std::uint8_t>(bytes[10])) << 16u) |
+        (static_cast<std::uint32_t>(static_cast<std::uint8_t>(bytes[11])) << 24u);
+    if(frames_array == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto frame_ptr = memory.read_u32(GuestPtr{frames_array});
+    if(!frame_ptr || frame_ptr.value() == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+
+    const std::size_t row_bytes = (width + 7u) / 8u;
+    const std::size_t data_size = row_bytes * height;
+
+    // Frame payload layout per firmware compress format: is_compressed byte,
+    // reserved byte, little-endian compressed size, then the heatshrink
+    // stream. Uncompressed frames carry the raw bitmap right after the flag.
+    auto frame_header = memory.read(GuestPtr{frame_ptr.value()}, 4);
+    if(!frame_header) return Result<void>::failure(frame_header.error());
+    const bool is_compressed = static_cast<std::uint8_t>(frame_header.value()[0]) != 0;
+
+    std::vector<std::uint8_t> bitmap;
+    if(is_compressed) {
+        const std::uint32_t compressed_size =
+            static_cast<std::uint8_t>(frame_header.value()[2]) |
+            (static_cast<std::uint32_t>(static_cast<std::uint8_t>(frame_header.value()[3])) << 8u);
+        auto stream = memory.read(GuestPtr{frame_ptr.value() + 4u}, compressed_size);
+        if(!stream) return Result<void>::failure(stream.error());
+        std::vector<std::uint8_t> input;
+        input.reserve(stream.value().size());
+        for(auto byte : stream.value()) input.push_back(static_cast<std::uint8_t>(byte));
+        HeatshrinkDecoder decoder(input.data(), input.size());
+        bitmap = decoder.decode(data_size);
+    } else {
+        auto raw = memory.read(GuestPtr{frame_ptr.value() + 1u}, data_size);
+        if(!raw) return Result<void>::failure(raw.error());
+        for(auto byte : raw.value()) bitmap.push_back(static_cast<std::uint8_t>(byte));
+    }
+    if(std::getenv("NARVAL_DEBUG_ICON")) {
+        fprintf(stderr, "[icon-debug] %ux%u compressed=%d bits=%zu first:", width, height, is_compressed ? 1 : 0, bitmap.size());
+        for(std::size_t i = 0; i < bitmap.size() && i < 12; ++i) fprintf(stderr, " %02x", bitmap[i]);
+        fprintf(stderr, "\n");
+    }
+    const std::vector<std::uint8_t>* bits = &bitmap;
+
+    const std::int32_t base_x = static_cast<std::int32_t>(x.value());
+    const std::int32_t base_y = static_cast<std::int32_t>(y.value());
+    for(std::uint32_t row = 0; row < height; ++row) {
+        for(std::uint32_t col = 0; col < width; ++col) {
+            const std::size_t byte_index = row * row_bytes + col / 8u;
+            if(byte_index >= bits->size()) break;
+            const auto byte = (*bits)[byte_index];
+            if((byte & (1u << (col % 8u))) != 0) {
+                set_canvas_pixel(*canvas.value(), base_x + static_cast<std::int32_t>(col), base_y + static_cast<std::int32_t>(row));
+            }
+        }
+    }
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
