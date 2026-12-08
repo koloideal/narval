@@ -141,6 +141,16 @@ private:
         bool completed = false;
         bool picked = false;
     };
+    struct PopupObject {
+        std::string header;
+        std::string text;
+        std::uint32_t header_x = 64, header_y = 8;
+        std::uint32_t text_x = 64, text_y = 32;
+        std::uint32_t callback = 0;
+        std::uint32_t context = 0;
+        std::uint32_t icon_ptr = 0;
+        std::int32_t icon_x = 0, icon_y = 0;
+    };
     struct TextInputObject {
         std::string header;
         std::string text;
@@ -271,6 +281,20 @@ private:
     Result<void> text_input_set_minimum_length(ApiInvocation& invocation);
     Result<void> dialog_file_browser_show(ApiInvocation& invocation);
     Result<void> dialog_file_browser_set_basic_options(ApiInvocation& invocation);
+    Result<void> popup_alloc(ApiInvocation& invocation);
+    Result<void> popup_free(ApiInvocation& invocation);
+    Result<void> popup_reset(ApiInvocation& invocation);
+    Result<void> popup_get_view(ApiInvocation& invocation);
+    Result<void> popup_set_callback(ApiInvocation& invocation);
+    Result<void> popup_set_context(ApiInvocation& invocation);
+    Result<void> popup_set_header(ApiInvocation& invocation);
+    Result<void> popup_set_text(ApiInvocation& invocation);
+    Result<void> popup_set_icon(ApiInvocation& invocation);
+    Result<void> popup_set_timeout(ApiInvocation& invocation);
+    Result<void> popup_enable_timeout(ApiInvocation& invocation);
+    Result<void> popup_disable_timeout(ApiInvocation& invocation);
+    void draw_popup_host(PopupObject& popup);
+    bool handle_popup_key(PopupObject& popup);
     void draw_file_browser_host(FileBrowserObject& browser);
     bool handle_file_browser_key(FileBrowserObject& browser, InputKey key, InputType type, GuestMemory& memory);
     void refresh_file_browser_entries(FileBrowserObject& browser);

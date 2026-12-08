@@ -180,6 +180,18 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"text_input_set_minimum_length", &GuiService::text_input_set_minimum_length},
         {"dialog_file_browser_show", &GuiService::dialog_file_browser_show},
         {"dialog_file_browser_set_basic_options", &GuiService::dialog_file_browser_set_basic_options},
+        {"popup_alloc", &GuiService::popup_alloc},
+        {"popup_free", &GuiService::popup_free},
+        {"popup_reset", &GuiService::popup_reset},
+        {"popup_get_view", &GuiService::popup_get_view},
+        {"popup_set_callback", &GuiService::popup_set_callback},
+        {"popup_set_context", &GuiService::popup_set_context},
+        {"popup_set_header", &GuiService::popup_set_header},
+        {"popup_set_text", &GuiService::popup_set_text},
+        {"popup_set_icon", &GuiService::popup_set_icon},
+        {"popup_set_timeout", &GuiService::popup_set_timeout},
+        {"popup_enable_timeout", &GuiService::popup_enable_timeout},
+        {"popup_disable_timeout", &GuiService::popup_disable_timeout},
         {"view_dispatcher_set_tick_event_callback", &GuiService::view_dispatcher_set_tick_event_callback},
         {"canvas_draw_icon", &GuiService::canvas_draw_icon},
         {"canvas_clear", &GuiService::canvas_clear},
@@ -283,6 +295,29 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory&
         auto view_it = dispatcher->views.find(dispatcher->current_view);
         if(view_it != dispatcher->views.end()) {
             auto view = handles_->get<ViewObject>(view_it->second);
+            if(view && view->host_widget_kind == 6) {
+                auto popup = handles_->get<PopupObject>(view->host_widget_handle);
+                if(popup) {
+                    if(type == InputType::Short || type == InputType::Press || type == InputType::Long) {
+                        handle_popup_key(*popup);
+                    }
+                    if(key == InputKey::Back) {
+                        if(dispatcher->navigation_callback != 0) {
+                            GuestWorkItem nav;
+                            nav.function = GuestPtr{dispatcher->navigation_callback};
+                            nav.args = {dispatcher->event_context, 0, 0, 0};
+                            nav.arg_count = 1;
+                            nav.debug_name = "view-navigation";
+                            nav.result = std::make_shared<CallbackResult>();
+                            navigation_result_meta_[nav.result.get()] = attached_dispatcher_;
+                            pending_navigation_results_.push_back(nav.result);
+                            work_queue_->push(std::move(nav));
+                        }
+                    }
+                    dispatcher->redraw_pending = true;
+                    return Result<bool>::success(true);
+                }
+            }
             if(view && view->host_widget_kind == 5) {
                 auto browser = handles_->get<FileBrowserObject>(view->host_widget_handle);
                 if(browser) {
@@ -833,6 +868,14 @@ void GuiService::pump_redraw(std::uint32_t current_tick) {
     auto view_it = dispatcher->views.find(dispatcher->current_view);
     if(view_it != dispatcher->views.end()) {
         auto view = handles_->get<ViewObject>(view_it->second);
+        if(view && view->host_widget_kind == 6) {
+            auto popup = handles_->get<PopupObject>(view->host_widget_handle);
+            if(popup) {
+                draw_popup_host(*popup);
+                dispatcher->redraw_pending = false;
+                return;
+            }
+        }
         if(view && view->host_widget_kind == 5) {
             auto browser = handles_->get<FileBrowserObject>(view->host_widget_handle);
             if(browser) {
@@ -2518,6 +2561,166 @@ Result<void> GuiService::dialog_file_browser_set_basic_options(ApiInvocation& in
     // base_path defaults to the sd root in firmware semantics.
     auto written = invocation.memory().write(GuestPtr{options_ptr.value()}, std::span<const std::byte>(bytes.data(), bytes.size()));
     if(!written) return Result<void>::failure(written.error());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+void GuiService::draw_popup_host(PopupObject& popup) {
+    framebuffer_.clear();
+    CanvasObject canvas;
+    canvas.framebuffer = &framebuffer_;
+    canvas.color = 1;
+    canvas.orientation = 0;
+
+    if(!popup.header.empty()) {
+        std::int32_t x = static_cast<std::int32_t>(popup.header_x) -
+            static_cast<std::int32_t>(popup.header.size()) * 6 / 2;
+        if(x < 0) x = 0;
+        draw_text(canvas, x, static_cast<std::int32_t>(popup.header_y), popup.header);
+    }
+    if(!popup.text.empty()) {
+        std::int32_t x = static_cast<std::int32_t>(popup.text_x) -
+            static_cast<std::int32_t>(popup.text.size()) * 6 / 2;
+        if(x < 0) x = 0;
+        draw_text(canvas, x, static_cast<std::int32_t>(popup.text_y), popup.text);
+    }
+}
+
+bool GuiService::handle_popup_key(PopupObject& popup) {
+    if(popup.callback == 0) return false;
+    GuestWorkItem work;
+    work.function = GuestPtr{popup.callback};
+    work.args = {popup.context, 0, 0, 0};
+    work.arg_count = 1;
+    work.debug_name = "popup-key";
+    work_queue_->push(std::move(work));
+    return true;
+}
+
+Result<void> GuiService::popup_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<PopupObject>()));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::popup_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::popup_reset(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto popup = handles_->get<PopupObject>(handle.value());
+    if(popup) {
+        popup->header.clear();
+        popup->text.clear();
+        popup->callback = 0;
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::popup_get_view(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto popup = handles_->get<PopupObject>(handle.value());
+    if(!popup) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid popup"));
+    auto view = std::make_shared<ViewObject>();
+    view->host_widget_handle = handle.value();
+    view->host_widget_kind = 6;
+    invocation.set_result_u32(handles_->insert(view));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::popup_set_callback(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto callback = arg(invocation, 1);
+    if(!handle || !callback) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "callback args"));
+    auto popup = handles_->get<PopupObject>(handle.value());
+    if(popup) popup->callback = callback.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::popup_set_context(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto context = arg(invocation, 1);
+    if(!handle || !context) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "context args"));
+    auto popup = handles_->get<PopupObject>(handle.value());
+    if(popup) popup->context = context.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::popup_set_header(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto ptr = arg(invocation, 1);
+    auto x = arg(invocation, 2);
+    auto y = arg(invocation, 3);
+    if(!handle || !ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "header args"));
+    auto popup = handles_->get<PopupObject>(handle.value());
+    if(!popup) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid popup"));
+    popup->header.clear();
+    if(ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+        if(text) popup->header = std::move(text.value());
+    }
+    if(x) popup->header_x = x.value();
+    if(y) popup->header_y = y.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::popup_set_text(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto ptr = arg(invocation, 1);
+    auto x = arg(invocation, 2);
+    auto y = arg(invocation, 3);
+    if(!handle || !ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "text args"));
+    auto popup = handles_->get<PopupObject>(handle.value());
+    if(!popup) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid popup"));
+    popup->text.clear();
+    if(ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+        if(text) popup->text = std::move(text.value());
+    }
+    if(x) popup->text_x = x.value();
+    if(y) popup->text_y = y.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::popup_set_icon(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto popup = handles_->get<PopupObject>(handle.value());
+    if(popup) {
+        auto x = arg(invocation, 1);
+        auto y = arg(invocation, 2);
+        auto icon = arg(invocation, 3);
+        if(x) popup->icon_x = static_cast<std::int32_t>(x.value());
+        if(y) popup->icon_y = static_cast<std::int32_t>(y.value());
+        if(icon) popup->icon_ptr = icon.value();
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::popup_set_timeout(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::popup_enable_timeout(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::popup_disable_timeout(ApiInvocation& invocation) {
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
