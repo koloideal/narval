@@ -178,6 +178,15 @@ Result<ElfFile> ElfFile::parse(std::span<const std::byte> bytes) {
     }
 
     for(const auto& section : elf.sections_) {
+        if(!section.name.starts_with(".fast.rel")) continue;
+        elf.fast_relocation_sections_.push_back(FastRelocationSectionInfo{
+            section.index,
+            section.name,
+            section.name.substr(std::string(".fast.rel").size()),
+        });
+    }
+
+    for(const auto& section : elf.sections_) {
         if(section.type != sht_symtab) continue;
         if(section.link >= elf.sections_.size()) {
             return Result<ElfFile>::failure(elf_error("symbol table string link is out of range"));

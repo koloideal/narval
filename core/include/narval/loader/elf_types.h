@@ -56,6 +56,12 @@ struct RelocationSectionInfo {
     std::size_t relocation_count = 0;
 };
 
+struct FastRelocationSectionInfo {
+    std::size_t index = 0;
+    std::string name;
+    std::string target_name;
+};
+
 struct ImportSymbol {
     std::string name;
     std::uint32_t hash = 0;

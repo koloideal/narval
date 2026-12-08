@@ -90,6 +90,7 @@ if(BUILD_TESTING)
         tests/test_api_catalog.cpp
         tests/test_api_import_layout.cpp
         tests/test_elf_loader.cpp
+        tests/test_fast_relocations.cpp
         tests/test_guest_heap.cpp
         tests/test_guest_memory.cpp
         tests/test_scheduler.cpp
@@ -97,5 +98,6 @@ if(BUILD_TESTING)
     )
     target_link_libraries(narval_core_tests PRIVATE narval::core GTest::gtest_main)
     target_compile_options(narval_core_tests PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_definitions(narval_core_tests PRIVATE NARVAL_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")
     gtest_discover_tests(narval_core_tests)
 endif()

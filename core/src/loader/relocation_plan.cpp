@@ -2,6 +2,8 @@
 
 #include <narval/domain/binary_reader.h>
 
+#include <unordered_map>
+
 namespace narval {
 namespace {
 
@@ -30,13 +32,126 @@ std::size_t RelocationPlan::error_count() const {
 Result<RelocationPlan> RelocationPlanner::build(const ElfFile& elf) {
     RelocationPlan plan;
 
-    if(elf.has_fast_relocations()) {
-        plan.diagnostics.push_back(RelocationDiagnostic{
-            RelocationDiagnosticSeverity::Info,
-            "fast relocation sections are present; standard relocation sections are still authoritative in this stage",
-            ".fast.rel.*",
-            std::nullopt,
-        });
+    // Fast relocation sections take precedence over standard relocation sections
+    // for the same target, mirroring the official Flipper loader.
+    std::unordered_map<std::size_t, const FastRelocationSectionInfo*> fast_by_target;
+    for(const auto& fast_info : elf.fast_relocation_sections()) {
+        const ElfSection* target = elf.find_section(fast_info.target_name);
+        if(target == nullptr) {
+            plan.diagnostics.push_back(RelocationDiagnostic{
+                RelocationDiagnosticSeverity::Error,
+                "fast relocation target section '" + fast_info.target_name + "' not found",
+                fast_info.name,
+                std::nullopt,
+            });
+            continue;
+        }
+        fast_by_target[target->index] = &fast_info;
+    }
+
+    for(const auto& [target_index, fast_info] : fast_by_target) {
+        const ElfSection& fast_section = elf.sections()[fast_info->index];
+        auto data_result = elf.section_data(fast_section);
+        if(!data_result) {
+            return Result<RelocationPlan>::failure(data_result.error());
+        }
+        const auto data = data_result.value();
+        if(data.size() < 5) {
+            return Result<RelocationPlan>::failure(relocation_error("fast relocation section is too small"));
+        }
+        const std::uint8_t version = static_cast<std::uint8_t>(data[0]);
+        if(version != 1) {
+            return Result<RelocationPlan>::failure(relocation_error(
+                "unsupported fast relocation version " + std::to_string(version)));
+        }
+        auto records_count = detail::read_le32(data, 1);
+        if(!records_count) {
+            return Result<RelocationPlan>::failure(relocation_error("failed to read fast relocation record count"));
+        }
+
+        std::size_t pos = 5;
+        for(std::uint32_t record = 0; record < records_count.value(); ++record) {
+            if(pos + 5 > data.size()) {
+                return Result<RelocationPlan>::failure(relocation_error("fast relocation record header is truncated"));
+            }
+            const std::uint8_t flags = static_cast<std::uint8_t>(data[pos]);
+            const bool is_section = (flags & 0x80u) != 0;
+            const std::uint32_t type = flags & 0x7fu;
+            pos += 1;
+            auto hash_or_section = detail::read_le32(data, pos);
+            if(!hash_or_section) {
+                return Result<RelocationPlan>::failure(relocation_error("failed to read fast relocation symbol field"));
+            }
+            pos += 4;
+
+            std::uint32_t section_value = 0;
+            if(is_section) {
+                if(pos + 4 > data.size()) {
+                    return Result<RelocationPlan>::failure(relocation_error("fast relocation section value is truncated"));
+                }
+                auto parsed_value = detail::read_le32(data, pos);
+                if(!parsed_value) {
+                    return Result<RelocationPlan>::failure(relocation_error("failed to read fast relocation section value"));
+                }
+                section_value = parsed_value.value();
+                pos += 4;
+            }
+
+            if(pos + 4 > data.size()) {
+                return Result<RelocationPlan>::failure(relocation_error("fast relocation offset count is truncated"));
+            }
+            auto offsets_count = detail::read_le32(data, pos);
+            if(!offsets_count) {
+                return Result<RelocationPlan>::failure(relocation_error("failed to read fast relocation offset count"));
+            }
+            pos += 4;
+
+            if(pos + static_cast<std::size_t>(offsets_count.value()) * 3u > data.size()) {
+                return Result<RelocationPlan>::failure(relocation_error("fast relocation offsets are truncated"));
+            }
+
+            const bool supported = is_supported_arm_relocation(type);
+            if(!supported) {
+                plan.diagnostics.push_back(RelocationDiagnostic{
+                    RelocationDiagnosticSeverity::Error,
+                    "unsupported fast relocation type " + std::to_string(type) + " (" + arm_relocation_name(type) + ")",
+                    fast_info->name,
+                    std::nullopt,
+                });
+            }
+            if(is_section && hash_or_section.value() >= elf.sections().size()) {
+                plan.diagnostics.push_back(RelocationDiagnostic{
+                    RelocationDiagnosticSeverity::Error,
+                    "fast relocation references section index out of range",
+                    fast_info->name,
+                    std::nullopt,
+                });
+            }
+
+            for(std::uint32_t offset_index = 0; offset_index < offsets_count.value(); ++offset_index) {
+                const std::uint32_t offset =
+                    static_cast<std::uint32_t>(data[pos]) |
+                    (static_cast<std::uint32_t>(data[pos + 1]) << 8u) |
+                    (static_cast<std::uint32_t>(data[pos + 2]) << 16u);
+                pos += 3;
+
+                RelocationEntry entry;
+                entry.relocation_section_index = fast_info->index;
+                entry.target_section_index = target_index;
+                entry.offset_in_target = offset;
+                entry.type = type;
+                entry.supported = supported;
+                if(is_section) {
+                    entry.symbol_kind = RelocationSymbolKind::FastInternalSection;
+                    entry.fast_section_index = hash_or_section.value();
+                    entry.fast_section_value = section_value;
+                } else {
+                    entry.symbol_kind = RelocationSymbolKind::FastApiHash;
+                    entry.fast_hash = hash_or_section.value();
+                }
+                plan.entries.push_back(entry);
+            }
+        }
     }
 
     for(const auto& relocation_info : elf.relocation_sections()) {
@@ -47,6 +162,16 @@ Result<RelocationPlan> RelocationPlanner::build(const ElfFile& elf) {
             plan.diagnostics.push_back(RelocationDiagnostic{
                 RelocationDiagnosticSeverity::Error,
                 "target section index is out of range",
+                relocation_info.name,
+                std::nullopt,
+            });
+            continue;
+        }
+
+        if(fast_by_target.count(relocation_info.target_section_index) != 0) {
+            plan.diagnostics.push_back(RelocationDiagnostic{
+                RelocationDiagnosticSeverity::Info,
+                "standard relocation section is superseded by fast relocations",
                 relocation_info.name,
                 std::nullopt,
             });
@@ -88,16 +213,17 @@ Result<RelocationPlan> RelocationPlanner::build(const ElfFile& elf) {
             const std::uint32_t type = info.value() & 0xffu;
             const bool supported = is_supported_arm_relocation(type);
 
-            plan.entries.push_back(RelocationEntry{
-                relocation_info.index,
-                relocation_info.target_section_index,
-                offset.value(),
-                symbol_index,
-                type,
-                is_rela,
-                addend,
-                supported,
-            });
+            RelocationEntry entry;
+            entry.relocation_section_index = relocation_info.index;
+            entry.target_section_index = relocation_info.target_section_index;
+            entry.offset_in_target = offset.value();
+            entry.symbol_index = symbol_index;
+            entry.type = type;
+            entry.has_explicit_addend = is_rela;
+            entry.explicit_addend = addend;
+            entry.supported = supported;
+            entry.symbol_kind = RelocationSymbolKind::ElfSymbolIndex;
+            plan.entries.push_back(entry);
 
             if(symbol_index >= elf.symbols().size()) {
                 plan.diagnostics.push_back(RelocationDiagnostic{

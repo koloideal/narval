@@ -16,15 +16,26 @@ enum class RelocationDiagnosticSeverity {
     Error,
 };
 
+enum class RelocationSymbolKind {
+    ElfSymbolIndex,
+    FastInternalSection,
+    FastApiHash,
+};
+
 struct RelocationEntry {
     std::size_t relocation_section_index = 0;
     std::size_t target_section_index = 0;
     std::uint32_t offset_in_target = 0;
-    std::uint32_t symbol_index = 0;
     std::uint32_t type = 0;
     bool has_explicit_addend = false;
     std::int32_t explicit_addend = 0;
     bool supported = false;
+
+    RelocationSymbolKind symbol_kind = RelocationSymbolKind::ElfSymbolIndex;
+    std::uint32_t symbol_index = 0;
+    std::size_t fast_section_index = 0;
+    std::uint32_t fast_section_value = 0;
+    std::uint32_t fast_hash = 0;
 };
 
 struct RelocationDiagnostic {

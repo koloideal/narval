@@ -37,6 +37,37 @@ Result<GuestPtr> resolve_symbol(
     return Result<GuestPtr>::success(placement->address + symbol.value);
 }
 
+Result<GuestPtr> resolve_fast_entry_symbol(
+    const ElfFile& elf,
+    const MemoryLayoutPlan& layout,
+    const RelocationEntry& entry,
+    const ExternalSymbolResolver& external_symbols) {
+    if(entry.symbol_kind == RelocationSymbolKind::FastInternalSection) {
+        const SectionPlacement* placement = find_placement(layout, entry.fast_section_index);
+        if(placement == nullptr) {
+            return Result<GuestPtr>::failure(relocation_apply_error(
+                "fast relocation refers to a section that is not loaded"));
+        }
+        return Result<GuestPtr>::success(placement->address + entry.fast_section_value);
+    }
+    if(entry.symbol_kind == RelocationSymbolKind::FastApiHash) {
+        for(const auto& import : elf.imports()) {
+            if(import.hash != entry.fast_hash) continue;
+            ElfSymbol synthetic;
+            synthetic.name = import.name;
+            synthetic.section_index = shn_undef;
+            return external_symbols.resolve_external(synthetic);
+        }
+        return Result<GuestPtr>::failure(relocation_apply_error(
+            "fast relocation API hash 0x" + std::to_string(entry.fast_hash) +
+            " does not match any imported symbol"));
+    }
+    if(entry.symbol_index >= elf.symbols().size()) {
+        return Result<GuestPtr>::failure(relocation_apply_error("symbol index is out of range"));
+    }
+    return resolve_symbol(layout, elf.symbols()[entry.symbol_index], external_symbols);
+}
+
 Result<std::uint16_t> read_u16(GuestMemory& memory, GuestPtr address) {
     auto bytes = memory.read(address, 2);
     if(!bytes) return Result<std::uint16_t>::failure(bytes.error());
@@ -189,9 +220,6 @@ Result<void> RelocationApplier::apply(
     GuestMemory& memory,
     const ExternalSymbolResolver& external_symbols) {
     for(const auto& entry : plan.entries) {
-        if(entry.symbol_index >= elf.symbols().size()) {
-            return Result<void>::failure(relocation_apply_error("symbol index is out of range"));
-        }
         const SectionPlacement* placement = find_placement(layout, entry.target_section_index);
         if(placement == nullptr) {
             return Result<void>::failure(relocation_apply_error("target section is not loaded"));
@@ -201,9 +229,10 @@ Result<void> RelocationApplier::apply(
         }
 
         const GuestPtr place = placement->address + entry.offset_in_target;
-        auto symbol_address = resolve_symbol(
+        auto symbol_address = resolve_fast_entry_symbol(
+            elf,
             layout,
-            elf.symbols()[entry.symbol_index],
+            entry,
             external_symbols);
         if(!symbol_address) {
             return Result<void>::failure(symbol_address.error());

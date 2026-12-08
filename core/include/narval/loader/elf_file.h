@@ -46,6 +46,10 @@ public:
         return imports_;
     }
 
+    const std::vector<FastRelocationSectionInfo>& fast_relocation_sections() const {
+        return fast_relocation_sections_;
+    }
+
     bool has_fast_relocations() const {
         return has_fast_relocations_;
     }
@@ -65,6 +69,7 @@ private:
     std::vector<ElfSymbol> symbols_;
     std::vector<RelocationSectionInfo> relocation_sections_;
     std::vector<ImportSymbol> imports_;
+    std::vector<FastRelocationSectionInfo> fast_relocation_sections_;
     bool has_fast_relocations_ = false;
 };
 
