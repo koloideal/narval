@@ -85,6 +85,22 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_thread_yield", &FuriService::thread_yield},
         {"furi_ms_to_ticks", &FuriService::ms_to_ticks},
         {"furi_hal_rtc_get_datetime", &FuriService::rtc_get_datetime},
+        {"furi_hal_gpio_init", &FuriService::hal_gpio_init},
+        {"furi_hal_gpio_init_simple", &FuriService::hal_gpio_init_simple},
+        {"furi_hal_gpio_write", &FuriService::hal_gpio_write},
+        {"furi_hal_gpio_read", &FuriService::hal_gpio_read},
+        {"furi_hal_serial_control_acquire", &FuriService::hal_serial_control_acquire},
+        {"furi_hal_serial_control_release", &FuriService::hal_serial_control_release},
+        {"furi_hal_serial_init", &FuriService::hal_serial_init},
+        {"furi_hal_serial_deinit", &FuriService::hal_serial_deinit},
+        {"furi_hal_serial_tx", &FuriService::hal_serial_tx},
+        {"furi_hal_speaker_acquire", &FuriService::hal_speaker_acquire},
+        {"furi_hal_speaker_release", &FuriService::hal_speaker_release},
+        {"furi_hal_power_enable_otg", &FuriService::hal_power_enable_otg},
+        {"furi_hal_power_disable_otg", &FuriService::hal_power_disable_otg},
+        {"furi_hal_power_get_battery_percent", &FuriService::hal_power_get_battery_percent},
+        {"furi_hal_vibro_on", &FuriService::hal_vibro_on},
+        {"furi_hal_light_set", &FuriService::hal_light_set},
         {"furi_kernel_get_tick_frequency", &FuriService::kernel_tick_frequency},
         {"furi_thread_set_callback", &FuriService::thread_set_callback},
         {"furi_thread_set_context", &FuriService::thread_set_context},
@@ -1231,6 +1247,91 @@ Result<void> FuriService::rtc_get_datetime(ApiInvocation& invocation) {
 
 Result<void> FuriService::set_string_content(std::uint32_t handle, const std::string& text, GuestMemory& memory) {
     return write_string_object(handle, text, memory);
+}
+
+
+// NullHardware semantics per AGENTS.md 4.6: peripherals physically exist but
+// nothing is connected. Acquisition succeeds, reads return neutral values,
+// writes are accepted and dropped.
+
+Result<void> FuriService::hal_gpio_init(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_gpio_init_simple(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_gpio_write(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_gpio_read(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_serial_control_acquire(ApiInvocation& invocation) {
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_serial_control_release(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_serial_init(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_serial_deinit(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_serial_tx(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_speaker_acquire(ApiInvocation& invocation) {
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_speaker_release(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_power_enable_otg(ApiInvocation& invocation) {
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_power_disable_otg(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_power_get_battery_percent(ApiInvocation& invocation) {
+    invocation.set_result_u32(100);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_vibro_on(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_light_set(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
 }
 
 } // namespace narval

@@ -41,6 +41,42 @@ void register_gpio_symbols(ApiCatalog& catalog) {
     }
 }
 
+
+void register_notification_sequences(ApiCatalog& catalog) {
+    for(const char* sequence_name : {
+            "sequence_success",
+            "sequence_error",
+            "sequence_display_backlight_enforce_auto",
+            "sequence_display_backlight_enforce_on",
+            "sequence_display_backlight_off",
+            "sequence_single_vibro",
+            "sequence_double_vibro",
+            "sequence_blink_start_blue",
+            "sequence_blink_start_red",
+            "sequence_blink_start_green",
+            "sequence_blink_start_magenta",
+            "sequence_blink_start_cyan",
+            "sequence_blink_start_yellow",
+            "sequence_blink_stop",
+            "sequence_reset_rgb",
+            "sequence_blink_blue_100",
+            "sequence_blink_red_100",
+            "sequence_blink_green_100",
+            "sequence_charged",
+            "sequence_charging",
+            "sequence_not_charging",
+            "sequence_flipper_garage_door_close",
+            "sequence_flipper_garage_door_open"}) {
+        ApiSymbolDescription sequence;
+        sequence.name = sequence_name;
+        sequence.kind = ApiSymbolKind::Variable;
+        sequence.availability = ApiSymbolAvailability::Implemented;
+        sequence.backing_size = 64;
+        sequence.backing_alignment = 4;
+        (void)catalog.register_symbol(sequence);
+    }
+}
+
 } // namespace
 
 struct RuntimeHost::Impl {
@@ -129,6 +165,7 @@ Result<std::unique_ptr<RuntimeHost>> RuntimeHost::create(RuntimeHostOptions opti
     host->impl_->engine = std::move(engine_result.value());
 
     register_gpio_symbols(host->impl_->catalog);
+    register_notification_sequences(host->impl_->catalog);
     host->impl_->dispatcher.set_fallback_handler([](ApiInvocation& invocation) {
         invocation.set_result_u32(0);
         return Result<void>::success();
