@@ -35,6 +35,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+import android.app.Activity
+import android.content.pm.ActivityInfo
 import dev.narval.library.FapEntry
 import dev.narval.runtime.NarvalRuntime
 import kotlinx.coroutines.delay
@@ -147,120 +151,130 @@ fun EmulatorScreen(
         runtime.injectInput(key, type)
     }
 
-    Column(
+    // The device is a horizontal handheld; the shell only reads true in
+    // landscape, so the activity is rotated for the lifetime of the run.
+    val activity = LocalContext.current as? Activity
+    DisposableEffect(Unit) {
+        val previous = activity?.requestedOrientation
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        onDispose {
+            if (previous != null) activity?.requestedOrientation = previous
+        }
+    }
+
+    Row(
         modifier = Modifier
             .fillMaxSize()
             .background(FlipperBlack)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Top bar: app name + exit.
+        // Device body fills the screen edge to edge like the real shell.
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 8.dp),
+                .fillMaxSize()
+                .clip(RoundedCornerShape(28.dp))
+                .background(ShellWhite)
+                .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = entry?.displayName ?: "running",
-                color = FlipperGray,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-            )
-            Spacer(modifier = Modifier.weight(1f))
-            Text(
-                text = "eject",
-                color = FlipperOrange,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .pointerInput(Unit) {
-                        detectTapGestures(onPress = { onExit() })
-                    }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            )
-        }
-
-        // Device body.
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(ShellWhite)
-                .padding(14.dp),
-        ) {
-            // Bezel + lcd.
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(BezelBlack)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                FlipperDisplay(
-                    pixels = pixels,
-                    modifier = Modifier.clip(RoundedCornerShape(2.dp)),
+            // Left cluster: d-pad cross with center cap.
+            Box(modifier = Modifier.size(150.dp)) {
+                DeviceButton(
+                    label = "^", key = NarvalRuntime.InputKey.Up, onKey = ::inject,
+                    modifier = Modifier
+                        .size(50.dp)
+                        .align(Alignment.TopCenter), round = false,
+                )
+                DeviceButton(
+                    label = "<", key = NarvalRuntime.InputKey.Left, onKey = ::inject,
+                    modifier = Modifier
+                        .size(50.dp)
+                        .align(Alignment.CenterStart), round = false,
+                )
+                DeviceButton(
+                    label = ">", key = NarvalRuntime.InputKey.Right, onKey = ::inject,
+                    modifier = Modifier
+                        .size(50.dp)
+                        .align(Alignment.CenterEnd), round = false,
+                )
+                DeviceButton(
+                    label = "v", key = NarvalRuntime.InputKey.Down, onKey = ::inject,
+                    modifier = Modifier
+                        .size(50.dp)
+                        .align(Alignment.BottomCenter), round = false,
+                )
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .align(Alignment.Center)
+                        .clip(CircleShape)
+                        .background(ShellShade),
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.width(14.dp))
 
-            // Controls row — physical layout: cross left, ok center-right, back far right.
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // D-pad cross.
-                Box(modifier = Modifier.size(132.dp)) {
-                    DeviceButton(
-                        label = "^", key = NarvalRuntime.InputKey.Up, onKey = ::inject,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .align(Alignment.TopCenter), round = false,
-                    )
-                    DeviceButton(
-                        label = "<", key = NarvalRuntime.InputKey.Left, onKey = ::inject,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .align(Alignment.CenterStart), round = false,
-                    )
-                    DeviceButton(
-                        label = ">", key = NarvalRuntime.InputKey.Right, onKey = ::inject,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .align(Alignment.CenterEnd), round = false,
-                    )
-                    DeviceButton(
-                        label = "v", key = NarvalRuntime.InputKey.Down, onKey = ::inject,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .align(Alignment.BottomCenter), round = false,
-                    )
-                    // Center cap of the cross.
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .align(Alignment.Center)
-                            .clip(CircleShape)
-                            .background(ShellShade),
+            // Center: bezel + lcd take all remaining width.
+            Column(modifier = Modifier.weight(1f)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(BezelBlack)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    FlipperDisplay(
+                        pixels = pixels,
+                        modifier = Modifier.clip(RoundedCornerShape(2.dp)),
                     )
                 }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = entry?.displayName ?: "running",
+                        color = ShellShade,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = "eject",
+                        color = FlipperOrange,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .pointerInput(Unit) {
+                                detectTapGestures(onPress = { onExit() })
+                            }
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            }
 
-                // OK — the big orange round button.
+            Spacer(modifier = Modifier.width(14.dp))
+
+            // Right cluster: big orange ok above round back.
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
                 DeviceButton(
                     label = "OK", key = NarvalRuntime.InputKey.Ok, onKey = ::inject,
-                    modifier = Modifier.size(64.dp), filled = true,
+                    modifier = Modifier.size(72.dp), filled = true,
                 )
-
-                // Back — round dark button with return arrow.
+                Spacer(modifier = Modifier.height(14.dp))
                 DeviceButton(
                     label = "<-", key = NarvalRuntime.InputKey.Back, onKey = ::inject,
-                    modifier = Modifier.size(52.dp),
+                    modifier = Modifier.size(54.dp),
                 )
             }
         }
-
-        Spacer(modifier = Modifier.weight(1f))
     }
 }

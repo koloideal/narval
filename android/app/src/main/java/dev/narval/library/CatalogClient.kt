@@ -21,6 +21,8 @@ data class CatalogApp(
     val versionName: String,
     val versionUid: String,
     val category: String,
+    val sdkTarget: String,
+    val sdkApi: String,
 )
 
 object CatalogClient {
@@ -43,6 +45,7 @@ object CatalogClient {
                 val obj = array.getJSONObject(i)
                 val version = obj.optJSONObject("current_version") ?: continue
                 if (version.optString("status") != "READY") continue
+                val sdk = version.optJSONObject("current_build")?.optJSONObject("sdk")
                 apps.add(
                     CatalogApp(
                         uid = obj.optString("_id"),
@@ -53,6 +56,8 @@ object CatalogClient {
                         versionName = version.optString("version"),
                         versionUid = version.optString("_id"),
                         category = obj.optString("category_id"),
+                        sdkTarget = sdk?.optString("target")?.ifBlank { TARGET } ?: TARGET,
+                        sdkApi = sdk?.optString("api")?.ifBlank { API } ?: API,
                     ),
                 )
                 if (apps.size >= limit) break
@@ -66,7 +71,9 @@ object CatalogClient {
     /** Downloads the fap bytes for a catalog version. Returns null on failure
      *  or when the payload is not a fap ELF container. */
     suspend fun downloadFap(app: CatalogApp): ByteArray? = withContext(Dispatchers.IO) {
-        val bytes = httpGetBytes("$BASE/application/version/${app.versionUid}/build/$TARGET/$API")
+        // Builds exist only for the sdk coordinates the catalog compiled
+        // against; anything else answers a json detail error, not a fap.
+        val bytes = httpGetBytes("$BASE/application/version/${app.versionUid}/build/${app.sdkTarget}/${app.sdkApi}")
             ?: return@withContext null
         // Direct fap: ELF magic. Bundles (tar) are not unpacked yet.
         if (bytes.size > 4 && bytes[0] == 0x7f.toByte() && bytes[1] == 'E'.code.toByte()) {

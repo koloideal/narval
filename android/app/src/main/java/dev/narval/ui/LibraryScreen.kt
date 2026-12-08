@@ -95,7 +95,16 @@ fun LibraryScreen(
     onLaunch: (FapEntry) -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(0) }
-    var entries by remember { mutableStateOf(library.list()) }
+    val prefs = remember {
+        androidx.compose.ui.platform.LocalContext.current
+            .getSharedPreferences("narval", android.content.Context.MODE_PRIVATE)
+    }
+    val lastPlayed = prefs.getString("last_fap", null)
+    var entries by remember {
+        mutableStateOf(
+            library.list().sortedByDescending { it.file.name == lastPlayed },
+        )
+    }
     var pendingDelete by remember { mutableStateOf<FapEntry?>(null) }
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -263,6 +272,7 @@ private fun InstalledTab(
             }
         }
         items(entries, key = { it.file.absolutePath }) { entry ->
+            val isLast = entry.file.name == lastPlayed
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -282,8 +292,9 @@ private fun InstalledTab(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "api ${entry.apiMajor}.${entry.apiMinor}",
-                        color = FlipperGray,
+                        text = if (isLast) "last played · api ${entry.apiMajor}.${entry.apiMinor}"
+                            else "api ${entry.apiMajor}.${entry.apiMinor}",
+                        color = if (isLast) FlipperOrange else FlipperGray,
                         fontFamily = mono,
                         fontSize = 11.sp,
                     )
