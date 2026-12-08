@@ -551,3 +551,9 @@ text_input/dialogs — следующие по весу кластеры в miss
    d-pad слева, кнопки A/B/back справа и снизу; официальный каталог приложений хостится на
    github.com/flipperdevices/flipper-application-catalog (API каталога задокументирован там же,
    fap'ы скачиваются по target/api-version устройства).
+6. Build-факты Android: сборка — системный `gradle` (НЕ gradlew, его нет в репо) из корня `android/`;
+   core-исходники подхватываются через `file(GLOB_RECURSE)`, кешируемый при configure — после
+   добавления .cpp в core нужно `touch android/app/src/main/cpp/CMakeLists.txt`, иначе линкер
+   молча теряет новые сервисы. Каталог приложений: api catalog.flipperzero.one/api/v0/0, билды
+   существуют только под sdk target/api конкретной версии (лежат в json current_build.sdk),
+   payload — сырой fap ELF, при неверных координатах приходит json error вместо бинаря.
