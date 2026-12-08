@@ -24,6 +24,8 @@ private:
     Result<void> memchr(ApiInvocation& invocation);
     Result<void> strlen(ApiInvocation& invocation);
     Result<void> strlcpy(ApiInvocation& invocation);
+    Result<void> errno_ptr(ApiInvocation& invocation);
+    Result<void> abort_impl(ApiInvocation& invocation);
     Result<void> strlcat(ApiInvocation& invocation);
     Result<void> strcmp(ApiInvocation& invocation);
     Result<void> strncmp(ApiInvocation& invocation);
@@ -40,6 +42,7 @@ private:
     Result<void> snprintf(ApiInvocation& invocation);
 
     GuestHeap* heap_;
+    std::uint32_t errno_cell_ = 0;
     std::uint32_t random_state_ = 0x6d2b79f5u;
 };
 

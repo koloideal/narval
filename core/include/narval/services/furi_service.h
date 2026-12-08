@@ -196,6 +196,13 @@ private:
     Result<void> hal_power_is_otg_enabled(ApiInvocation& invocation);
     Result<void> hal_speaker_stop(ApiInvocation& invocation);
     Result<void> expansion_control(ApiInvocation& invocation);
+    Result<void> hal_usb_set_config(ApiInvocation& invocation);
+    Result<void> hal_usb_get_config(ApiInvocation& invocation);
+    Result<void> nfc_alloc(ApiInvocation& invocation);
+    Result<void> nfc_free(ApiInvocation& invocation);
+    struct NfcObject {
+        std::uint32_t placeholder = 0;
+    };
     Result<void> kernel_tick_frequency(ApiInvocation& invocation);
     Result<void> thread_set_callback(ApiInvocation& invocation);
     Result<void> thread_set_context(ApiInvocation& invocation);

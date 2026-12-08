@@ -37,6 +37,8 @@ Result<void> LibcService::register_handlers(ApiDispatcher& dispatcher) {
         {"strncmp", &LibcService::strncmp},
         {"strcpy", &LibcService::strcpy},
         {"strlcpy", &LibcService::strlcpy},
+        {"__errno", &LibcService::errno_ptr},
+        {"abort", &LibcService::abort_impl},
         {"strlcat", &LibcService::strlcat},
         {"strncpy", &LibcService::strncpy},
         {"strcat", &LibcService::strcat},
@@ -418,6 +420,23 @@ Result<void> LibcService::strlcat(ApiInvocation& invocation) {
     }
     invocation.set_result_u32(static_cast<std::uint32_t>(total));
     return Result<void>::success();
+}
+
+
+Result<void> LibcService::errno_ptr(ApiInvocation& invocation) {
+    if(errno_cell_ == 0) {
+        auto allocation = heap_->allocate(4, 4);
+        if(!allocation) return Result<void>::failure(allocation.error());
+        errno_cell_ = allocation.value().value;
+    }
+    invocation.set_result_u32(errno_cell_);
+    return Result<void>::success();
+}
+
+Result<void> LibcService::abort_impl(ApiInvocation& invocation) {
+    // Guest abort terminates the current slice with a failure visible to the
+    // host; there is no correct value to return.
+    return Result<void>::failure(Error::make(ErrorCode::Unsupported, "guest called abort()"));
 }
 
 } // namespace narval

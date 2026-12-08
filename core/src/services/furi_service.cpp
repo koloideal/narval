@@ -110,6 +110,13 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_hal_speaker_stop", &FuriService::hal_speaker_stop},
         {"furi_hal_speaker_start", &FuriService::hal_speaker_stop},
         {"expansion_enable", &FuriService::expansion_control},
+        {"furi_hal_usb_set_config", &FuriService::hal_usb_set_config},
+        {"furi_hal_usb_get_config", &FuriService::hal_usb_get_config},
+        {"furi_hal_usb_enable", &FuriService::hal_usb_set_config},
+        {"furi_hal_usb_disable", &FuriService::hal_usb_set_config},
+        {"nfc_alloc", &FuriService::nfc_alloc},
+        {"nfc_free", &FuriService::nfc_free},
+        {"nfc_reset", &FuriService::nfc_free},
         {"expansion_disable", &FuriService::expansion_control},
         {"furi_kernel_get_tick_frequency", &FuriService::kernel_tick_frequency},
         {"furi_thread_set_callback", &FuriService::thread_set_callback},
@@ -1376,6 +1383,30 @@ Result<void> FuriService::hal_speaker_stop(ApiInvocation& invocation) {
 }
 
 Result<void> FuriService::expansion_control(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+Result<void> FuriService::hal_usb_set_config(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_usb_get_config(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::nfc_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<NfcObject>()));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::nfc_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    handles_->remove(handle.value());
     invocation.set_result_u32(0);
     return Result<void>::success();
 }

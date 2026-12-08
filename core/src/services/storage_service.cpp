@@ -57,6 +57,7 @@ Result<void> StorageService::register_handlers(ApiDispatcher& dispatcher) {
         {"storage_dir_exists", &StorageService::dir_exists},
         {"storage_common_stat", &StorageService::common_stat},
         {"storage_simply_mkdir", &StorageService::simply_mkdir},
+        {"storage_simply_remove", &StorageService::simply_remove},
         {"storage_file_exists", &StorageService::file_exists},
         {"storage_common_mkdir", &StorageService::common_mkdir},
         {"storage_common_remove", &StorageService::common_remove},
@@ -994,6 +995,20 @@ Result<void> StorageService::flipper_format_delete_key(ApiInvocation& invocation
         format->dirty = true;
     }
     invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+
+Result<void> StorageService::simply_remove(ApiInvocation& invocation) {
+    auto path_ptr = arg(invocation, 1);
+    if(!path_ptr) return Result<void>::failure(path_ptr.error());
+    auto path = read_guest_cstring(invocation.memory(), GuestPtr{path_ptr.value()});
+    if(!path) return Result<void>::failure(path.error());
+    auto resolved = vfs_->resolve(path.value());
+    std::error_code error;
+    bool removed = false;
+    if(resolved) removed = std::filesystem::remove_all(resolved.value(), error) > 0;
+    invocation.set_result_u32(removed ? 1 : 0);
     return Result<void>::success();
 }
 

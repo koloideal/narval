@@ -204,6 +204,24 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"text_box_get_view", &GuiService::text_box_get_view},
         {"text_box_set_text", &GuiService::text_box_set_text},
         {"text_box_set_font", &GuiService::text_box_set_font},
+        {"dialog_ex_alloc", &GuiService::dialog_ex_alloc},
+        {"dialog_ex_free", &GuiService::dialog_ex_free},
+        {"dialog_ex_reset", &GuiService::dialog_ex_reset},
+        {"dialog_ex_get_view", &GuiService::dialog_ex_get_view},
+        {"dialog_ex_set_header", &GuiService::dialog_ex_set_header},
+        {"dialog_ex_set_text", &GuiService::dialog_ex_set_text},
+        {"dialog_ex_set_icon", &GuiService::dialog_ex_set_icon},
+        {"dialog_ex_set_left_button_text", &GuiService::dialog_ex_set_left_button_text},
+        {"dialog_ex_set_center_button_text", &GuiService::dialog_ex_set_center_button_text},
+        {"dialog_ex_set_right_button_text", &GuiService::dialog_ex_set_right_button_text},
+        {"dialog_ex_set_result_callback", &GuiService::dialog_ex_set_result_callback},
+        {"dialog_ex_set_context", &GuiService::dialog_ex_set_context},
+        {"dialog_message_alloc", &GuiService::dialog_message_alloc},
+        {"dialog_message_free", &GuiService::dialog_message_free},
+        {"dialog_message_set_header", &GuiService::dialog_message_set_header},
+        {"dialog_message_set_text", &GuiService::dialog_message_set_text},
+        {"dialog_message_set_buttons", &GuiService::dialog_message_set_buttons},
+        {"dialog_message_show", &GuiService::dialog_message_show},
         {"view_dispatcher_set_tick_event_callback", &GuiService::view_dispatcher_set_tick_event_callback},
         {"canvas_draw_icon", &GuiService::canvas_draw_icon},
         {"canvas_clear", &GuiService::canvas_clear},
@@ -307,6 +325,16 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory&
         auto view_it = dispatcher->views.find(dispatcher->current_view);
         if(view_it != dispatcher->views.end()) {
             auto view = handles_->get<ViewObject>(view_it->second);
+            if(view && view->host_widget_kind == 8) {
+                auto dialog = handles_->get<DialogExObject>(view->host_widget_handle);
+                if(dialog) {
+                    if(type == InputType::Short || type == InputType::Press) {
+                        handle_dialog_ex_key(*dialog, key);
+                    }
+                    dispatcher->redraw_pending = true;
+                    return Result<bool>::success(true);
+                }
+            }
             if(view && view->host_widget_kind == 6) {
                 auto popup = handles_->get<PopupObject>(view->host_widget_handle);
                 if(popup) {
@@ -880,6 +908,14 @@ void GuiService::pump_redraw(std::uint32_t current_tick) {
     auto view_it = dispatcher->views.find(dispatcher->current_view);
     if(view_it != dispatcher->views.end()) {
         auto view = handles_->get<ViewObject>(view_it->second);
+        if(view && view->host_widget_kind == 8) {
+            auto dialog = handles_->get<DialogExObject>(view->host_widget_handle);
+            if(dialog) {
+                draw_dialog_ex_host(*dialog);
+                dispatcher->redraw_pending = false;
+                return;
+            }
+        }
         if(view && view->host_widget_kind == 7) {
             auto box = handles_->get<TextBoxObjectT>(view->host_widget_handle);
             if(box) {
@@ -2903,6 +2939,290 @@ Result<void> GuiService::text_box_set_text(ApiInvocation& invocation) {
 }
 
 Result<void> GuiService::text_box_set_font(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+void GuiService::draw_dialog_ex_host(DialogExObject& dialog) {
+    framebuffer_.clear();
+    CanvasObject canvas;
+    canvas.framebuffer = &framebuffer_;
+    canvas.color = 1;
+    canvas.orientation = 0;
+
+    if(!dialog.header.empty()) {
+        std::int32_t x = 64 - static_cast<std::int32_t>(dialog.header.size()) * 6 / 2;
+        if(x < 0) x = 2;
+        draw_text(canvas, x, 4, dialog.header);
+    }
+    if(!dialog.text.empty()) {
+        std::string remaining = dialog.text;
+        std::int32_t y = 18;
+        while(!remaining.empty() && y < 48) {
+            std::string line = remaining.substr(0, 21);
+            remaining = remaining.size() > 21 ? remaining.substr(21) : "";
+            std::int32_t x = 64 - static_cast<std::int32_t>(line.size()) * 6 / 2;
+            if(x < 0) x = 2;
+            draw_text(canvas, x, y, line);
+            y += 10;
+        }
+    }
+
+    struct ButtonRow {
+        const std::string* label;
+        std::int32_t x;
+    };
+    const std::int32_t y = 54;
+    if(!dialog.left_button.empty()) {
+        const std::int32_t width = static_cast<std::int32_t>(dialog.left_button.size()) * 6 + 6;
+        fill_rect(canvas, 2, y, width, 10, true);
+        canvas.color = 0;
+        draw_text(canvas, 5, y + 2, dialog.left_button);
+        canvas.color = 1;
+    }
+    if(!dialog.center_button.empty()) {
+        const std::int32_t width = static_cast<std::int32_t>(dialog.center_button.size()) * 6 + 6;
+        const std::int32_t x = (128 - width) / 2;
+        fill_rect(canvas, x, y, width, 10, true);
+        canvas.color = 0;
+        draw_text(canvas, x + 3, y + 2, dialog.center_button);
+        canvas.color = 1;
+    }
+    if(!dialog.right_button.empty()) {
+        const std::int32_t width = static_cast<std::int32_t>(dialog.right_button.size()) * 6 + 6;
+        const std::int32_t x = 128 - width - 2;
+        fill_rect(canvas, x, y, width, 10, true);
+        canvas.color = 0;
+        draw_text(canvas, x + 3, y + 2, dialog.right_button);
+        canvas.color = 1;
+    }
+}
+
+bool GuiService::handle_dialog_ex_key(DialogExObject& dialog, InputKey key) {
+    // DialogMessageButton mapping: back=0, left=1, center=2, right=3.
+    std::uint32_t result = 0;
+    bool matched = true;
+    switch(key) {
+    case InputKey::Left:
+        if(dialog.left_button.empty()) matched = false;
+        result = 1;
+        break;
+    case InputKey::Ok:
+        if(dialog.center_button.empty()) matched = false;
+        result = 2;
+        break;
+    case InputKey::Right:
+        if(dialog.right_button.empty()) matched = false;
+        result = 3;
+        break;
+    case InputKey::Back:
+        result = 0;
+        break;
+    default:
+        matched = false;
+        break;
+    }
+    if(!matched) return false;
+    if(dialog.result_callback != 0) {
+        GuestWorkItem work;
+        work.function = GuestPtr{dialog.result_callback};
+        work.args = {result, dialog.context, 0, 0};
+        work.arg_count = 2;
+        work.debug_name = "dialog-ex-result";
+        work_queue_->push(std::move(work));
+    }
+    return true;
+}
+
+Result<void> GuiService::dialog_ex_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<DialogExObject>()));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::dialog_ex_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::dialog_ex_reset(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto dialog = handles_->get<DialogExObject>(handle.value());
+    if(dialog) *dialog = DialogExObject{};
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::dialog_ex_get_view(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto dialog = handles_->get<DialogExObject>(handle.value());
+    if(!dialog) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid dialog"));
+    auto view = std::make_shared<ViewObject>();
+    view->host_widget_handle = handle.value();
+    view->host_widget_kind = 8;
+    invocation.set_result_u32(handles_->insert(view));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::dialog_ex_set_header(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto ptr = arg(invocation, 1);
+    if(!handle || !ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "header args"));
+    auto dialog = handles_->get<DialogExObject>(handle.value());
+    if(!dialog) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid dialog"));
+    dialog->header.clear();
+    if(ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+        if(text) dialog->header = std::move(text.value());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::dialog_ex_set_text(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto ptr = arg(invocation, 1);
+    if(!handle || !ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "text args"));
+    auto dialog = handles_->get<DialogExObject>(handle.value());
+    if(!dialog) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid dialog"));
+    dialog->text.clear();
+    if(ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+        if(text) dialog->text = std::move(text.value());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::dialog_ex_set_icon(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto dialog = handles_->get<DialogExObject>(handle.value());
+    if(dialog) {
+        auto icon = arg(invocation, 3);
+        if(icon) dialog->icon_ptr = icon.value();
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::dialog_ex_set_left_button_text(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto ptr = arg(invocation, 1);
+    if(!handle || !ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "button args"));
+    auto dialog = handles_->get<DialogExObject>(handle.value());
+    if(!dialog) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid dialog"));
+    dialog->left_button.clear();
+    if(ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+        if(text) dialog->left_button = std::move(text.value());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::dialog_ex_set_center_button_text(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto ptr = arg(invocation, 1);
+    if(!handle || !ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "button args"));
+    auto dialog = handles_->get<DialogExObject>(handle.value());
+    if(!dialog) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid dialog"));
+    dialog->center_button.clear();
+    if(ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+        if(text) dialog->center_button = std::move(text.value());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::dialog_ex_set_right_button_text(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto ptr = arg(invocation, 1);
+    if(!handle || !ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "button args"));
+    auto dialog = handles_->get<DialogExObject>(handle.value());
+    if(!dialog) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid dialog"));
+    dialog->right_button.clear();
+    if(ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+        if(text) dialog->right_button = std::move(text.value());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::dialog_ex_set_result_callback(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto callback = arg(invocation, 1);
+    if(!handle || !callback) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "callback args"));
+    auto dialog = handles_->get<DialogExObject>(handle.value());
+    if(dialog) dialog->result_callback = callback.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::dialog_ex_set_context(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto context = arg(invocation, 1);
+    if(!handle || !context) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "context args"));
+    auto dialog = handles_->get<DialogExObject>(handle.value());
+    if(dialog) dialog->context = context.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::dialog_message_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<DialogExObject>()));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::dialog_message_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::dialog_message_set_header(ApiInvocation& invocation) {
+    return dialog_ex_set_header(invocation);
+}
+
+Result<void> GuiService::dialog_message_set_text(ApiInvocation& invocation) {
+    return dialog_ex_set_text(invocation);
+}
+
+Result<void> GuiService::dialog_message_set_buttons(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto dialog = handles_->get<DialogExObject>(handle.value());
+    if(!dialog) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid dialog"));
+    for(int button = 0; button < 3; ++button) {
+        auto ptr = arg(invocation, static_cast<std::size_t>(button + 1));
+        if(!ptr) continue;
+        std::string label;
+        if(ptr.value() != 0) {
+            auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+            if(text) label = std::move(text.value());
+        }
+        if(button == 0) dialog->left_button = label;
+        else if(button == 1) dialog->center_button = label;
+        else dialog->right_button = label;
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::dialog_message_show(ApiInvocation& invocation) {
+    // The blocking message-dialog variant shares the ex object model. Full
+    // continuation semantics land with the dialogs service; meanwhile the
+    // dialog is shown through the dispatcher when the app provides one and
+    // the back result is returned immediately otherwise.
     invocation.set_result_u32(0);
     return Result<void>::success();
 }

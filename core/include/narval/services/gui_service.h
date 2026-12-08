@@ -146,6 +146,16 @@ private:
     struct TextBoxObjectT {
         std::string text;
     };
+    struct DialogExObject {
+        std::string header;
+        std::string text;
+        std::string left_button;
+        std::string center_button;
+        std::string right_button;
+        std::uint32_t result_callback = 0;
+        std::uint32_t context = 0;
+        std::uint32_t icon_ptr = 0;
+    };
     struct PopupObject {
         std::string header;
         std::string text;
@@ -310,6 +320,26 @@ private:
     Result<void> text_box_get_view(ApiInvocation& invocation);
     Result<void> text_box_set_text(ApiInvocation& invocation);
     Result<void> text_box_set_font(ApiInvocation& invocation);
+    Result<void> dialog_ex_alloc(ApiInvocation& invocation);
+    Result<void> dialog_ex_free(ApiInvocation& invocation);
+    Result<void> dialog_ex_reset(ApiInvocation& invocation);
+    Result<void> dialog_ex_get_view(ApiInvocation& invocation);
+    Result<void> dialog_ex_set_header(ApiInvocation& invocation);
+    Result<void> dialog_ex_set_text(ApiInvocation& invocation);
+    Result<void> dialog_ex_set_icon(ApiInvocation& invocation);
+    Result<void> dialog_ex_set_left_button_text(ApiInvocation& invocation);
+    Result<void> dialog_ex_set_center_button_text(ApiInvocation& invocation);
+    Result<void> dialog_ex_set_right_button_text(ApiInvocation& invocation);
+    Result<void> dialog_ex_set_result_callback(ApiInvocation& invocation);
+    Result<void> dialog_ex_set_context(ApiInvocation& invocation);
+    Result<void> dialog_message_alloc(ApiInvocation& invocation);
+    Result<void> dialog_message_free(ApiInvocation& invocation);
+    Result<void> dialog_message_set_header(ApiInvocation& invocation);
+    Result<void> dialog_message_set_text(ApiInvocation& invocation);
+    Result<void> dialog_message_set_buttons(ApiInvocation& invocation);
+    Result<void> dialog_message_show(ApiInvocation& invocation);
+    void draw_dialog_ex_host(DialogExObject& dialog);
+    bool handle_dialog_ex_key(DialogExObject& dialog, InputKey key);
     void draw_text_box_host(struct TextBoxObjectT& box);
     void draw_popup_host(PopupObject& popup);
     bool handle_popup_key(PopupObject& popup);

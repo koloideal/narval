@@ -111,6 +111,32 @@ void register_misc_variables(ApiCatalog& catalog) {
     (void)catalog.register_symbol(ctype);
 }
 
+
+void register_gpio_ext_pins(ApiCatalog& catalog) {
+    for(const char* pin_name : {
+            "gpio_ext_pc3",
+            "gpio_ext_pc1",
+            "gpio_ext_pc0",
+            "gpio_ext_pb13",
+            "gpio_ext_pb14",
+            "gpio_ext_pa7",
+            "gpio_ext_pa6",
+            "gpio_ext_pa4",
+            "gpio_ext_pb3",
+            "gpio_ext_pb2",
+            "gpio_ext_pb7",
+            "gpio_ext_pc5",
+            "gpio_ext_pc4"}) {
+        ApiSymbolDescription pin;
+        pin.name = pin_name;
+        pin.kind = ApiSymbolKind::Variable;
+        pin.availability = ApiSymbolAvailability::Implemented;
+        pin.backing_size = 8;
+        pin.backing_alignment = 4;
+        (void)catalog.register_symbol(pin);
+    }
+}
+
 } // namespace
 
 struct RuntimeHost::Impl {
@@ -201,6 +227,7 @@ Result<std::unique_ptr<RuntimeHost>> RuntimeHost::create(RuntimeHostOptions opti
     register_gpio_symbols(host->impl_->catalog);
     register_notification_sequences(host->impl_->catalog);
     register_misc_variables(host->impl_->catalog);
+    register_gpio_ext_pins(host->impl_->catalog);
     host->impl_->dispatcher.set_fallback_handler([](ApiInvocation& invocation) {
         invocation.set_result_u32(0);
         return Result<void>::success();
