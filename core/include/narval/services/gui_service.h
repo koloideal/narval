@@ -102,6 +102,21 @@ private:
     struct WidgetObject {
         std::vector<WidgetElement> elements;
     };
+    struct VariableItemObject {
+        std::string label;
+        std::string value_text;
+        std::uint32_t values_count = 0;
+        std::uint32_t current_index = 0;
+        std::uint32_t change_callback = 0;
+        std::uint32_t context = 0;
+        std::uint32_t item_handle = 0;
+    };
+    struct VariableItemListObject {
+        std::vector<std::uint32_t> items; // handles of VariableItemObject
+        std::uint32_t selected = 0;
+        std::uint32_t enter_callback = 0;
+        std::uint32_t context = 0;
+    };
     struct SceneManagerObjectT {
         std::vector<std::uint32_t> on_enter;
         std::vector<std::uint32_t> on_event;
@@ -200,6 +215,18 @@ private:
     Result<void> widget_add_text_scroll_element(ApiInvocation& invocation);
     Result<void> widget_add_icon_element(ApiInvocation& invocation);
     void draw_widget_host(WidgetObject& widget);
+    Result<void> variable_item_list_alloc(ApiInvocation& invocation);
+    Result<void> variable_item_list_free(ApiInvocation& invocation);
+    Result<void> variable_item_list_reset(ApiInvocation& invocation);
+    Result<void> variable_item_list_get_view(ApiInvocation& invocation);
+    Result<void> variable_item_list_add(ApiInvocation& invocation);
+    Result<void> variable_item_list_set_enter_callback(ApiInvocation& invocation);
+    Result<void> variable_item_set_current_value_index(ApiInvocation& invocation);
+    Result<void> variable_item_get_current_value_index(ApiInvocation& invocation);
+    Result<void> variable_item_set_current_value_text(ApiInvocation& invocation);
+    Result<void> variable_item_get_context(ApiInvocation& invocation);
+    void draw_variable_item_list_host(VariableItemListObject& list);
+    bool handle_variable_item_list_input_host(VariableItemListObject& list, InputKey key, InputType type);
     bool handle_widget_input_host(WidgetObject& widget, InputKey key, InputType type);
     std::optional<bool> invoke_scene_event(std::shared_ptr<struct SceneManagerObjectT>& manager, std::uint32_t event_type, std::uint32_t event_data);
     Result<void> view_dispatcher_set_tick_event_callback(ApiInvocation& invocation);

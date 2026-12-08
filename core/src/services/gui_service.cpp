@@ -157,6 +157,16 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"widget_add_button_element", &GuiService::widget_add_button_element},
         {"widget_add_text_scroll_element", &GuiService::widget_add_text_scroll_element},
         {"widget_add_icon_element", &GuiService::widget_add_icon_element},
+        {"variable_item_list_alloc", &GuiService::variable_item_list_alloc},
+        {"variable_item_list_free", &GuiService::variable_item_list_free},
+        {"variable_item_list_reset", &GuiService::variable_item_list_reset},
+        {"variable_item_list_get_view", &GuiService::variable_item_list_get_view},
+        {"variable_item_list_add", &GuiService::variable_item_list_add},
+        {"variable_item_list_set_enter_callback", &GuiService::variable_item_list_set_enter_callback},
+        {"variable_item_set_current_value_index", &GuiService::variable_item_set_current_value_index},
+        {"variable_item_get_current_value_index", &GuiService::variable_item_get_current_value_index},
+        {"variable_item_set_current_value_text", &GuiService::variable_item_set_current_value_text},
+        {"variable_item_get_context", &GuiService::variable_item_get_context},
         {"view_dispatcher_set_tick_event_callback", &GuiService::view_dispatcher_set_tick_event_callback},
         {"canvas_draw_icon", &GuiService::canvas_draw_icon},
         {"canvas_clear", &GuiService::canvas_clear},
@@ -260,6 +270,29 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type) {
         auto view_it = dispatcher->views.find(dispatcher->current_view);
         if(view_it != dispatcher->views.end()) {
             auto view = handles_->get<ViewObject>(view_it->second);
+            if(view && view->host_widget_kind == 3) {
+                auto list = handles_->get<VariableItemListObject>(view->host_widget_handle);
+                if(list) {
+                    handle_variable_item_list_input_host(*list, key, type);
+                    dispatcher->redraw_pending = true;
+                    if(key == InputKey::Back && (type == InputType::Short || type == InputType::Press)) {
+                        if(dispatcher->navigation_callback != 0) {
+                            GuestWorkItem nav;
+                            nav.function = GuestPtr{dispatcher->navigation_callback};
+                            nav.args = {dispatcher->event_context, 0, 0, 0};
+                            nav.arg_count = 1;
+                            nav.debug_name = "view-navigation";
+                            nav.result = std::make_shared<CallbackResult>();
+                            navigation_result_meta_[nav.result.get()] = attached_dispatcher_;
+                            pending_navigation_results_.push_back(nav.result);
+                            work_queue_->push(std::move(nav));
+                        } else {
+                            dispatcher->should_exit = true;
+                        }
+                    }
+                    return Result<bool>::success(true);
+                }
+            }
             if(view && view->host_widget_kind == 2) {
                 auto widget = handles_->get<WidgetObject>(view->host_widget_handle);
                 if(widget) {
@@ -771,6 +804,14 @@ void GuiService::pump_redraw(std::uint32_t current_tick) {
     auto view_it = dispatcher->views.find(dispatcher->current_view);
     if(view_it != dispatcher->views.end()) {
         auto view = handles_->get<ViewObject>(view_it->second);
+        if(view && view->host_widget_kind == 3) {
+            auto list = handles_->get<VariableItemListObject>(view->host_widget_handle);
+            if(list) {
+                draw_variable_item_list_host(*list);
+                dispatcher->redraw_pending = false;
+                return;
+            }
+        }
         if(view && view->host_widget_kind == 2) {
             auto widget = handles_->get<WidgetObject>(view->host_widget_handle);
             if(widget) {
@@ -1770,6 +1811,208 @@ Result<void> GuiService::widget_add_icon_element(ApiInvocation& invocation) {
     if(icon) element.icon_ptr = icon.value();
     widget->elements.push_back(std::move(element));
     invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+void GuiService::draw_variable_item_list_host(VariableItemListObject& list) {
+    framebuffer_.clear();
+    CanvasObject canvas;
+    canvas.framebuffer = &framebuffer_;
+    canvas.color = 1;
+    canvas.orientation = 0;
+
+    const std::int32_t line_height = 12;
+    std::int32_t y = 2;
+    for(std::size_t row = 0; row < list.items.size() && y + line_height <= 64; ++row) {
+        auto item = handles_->get<VariableItemObject>(list.items[row]);
+        if(!item) continue;
+        if(row == list.selected) {
+            fill_rect(canvas, 0, y, 128, line_height, true);
+            canvas.color = 0;
+        }
+        draw_text(canvas, 3, y + 2, item->label);
+        std::string value = item->value_text;
+        if(value.empty() && item->values_count > 0) {
+            value = std::to_string(item->current_index);
+        }
+        if(!value.empty()) {
+            const std::int32_t vx = 128 - static_cast<std::int32_t>(value.size()) * 6 - 10;
+            draw_text(canvas, vx, y + 2, value);
+        }
+        canvas.color = 1;
+        y += line_height;
+    }
+}
+
+bool GuiService::handle_variable_item_list_input_host(VariableItemListObject& list, InputKey key, InputType type) {
+    if(type != InputType::Short && type != InputType::Press) return false;
+    if(list.items.empty()) return false;
+
+    if(key == InputKey::Up) {
+        list.selected = list.selected == 0
+            ? static_cast<std::uint32_t>(list.items.size()) - 1
+            : list.selected - 1;
+        return true;
+    }
+    if(key == InputKey::Down) {
+        list.selected = (list.selected + 1) % static_cast<std::uint32_t>(list.items.size());
+        return true;
+    }
+    auto item = handles_->get<VariableItemObject>(list.items[list.selected]);
+    if(!item) return false;
+
+    if(key == InputKey::Left || key == InputKey::Right) {
+        if(item->values_count > 0) {
+            if(key == InputKey::Right) {
+                item->current_index = (item->current_index + 1) % item->values_count;
+            } else {
+                item->current_index = item->current_index == 0
+                    ? item->values_count - 1 : item->current_index - 1;
+            }
+            if(item->change_callback != 0) {
+                GuestWorkItem work;
+                work.function = GuestPtr{item->change_callback};
+                work.args = {item->item_handle, 0, 0, 0};
+                work.arg_count = 1;
+                work.debug_name = "variable-item-change";
+                work_queue_->push(std::move(work));
+            }
+        }
+        return true;
+    }
+    if(key == InputKey::Ok && list.enter_callback != 0) {
+        GuestWorkItem work;
+        work.function = GuestPtr{list.enter_callback};
+        work.args = {list.context, static_cast<std::uint32_t>(list.selected), 0, 0};
+        work.arg_count = 2;
+        work.debug_name = "variable-item-enter";
+        work_queue_->push(std::move(work));
+        return true;
+    }
+    return false;
+}
+
+Result<void> GuiService::variable_item_list_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<VariableItemListObject>()));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::variable_item_list_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto list = handles_->get<VariableItemListObject>(handle.value());
+    if(list) {
+        for(const auto item_handle : list->items) handles_->remove(item_handle);
+    }
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::variable_item_list_reset(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto list = handles_->get<VariableItemListObject>(handle.value());
+    if(!list) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid item list"));
+    for(const auto item_handle : list->items) handles_->remove(item_handle);
+    list->items.clear();
+    list->selected = 0;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::variable_item_list_get_view(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto list = handles_->get<VariableItemListObject>(handle.value());
+    if(!list) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid item list"));
+    auto view = std::make_shared<ViewObject>();
+    view->host_widget_handle = handle.value();
+    view->host_widget_kind = 3;
+    invocation.set_result_u32(handles_->insert(view));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::variable_item_list_add(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto list = handles_->get<VariableItemListObject>(handle.value());
+    if(!list) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid item list"));
+    auto label_ptr = arg(invocation, 1);
+    auto count = arg(invocation, 2);
+    auto change_cb = arg(invocation, 3);
+    auto context = arg(invocation, 4);
+
+    auto item = std::make_shared<VariableItemObject>();
+    if(label_ptr && label_ptr.value() != 0) {
+        auto label = read_guest_cstring(invocation.memory(), GuestPtr{label_ptr.value()});
+        if(label) item->label = std::move(label.value());
+    }
+    if(count) item->values_count = count.value();
+    if(change_cb) item->change_callback = change_cb.value();
+    if(context) item->context = context.value();
+    const std::uint32_t item_handle = handles_->insert(item);
+    item->item_handle = item_handle;
+    list->items.push_back(item_handle);
+    invocation.set_result_u32(item_handle);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::variable_item_list_set_enter_callback(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto callback = arg(invocation, 1);
+    auto context = arg(invocation, 2);
+    if(!handle || !callback || !context) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "enter callback args"));
+    auto list = handles_->get<VariableItemListObject>(handle.value());
+    if(!list) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid item list"));
+    list->enter_callback = callback.value();
+    list->context = context.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::variable_item_set_current_value_index(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto index = arg(invocation, 1);
+    if(!handle || !index) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "set index args"));
+    auto item = handles_->get<VariableItemObject>(handle.value());
+    if(!item) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid item"));
+    item->current_index = index.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::variable_item_get_current_value_index(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto item = handles_->get<VariableItemObject>(handle.value());
+    if(!item) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid item"));
+    invocation.set_result_u32(item->current_index);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::variable_item_set_current_value_text(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto text_ptr = arg(invocation, 1);
+    if(!handle || !text_ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "set text args"));
+    auto item = handles_->get<VariableItemObject>(handle.value());
+    if(!item) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid item"));
+    item->value_text.clear();
+    if(text_ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{text_ptr.value()});
+        if(text) item->value_text = std::move(text.value());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::variable_item_get_context(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto item = handles_->get<VariableItemObject>(handle.value());
+    if(!item) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid item"));
+    invocation.set_result_u32(item->context);
     return Result<void>::success();
 }
 
