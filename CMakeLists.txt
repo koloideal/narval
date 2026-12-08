@@ -34,6 +34,7 @@ add_library(narval_core
     core/src/api/api_import_layout.cpp
     core/src/domain/compatibility.cpp
     core/src/application/fap_image_loader.cpp
+    core/src/application/runtime_host.cpp
     core/src/application/fap_inspector.cpp
     core/src/cpu/cpu_engine.cpp
     core/src/loader/elf_file.cpp

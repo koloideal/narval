@@ -1,0 +1,219 @@
+#include <narval/application/runtime_host.h>
+
+#include <narval/memory/guest_heap.h>
+#include <narval/services/furi_service.h>
+#include <narval/services/gui_service.h>
+#include <narval/services/input_hardware_service.h>
+#include <narval/services/libc_service.h>
+#include <utility>
+
+#ifdef NARVAL_WITH_UNICORN
+#include <narval/cpu/unicorn_cpu_engine.h>
+#endif
+
+namespace narval {
+namespace {
+
+Error host_error(ErrorCode code, std::string message) {
+    return Error::make(code, "runtime host: " + std::move(message));
+}
+
+void register_gpio_symbols(ApiCatalog& catalog) {
+    for(const char* gpio_name : {
+            "gpio_button_up",
+            "gpio_button_down",
+            "gpio_button_right",
+            "gpio_button_left",
+            "gpio_button_ok",
+            "gpio_button_back"}) {
+        ApiSymbolDescription gpio;
+        gpio.name = gpio_name;
+        gpio.kind = ApiSymbolKind::Variable;
+        gpio.availability = ApiSymbolAvailability::Implemented;
+        gpio.backing_size = 8;
+        gpio.backing_alignment = 4;
+        (void)catalog.register_symbol(gpio);
+    }
+}
+
+} // namespace
+
+struct RuntimeHost::Impl {
+    RuntimeHostOptions options;
+
+#ifdef NARVAL_WITH_UNICORN
+    std::unique_ptr<UnicornCpuEngine> engine;
+#endif
+    ApiCatalog catalog{ApiProfile{"narval-bootstrap", 0, 0}};
+    ApiDispatcher dispatcher;
+    HandleTable handles;
+    GuestWorkQueue work_queue;
+
+    std::unique_ptr<RuntimeSession> session;
+    std::unique_ptr<LibcService> libc;
+    std::unique_ptr<FuriService> furi;
+    std::unique_ptr<GuiService> gui;
+    InputHardwareService input_hardware;
+
+    std::uint32_t time_ms = 0;
+    std::optional<std::uint32_t> final_return_value;
+    bool trace = false;
+};
+
+Result<std::unique_ptr<RuntimeHost>> RuntimeHost::create(RuntimeHostOptions options) {
+#ifdef NARVAL_WITH_UNICORN
+    auto host = std::unique_ptr<RuntimeHost>(new RuntimeHost());
+    host->impl_ = std::make_unique<Impl>();
+    host->impl_->options = options;
+
+    auto engine_result = UnicornCpuEngine::create();
+    if(!engine_result) {
+        return Result<std::unique_ptr<RuntimeHost>>::failure(host_error(
+            engine_result.error().code,
+            engine_result.error().message));
+    }
+    host->impl_->engine = std::move(engine_result.value());
+
+    register_gpio_symbols(host->impl_->catalog);
+    host->impl_->dispatcher.set_fallback_handler([](ApiInvocation& invocation) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    });
+    return Result<std::unique_ptr<RuntimeHost>>::success(std::move(host));
+#else
+    (void)options;
+    return Result<std::unique_ptr<RuntimeHost>>::failure(host_error(
+        ErrorCode::Unsupported,
+        "runtime host requires NARVAL_WITH_UNICORN=ON"));
+#endif
+}
+
+RuntimeHost::~RuntimeHost() = default;
+
+Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoadOptions load_options) {
+#ifdef NARVAL_WITH_UNICORN
+    auto session_result = RuntimeSession::create(
+        fap_bytes,
+        *impl_->engine,
+        impl_->engine->memory(),
+        impl_->catalog,
+        impl_->dispatcher,
+        load_options);
+    if(!session_result) {
+        return Result<void>::failure(session_result.error());
+    }
+    impl_->session = std::move(session_result.value());
+
+    impl_->libc = std::make_unique<LibcService>(impl_->session->heap());
+    auto libc_registered = impl_->libc->register_handlers(impl_->dispatcher);
+    if(!libc_registered) return libc_registered;
+
+    impl_->furi = std::make_unique<FuriService>(impl_->handles);
+    auto furi_registered = impl_->furi->register_handlers(impl_->dispatcher);
+    if(!furi_registered) return furi_registered;
+
+    impl_->gui = std::make_unique<GuiService>(impl_->handles, impl_->work_queue);
+    auto gui_registered = impl_->gui->register_handlers(impl_->dispatcher);
+    if(!gui_registered) return gui_registered;
+
+    impl_->session->set_guest_work_queue(impl_->work_queue);
+
+    auto hardware_prepared = impl_->input_hardware.prepare(
+        impl_->engine->memory(),
+        impl_->session->image());
+    if(!hardware_prepared) return hardware_prepared;
+
+    return Result<void>::success();
+#else
+    (void)fap_bytes;
+    (void)load_options;
+    return Result<void>::failure(host_error(ErrorCode::Unsupported, "no CPU engine"));
+#endif
+}
+
+Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, ApiResolutionMode mode) {
+    FapLoadOptions options;
+    options.resolution_mode = mode;
+    return load_fap(fap_bytes, options);
+}
+
+Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions) {
+    if(!impl_->session) {
+        return Result<RuntimeSliceResult>::failure(host_error(ErrorCode::InvalidArgument, "no FAP is loaded"));
+    }
+
+    auto result = impl_->session->run_slice(max_instructions);
+    if(!result) return result;
+
+    for(std::size_t i = 0; i < impl_->options.work_items_per_pump; ++i) {
+        auto pumped = impl_->session->pump_guest_work(impl_->options.callback_instruction_budget);
+        if(!pumped) {
+            return Result<RuntimeSliceResult>::failure(pumped.error());
+        }
+        if(!pumped.value()) break;
+    }
+
+    if(result.value().status == RuntimeSliceStatus::Finished && !impl_->final_return_value) {
+        impl_->final_return_value = result.value().return_value.value_or(0);
+    }
+    return result;
+}
+
+void RuntimeHost::advance_time(std::uint32_t milliseconds) {
+    if(!impl_->furi) return;
+    impl_->time_ms += milliseconds;
+    impl_->furi->advance_ticks(milliseconds);
+    for(const auto& expired : impl_->furi->collect_expired_timers()) {
+        GuestWorkItem item;
+        item.function = GuestPtr{expired.callback};
+        item.args = {expired.context, 0, 0, 0};
+        item.arg_count = 1;
+        item.debug_name = "furi-timer";
+        impl_->work_queue.push(std::move(item));
+    }
+}
+
+std::uint32_t RuntimeHost::current_time_ms() const {
+    return impl_->time_ms;
+}
+
+Result<bool> RuntimeHost::inject_input(InputKey key, InputType type) {
+#ifdef NARVAL_WITH_UNICORN
+    if(!impl_->gui || !impl_->engine) {
+        return Result<bool>::failure(host_error(ErrorCode::InvalidArgument, "no FAP is loaded"));
+    }
+    const bool pressed = type == InputType::Press || type == InputType::Long || type == InputType::Repeat;
+    auto hardware_updated = impl_->input_hardware.set_button(impl_->engine->memory(), key, pressed);
+    if(!hardware_updated) {
+        return Result<bool>::failure(hardware_updated.error());
+    }
+    return impl_->gui->inject_input(key, type);
+#else
+    (void)key;
+    (void)type;
+    return Result<bool>::failure(host_error(ErrorCode::Unsupported, "no CPU engine"));
+#endif
+}
+
+const MonoFramebuffer& RuntimeHost::framebuffer() const {
+    return impl_->gui->framebuffer();
+}
+
+bool RuntimeHost::loaded() const {
+    return impl_->session != nullptr;
+}
+
+bool RuntimeHost::finished() const {
+    return impl_->final_return_value.has_value() ||
+        (impl_->session != nullptr && impl_->session->finished());
+}
+
+std::optional<std::uint32_t> RuntimeHost::return_value() const {
+    return impl_->final_return_value;
+}
+
+void RuntimeHost::set_api_trace(bool enabled) {
+    impl_->trace = enabled;
+}
+
+} // namespace narval
