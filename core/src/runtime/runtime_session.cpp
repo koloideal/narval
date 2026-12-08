@@ -298,6 +298,9 @@ Result<bool> RuntimeSession::pump_guest_work(std::uint64_t max_instructions) {
             : item->args[i];
     }
 
+    if(trace_api_enabled()) {
+        fprintf(stderr, "[work] %s exec\n", item->debug_name.c_str());
+    }
     auto executed = execute_context(callback_context, max_instructions);
     if(!executed) {
         mark_failed(executed.error().message + " while running " + item->debug_name);

@@ -1,3 +1,5 @@
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <narval/services/gui_service.h>
 
@@ -1051,6 +1053,7 @@ void GuiService::push_active_view_draw() {
 void GuiService::pump_redraw(std::uint32_t current_tick) {
     auto dispatcher = active_dispatcher();
     if(!dispatcher || !dispatcher->running) return;
+    const bool trace_pump = std::getenv("NARVAL_TRACE_PUMP") != nullptr;
 
     if(dispatcher->tick_callback != 0 && dispatcher->tick_period != 0) {
         if(dispatcher->next_tick == 0) dispatcher->next_tick = current_tick + dispatcher->tick_period;
@@ -1066,6 +1069,10 @@ void GuiService::pump_redraw(std::uint32_t current_tick) {
         }
     }
 
+    if(trace_pump) {
+        fprintf(stderr, "[pump] redraw_pending=%d queue=%zu current_view=%u\n",
+            dispatcher->redraw_pending ? 1 : 0, work_queue_->size(), dispatcher->current_view);
+    }
     if(!dispatcher->redraw_pending) return;
     if(work_queue_->size() > 0) return;
 
@@ -1207,6 +1214,11 @@ void GuiService::process_callback_results() {
 std::optional<std::uint32_t> GuiService::try_satisfy_wait(const WaitDescriptor& wait) {
     if(wait.reason != WaitReason::ViewDispatcherRun) return std::nullopt;
     auto dispatcher = handles_->get<ViewDispatcherObject>(wait.object_handle);
+    if(std::getenv("NARVAL_TRACE_PUMP")) {
+        fprintf(stderr, "[wait] vdrun handle=%u found=%d exit=%d\n",
+            wait.object_handle, dispatcher != nullptr ? 1 : 0,
+            dispatcher ? (dispatcher->should_exit ? 1 : 0) : -1);
+    }
     if(dispatcher == nullptr) return 0;
     if(dispatcher->should_exit) return 0;
     return std::nullopt;
@@ -2723,6 +2735,7 @@ bool GuiService::handle_file_browser_key(FileBrowserObject& browser, InputKey ke
 }
 
 std::optional<std::uint32_t> GuiService::try_satisfy_file_browser(const WaitDescriptor& wait) {
+    if(wait.reason != WaitReason::FileBrowserPick) return std::nullopt;
     auto browser = handles_->get<FileBrowserObject>(wait.object_handle);
     if(browser == nullptr) return 0;
     if(!browser->completed) return std::nullopt;

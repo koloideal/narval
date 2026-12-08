@@ -542,6 +542,16 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
     }
 
     RuntimeSliceResult result;
+
+    // GUI orchestration is host-side work and must run on every pump
+    // regardless of guest execution state: dispatcher-driven applications
+    // spend their whole lifetime blocked inside view_dispatcher_run, and an
+    // early return here would starve view draw callbacks forever.
+    if(impl_->gui) {
+        impl_->gui->process_callback_results();
+        impl_->gui->pump_redraw(impl_->time_ms);
+    }
+
     if(impl_->session->blocked()) {
         result.status = RuntimeSliceStatus::Blocked;
         result.wait = impl_->session->blocked_wait();
@@ -551,11 +561,6 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
     auto executed = impl_->session->run_slice(max_instructions);
     if(!executed) return executed;
     result = executed.value();
-
-    if(impl_->gui) {
-        impl_->gui->process_callback_results();
-        impl_->gui->pump_redraw(impl_->time_ms);
-    }
 
     if(result.status == RuntimeSliceStatus::Finished && !impl_->final_return_value) {
         impl_->final_return_value = result.return_value.value_or(0);
