@@ -345,7 +345,9 @@ private:
     Result<void> canvas_invert_color(ApiInvocation& invocation);
     Result<void> canvas_draw_glyph(ApiInvocation& invocation);
     Result<void> elements_multiline_text_aligned(ApiInvocation& invocation);
+    Result<void> elements_multiline_text(ApiInvocation& invocation);
     Result<void> elements_slightly_rounded_box(ApiInvocation& invocation);
+    Result<void> elements_slightly_rounded_frame(ApiInvocation& invocation);
     Result<void> elements_scrollbar_pos(ApiInvocation& invocation);
     void draw_loading_host();
     struct LoadingObject {
@@ -383,6 +385,13 @@ private:
     Result<std::shared_ptr<ViewPortObject>> view_port_from(ApiInvocation& invocation, std::size_t index);
     void set_canvas_pixel(CanvasObject& canvas, std::int32_t x, std::int32_t y);
     void draw_text(CanvasObject& canvas, std::int32_t x, std::int32_t y, const std::string& text);
+    void draw_aligned_line(
+        CanvasObject& canvas,
+        std::int32_t x,
+        std::int32_t y,
+        std::uint32_t horizontal,
+        std::uint32_t vertical,
+        const std::string& text);
     void draw_glyph(CanvasObject& canvas, std::int32_t x, std::int32_t y, char c);
     void fill_rect(CanvasObject& canvas, std::int32_t x, std::int32_t y, std::uint32_t w, std::uint32_t h, bool fill);
     void draw_line(CanvasObject& canvas, std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2);

@@ -229,6 +229,8 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"canvas_invert_color", &GuiService::canvas_invert_color},
         {"canvas_draw_glyph", &GuiService::canvas_draw_glyph},
         {"elements_multiline_text_aligned", &GuiService::elements_multiline_text_aligned},
+        {"elements_multiline_text", &GuiService::elements_multiline_text},
+        {"elements_slightly_rounded_frame", &GuiService::elements_slightly_rounded_frame},
         {"elements_slightly_rounded_box", &GuiService::elements_slightly_rounded_box},
         {"elements_scrollbar_pos", &GuiService::elements_scrollbar_pos},
         {"view_dispatcher_set_tick_event_callback", &GuiService::view_dispatcher_set_tick_event_callback},
@@ -3292,12 +3294,176 @@ Result<void> GuiService::canvas_draw_glyph(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+namespace {
+
+constexpr std::int32_t elements_font_height = 8;
+constexpr std::int32_t elements_char_width = 6;
+constexpr std::int32_t elements_canvas_width = 128;
+constexpr std::int32_t elements_canvas_height = 64;
+
+std::vector<std::string> elements_wrap_lines(
+    const std::string& text,
+    std::int32_t x,
+    std::uint32_t horizontal) {
+    std::int32_t available = elements_canvas_width - x;
+    if(horizontal == 4) {
+        available = std::min(x, elements_canvas_width - x) * 2;
+    } else if(horizontal == 1) {
+        available = x;
+    }
+    if(available < elements_char_width) available = elements_canvas_width;
+    const std::size_t max_chars = static_cast<std::size_t>(available / elements_char_width);
+
+    std::vector<std::string> lines;
+    std::string current;
+    for(char c : text) {
+        if(c == '\n') {
+            lines.push_back(current);
+            current.clear();
+            continue;
+        }
+        current += c;
+        if(current.size() >= max_chars) {
+            lines.push_back(current);
+            current.clear();
+        }
+    }
+    if(!current.empty()) lines.push_back(current);
+    return lines;
+}
+
+} // namespace
+
+void GuiService::draw_aligned_line(
+    CanvasObject& canvas,
+    std::int32_t x,
+    std::int32_t y,
+    std::uint32_t horizontal,
+    std::uint32_t vertical,
+    const std::string& text) {
+    std::int32_t xx = x;
+    std::int32_t baseline = y;
+    const std::int32_t width = static_cast<std::int32_t>(text.size() * 6);
+    if(horizontal == 1) xx -= width;
+    else if(horizontal == 4) xx -= width / 2;
+    if(vertical == 2) baseline += 8;
+    else if(vertical == 4) baseline -= 4;
+    draw_text(canvas, xx, baseline, text);
+}
+
 Result<void> GuiService::elements_multiline_text_aligned(ApiInvocation& invocation) {
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto x = arg(invocation, 1);
+    if(!x) return Result<void>::failure(x.error());
+    auto y = arg(invocation, 2);
+    if(!y) return Result<void>::failure(y.error());
+    auto horizontal = arg(invocation, 3);
+    if(!horizontal) return Result<void>::failure(horizontal.error());
+    auto vertical = arg(invocation, 4);
+    if(!vertical) return Result<void>::failure(vertical.error());
+    auto ptr = arg(invocation, 5);
+    if(!ptr) return Result<void>::failure(ptr.error());
+    auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+    if(!text) return Result<void>::failure(text.error());
+    if(text.value().empty()) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+
+    auto lines = elements_wrap_lines(text.value(), static_cast<std::int32_t>(x.value()), horizontal.value());
+    std::int32_t yy = static_cast<std::int32_t>(y.value());
+    const std::int32_t count = static_cast<std::int32_t>(lines.size());
+    if(vertical.value() == 3) {
+        yy -= elements_font_height * (count - 1);
+    } else if(vertical.value() == 4) {
+        yy -= (elements_font_height * (count - 1)) / 2;
+    }
+
+    for(const auto& line : lines) {
+        draw_aligned_line(
+            *canvas.value(),
+            static_cast<std::int32_t>(x.value()),
+            yy,
+            horizontal.value(),
+            vertical.value(),
+            line);
+        yy += elements_font_height;
+        if(yy > elements_canvas_height) break;
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::elements_multiline_text(ApiInvocation& invocation) {
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto x = arg(invocation, 1);
+    if(!x) return Result<void>::failure(x.error());
+    auto y = arg(invocation, 2);
+    if(!y) return Result<void>::failure(y.error());
+    auto ptr = arg(invocation, 3);
+    if(!ptr) return Result<void>::failure(ptr.error());
+    auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+    if(!text) return Result<void>::failure(text.error());
+
+    std::int32_t yy = static_cast<std::int32_t>(y.value());
+    std::string current;
+    auto flush = [&]() {
+        draw_text(*canvas.value(), static_cast<std::int32_t>(x.value()), yy, current);
+        yy += elements_font_height;
+        current.clear();
+    };
+    for(char c : text.value()) {
+        if(c == '\n') {
+            flush();
+        } else {
+            current += c;
+        }
+    }
+    if(!current.empty()) flush();
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
 
 Result<void> GuiService::elements_slightly_rounded_box(ApiInvocation& invocation) {
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto x = arg(invocation, 1);
+    auto y = arg(invocation, 2);
+    auto w = arg(invocation, 3);
+    auto h = arg(invocation, 4);
+    if(!x || !y || !w || !h) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "box args"));
+    }
+    fill_rect(
+        *canvas.value(),
+        static_cast<std::int32_t>(x.value()),
+        static_cast<std::int32_t>(y.value()),
+        w.value(),
+        h.value(),
+        true);
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::elements_slightly_rounded_frame(ApiInvocation& invocation) {
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto x = arg(invocation, 1);
+    auto y = arg(invocation, 2);
+    auto w = arg(invocation, 3);
+    auto h = arg(invocation, 4);
+    if(!x || !y || !w || !h) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "frame args"));
+    }
+    fill_rect(
+        *canvas.value(),
+        static_cast<std::int32_t>(x.value()),
+        static_cast<std::int32_t>(y.value()),
+        w.value(),
+        h.value(),
+        false);
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
