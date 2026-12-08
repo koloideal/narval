@@ -1,2 +1,0 @@
-/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a/_deps/unicorn-src/CMakeLists.txt
-/home/kolo/Programming_Projects/Component_Projects/narval/android/app/src/main/cpp/CMakeLists.txt

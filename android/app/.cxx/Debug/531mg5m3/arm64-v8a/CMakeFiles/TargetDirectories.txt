@@ -1,9 +1,0 @@
-/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a/CMakeFiles/narval_core.dir
-/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a/CMakeFiles/narval_jni.dir
-/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a/CMakeFiles/edit_cache.dir
-/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a/CMakeFiles/rebuild_cache.dir
-/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a/_deps/unicorn-build/CMakeFiles/arm-softmmu.dir
-/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a/_deps/unicorn-build/CMakeFiles/unicorn-common.dir
-/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a/_deps/unicorn-build/CMakeFiles/unicorn.dir
-/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a/_deps/unicorn-build/CMakeFiles/edit_cache.dir
-/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a/_deps/unicorn-build/CMakeFiles/rebuild_cache.dir
