@@ -368,7 +368,7 @@ TEST(RelocationApplierTest, AppliesDirectThumbBranchRelocation) {
     EXPECT_EQ(decoded, 0x2000u);
 }
 
-TEST(RelocationApplierTest, RejectsOutOfRangeThumbBranchUntilTrampolinesExist) {
+TEST(RelocationApplierTest, AppliesOutOfRangeThumbBranchThroughVeneer) {
     const std::vector<std::byte> branch_template{
         std::byte{0x00}, std::byte{0xf0},
         std::byte{0x00}, std::byte{0xf8},
@@ -393,8 +393,27 @@ TEST(RelocationApplierTest, RejectsOutOfRangeThumbBranchUntilTrampolinesExist) {
         plan_result.value(),
         memory,
         external);
-    ASSERT_FALSE(applied);
-    EXPECT_EQ(applied.error().code, narval::ErrorCode::Unimplemented);
+    ASSERT_TRUE(applied) << applied.error().message;
+
+    const auto& placements = layout_result.value().placements;
+    std::uint32_t highest_end = 0;
+    for(const auto& placement : placements) {
+        const std::uint64_t end = static_cast<std::uint64_t>(placement.address.value) + placement.size;
+        if(end > highest_end) highest_end = static_cast<std::uint32_t>(end);
+    }
+    const std::uint32_t veneer_base = (highest_end + 4095u) & ~4095u;
+    const auto veneer = memory.read(narval::GuestPtr{veneer_base}, 8);
+    ASSERT_TRUE(veneer);
+    const auto& bytes_out = veneer.value();
+    // ldr.w pc, [pc, #0] then the absolute target literal with the Thumb bit.
+    EXPECT_EQ(bytes_out[0], std::byte{0xdf});
+    EXPECT_EQ(bytes_out[1], std::byte{0xf8});
+    EXPECT_EQ(bytes_out[2], std::byte{0x00});
+    EXPECT_EQ(bytes_out[3], std::byte{0xf0});
+    EXPECT_EQ(bytes_out[4], std::byte{0x01});
+    EXPECT_EQ(bytes_out[5], std::byte{0x00});
+    EXPECT_EQ(bytes_out[6], std::byte{0x00});
+    EXPECT_EQ(bytes_out[7], std::byte{0x50});
 }
 
 TEST(FapImageLoaderTest, StrictModeAppliesOfficialMajorGate) {

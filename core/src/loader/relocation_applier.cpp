@@ -197,6 +197,41 @@ Result<void> apply_thumb_branch(
     return write_u16(memory, place + 2, new_lo);
 }
 
+
+struct VeneerPool {
+    GuestPtr base{0};
+    std::size_t capacity = 0;
+    std::size_t cursor = 0;
+    bool active = false;
+
+    // Thumb-2 long jump veneer: ldr.w pc, [pc, #0] followed by the absolute
+    // target literal with the Thumb bit preserved for interworking.
+    Result<GuestPtr> allocate(GuestMemory& memory, GuestPtr target) {
+        if(!active || cursor + 8 > capacity) {
+            return Result<GuestPtr>::failure(Error::make(
+                ErrorCode::Unimplemented,
+                "veneer pool exhausted"));
+        }
+        const GuestPtr veneer{base.value + static_cast<std::uint32_t>(cursor)};
+        cursor += 8;
+        const std::uint16_t upper = 0xf8dfu;
+        const std::uint16_t lower = 0xf000u;
+        auto hi_write = write_u16(memory, veneer, upper);
+        if(!hi_write) return Result<GuestPtr>::failure(hi_write.error());
+        auto lo_write = write_u16(memory, veneer + 2, lower);
+        if(!lo_write) return Result<GuestPtr>::failure(lo_write.error());
+        const std::uint32_t literal = target.value | 1u;
+        std::byte raw[4] = {
+            static_cast<std::byte>(literal & 0xffu),
+            static_cast<std::byte>((literal >> 8u) & 0xffu),
+            static_cast<std::byte>((literal >> 16u) & 0xffu),
+            static_cast<std::byte>((literal >> 24u) & 0xffu)};
+        auto lit_write = memory.write(veneer + 4, std::span<const std::byte>(raw, 4));
+        if(!lit_write) return Result<GuestPtr>::failure(lit_write.error());
+        return Result<GuestPtr>::success(veneer);
+    }
+};
+
 } // namespace
 
 void StaticExternalSymbolResolver::add(std::string name, GuestPtr address) {
@@ -219,6 +254,27 @@ Result<void> RelocationApplier::apply(
     const RelocationPlan& plan,
     GuestMemory& memory,
     const ExternalSymbolResolver& external_symbols) {
+    VeneerPool veneers;
+    std::uint32_t highest_end = 0;
+    for(const auto& placement : layout.placements) {
+        const std::uint64_t end = static_cast<std::uint64_t>(placement.address.value) + placement.size;
+        if(end > highest_end) highest_end = static_cast<std::uint32_t>(end);
+    }
+    const std::uint32_t veneer_base = (highest_end + 4095u) & ~4095u;
+    if(veneer_base != 0 && veneer_base < 0x20000000u) {
+        constexpr std::size_t veneer_span = 16 * 1024;
+        auto mapped = memory.map(
+            GuestPtr{veneer_base},
+            veneer_span,
+            MemoryPermission::Read | MemoryPermission::Write | MemoryPermission::Execute,
+            "veneer-pool");
+        if(mapped) {
+            veneers.base = GuestPtr{veneer_base};
+            veneers.capacity = veneer_span;
+            veneers.active = true;
+        }
+    }
+
     for(const auto& entry : plan.entries) {
         const SectionPlacement* placement = find_placement(layout, entry.target_section_index);
         if(placement == nullptr) {
@@ -258,6 +314,12 @@ Result<void> RelocationApplier::apply(
         case 28: // R_ARM_CALL
         case 30: // R_ARM_THM_JUMP24
             applied = apply_thumb_branch(memory, place, symbol_address.value(), entry.type);
+            if(!applied && veneers.active) {
+                auto veneer = veneers.allocate(memory, symbol_address.value());
+                if(veneer) {
+                    applied = apply_thumb_branch(memory, place, GuestPtr{veneer.value().value | 1u}, entry.type);
+                }
+            }
             break;
         default:
             return Result<void>::failure(Error::make(
