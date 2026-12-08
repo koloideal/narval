@@ -10,6 +10,7 @@
 #include <narval/memory/handle_table.h>
 #include <narval/runtime/execution_context.h>
 #include <narval/runtime/guest_invoker.h>
+#include <narval/memory/guest_memory.h>
 #include <narval/runtime/guest_work_queue.h>
 #include <map>
 #include <vector>
@@ -37,7 +38,7 @@ public:
     GuiService(HandleTable& handles, GuestWorkQueue& work_queue, GuestHeap& heap);
 
     Result<void> register_handlers(ApiDispatcher& dispatcher);
-    Result<bool> inject_input(InputKey key, InputType type);
+    Result<bool> inject_input(InputKey key, InputType type, GuestMemory& memory);
     MonoFramebuffer& framebuffer();
     const MonoFramebuffer& framebuffer() const;
 
@@ -116,6 +117,17 @@ private:
         std::uint32_t selected = 0;
         std::uint32_t enter_callback = 0;
         std::uint32_t context = 0;
+    };
+    struct TextInputObject {
+        std::string header;
+        std::string text;
+        std::uint32_t result_callback = 0;
+        std::uint32_t context = 0;
+        std::uint32_t buffer_ptr = 0;
+        std::uint32_t buffer_size = 0;
+        std::uint32_t cursor_x = 0;
+        std::uint32_t cursor_y = 0;
+        bool uppercase = false;
     };
     struct SceneManagerObjectT {
         std::vector<std::uint32_t> on_enter;
@@ -224,6 +236,15 @@ private:
     Result<void> variable_item_get_current_value_index(ApiInvocation& invocation);
     Result<void> variable_item_set_current_value_text(ApiInvocation& invocation);
     Result<void> variable_item_get_context(ApiInvocation& invocation);
+    Result<void> text_input_alloc(ApiInvocation& invocation);
+    Result<void> text_input_free(ApiInvocation& invocation);
+    Result<void> text_input_reset(ApiInvocation& invocation);
+    Result<void> text_input_get_view(ApiInvocation& invocation);
+    Result<void> text_input_set_header_text(ApiInvocation& invocation);
+    Result<void> text_input_set_result_callback(ApiInvocation& invocation);
+    Result<void> text_input_set_minimum_length(ApiInvocation& invocation);
+    void draw_text_input_host(TextInputObject& input);
+    bool handle_text_input_key(TextInputObject& input, InputKey key, InputType type, GuestMemory& memory);
     void draw_variable_item_list_host(VariableItemListObject& list);
     bool handle_variable_item_list_input_host(VariableItemListObject& list, InputKey key, InputType type);
     bool handle_widget_input_host(WidgetObject& widget, InputKey key, InputType type);

@@ -345,7 +345,7 @@ Result<bool> RuntimeHost::inject_input(InputKey key, InputType type) {
     if(!hardware_updated) {
         return Result<bool>::failure(hardware_updated.error());
     }
-    return impl_->gui->inject_input(key, type);
+    return impl_->gui->inject_input(key, type, impl_->engine->memory());
 #else
     (void)key;
     (void)type;

@@ -1,3 +1,4 @@
+#include <cstring>
 #include <narval/services/gui_service.h>
 
 #include <algorithm>
@@ -166,6 +167,13 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"variable_item_get_current_value_index", &GuiService::variable_item_get_current_value_index},
         {"variable_item_set_current_value_text", &GuiService::variable_item_set_current_value_text},
         {"variable_item_get_context", &GuiService::variable_item_get_context},
+        {"text_input_alloc", &GuiService::text_input_alloc},
+        {"text_input_free", &GuiService::text_input_free},
+        {"text_input_reset", &GuiService::text_input_reset},
+        {"text_input_get_view", &GuiService::text_input_get_view},
+        {"text_input_set_header_text", &GuiService::text_input_set_header_text},
+        {"text_input_set_result_callback", &GuiService::text_input_set_result_callback},
+        {"text_input_set_minimum_length", &GuiService::text_input_set_minimum_length},
         {"view_dispatcher_set_tick_event_callback", &GuiService::view_dispatcher_set_tick_event_callback},
         {"canvas_draw_icon", &GuiService::canvas_draw_icon},
         {"canvas_clear", &GuiService::canvas_clear},
@@ -264,12 +272,20 @@ Result<void> GuiService::view_port_input_callback_set(ApiInvocation& invocation)
     return Result<void>::success();
 }
 
-Result<bool> GuiService::inject_input(InputKey key, InputType type) {
+Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory& memory) {
     if(auto dispatcher = active_dispatcher()) {
         auto view_it = dispatcher->views.find(dispatcher->current_view);
         if(view_it != dispatcher->views.end()) {
             auto view = handles_->get<ViewObject>(view_it->second);
-            if(view && view->host_widget_kind == 3) {
+            if(view && view->host_widget_kind == 4) {
+                auto input = handles_->get<TextInputObject>(view->host_widget_handle);
+                if(input) {
+                    handle_text_input_key(*input, key, type, memory);
+                    dispatcher->redraw_pending = true;
+                    return Result<bool>::success(true);
+                }
+            }
+        if(view && view->host_widget_kind == 3) {
                 auto list = handles_->get<VariableItemListObject>(view->host_widget_handle);
                 if(list) {
                     handle_variable_item_list_input_host(*list, key, type);
@@ -803,6 +819,14 @@ void GuiService::pump_redraw(std::uint32_t current_tick) {
     auto view_it = dispatcher->views.find(dispatcher->current_view);
     if(view_it != dispatcher->views.end()) {
         auto view = handles_->get<ViewObject>(view_it->second);
+        if(view && view->host_widget_kind == 4) {
+            auto input = handles_->get<TextInputObject>(view->host_widget_handle);
+            if(input) {
+                draw_text_input_host(*input);
+                dispatcher->redraw_pending = false;
+                return;
+            }
+        }
         if(view && view->host_widget_kind == 3) {
             auto list = handles_->get<VariableItemListObject>(view->host_widget_handle);
             if(list) {
@@ -1988,6 +2012,218 @@ Result<void> GuiService::variable_item_get_context(ApiInvocation& invocation) {
     auto item = handles_->get<VariableItemObject>(handle.value());
     if(!item) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid item"));
     invocation.set_result_u32(item->context);
+    return Result<void>::success();
+}
+
+
+namespace {
+
+constexpr std::array<const char*, 4> kKeyboardRows{
+    "1234567890",
+    "qwertyuiop",
+    "asdfghjkl;",
+    "zxcvbnm<>_",
+};
+
+char keyboard_key_at(std::uint32_t x, std::uint32_t y, bool uppercase) {
+    if(y >= kKeyboardRows.size()) return '\0';
+    const char* row = kKeyboardRows[y];
+    const std::size_t len = std::strlen(row);
+    if(x >= len) return '\0';
+    char c = row[x];
+    if(uppercase && c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    return c;
+}
+
+} // namespace
+
+void GuiService::draw_text_input_host(TextInputObject& input) {
+    framebuffer_.clear();
+    CanvasObject canvas;
+    canvas.framebuffer = &framebuffer_;
+    canvas.color = 1;
+    canvas.orientation = 0;
+
+    if(!input.header.empty()) {
+        draw_text(canvas, 2, 0, input.header);
+    }
+    fill_rect(canvas, 2, 12, 124, 11, true);
+    canvas.color = 0;
+    std::string shown = input.text.empty() ? std::string(" ") : input.text;
+    if(shown.size() > 19) shown = shown.substr(shown.size() - 19);
+    draw_text(canvas, 4, 14, shown);
+    canvas.color = 1;
+
+    const std::int32_t key_w = 12;
+    const std::int32_t key_h = 9;
+    const std::int32_t origin_y = 28;
+    for(std::uint32_t row = 0; row < kKeyboardRows.size(); ++row) {
+        const char* keys = kKeyboardRows[row];
+        for(std::uint32_t col = 0; col < std::strlen(keys); ++col) {
+            const std::int32_t x = static_cast<std::int32_t>(col) * key_w + 2;
+            const std::int32_t y = origin_y + static_cast<std::int32_t>(row) * key_h;
+            char c = keyboard_key_at(col, row, input.uppercase);
+            const bool selected = input.cursor_x == col && input.cursor_y == row;
+            if(selected) {
+                fill_rect(canvas, x, y, key_w - 1, key_h - 1, true);
+                canvas.color = 0;
+            }
+            draw_text(canvas, x + 3, y + 1, std::string(1, c));
+            canvas.color = 1;
+        }
+    }
+}
+
+bool GuiService::handle_text_input_key(TextInputObject& input, InputKey key, InputType type, GuestMemory& memory) {
+    if(type != InputType::Short && type != InputType::Press && type != InputType::Long) return false;
+
+    auto write_buffer = [&]() {
+        if(input.buffer_ptr == 0 || input.buffer_size == 0) return;
+        const std::size_t capacity = input.buffer_size - 1;
+        std::string clipped = input.text.substr(0, capacity);
+        std::vector<std::byte> bytes(clipped.size() + 1, std::byte{0});
+        for(std::size_t i = 0; i < clipped.size(); ++i) bytes[i] = static_cast<std::byte>(clipped[i]);
+        (void)memory.write(GuestPtr{input.buffer_ptr}, std::span<const std::byte>(bytes.data(), bytes.size()));
+    };
+
+    if(type == InputType::Long && key == InputKey::Back) {
+        if(input.result_callback != 0) {
+            write_buffer();
+            GuestWorkItem work;
+            work.function = GuestPtr{input.result_callback};
+            work.args = {input.context, 0, 0, 0};
+            work.arg_count = 1;
+            work.debug_name = "text-input-result";
+            work_queue_->push(std::move(work));
+        }
+        return true;
+    }
+
+    if(key == InputKey::Back) {
+        if(!input.text.empty()) {
+            input.text.pop_back();
+            write_buffer();
+        }
+        return true;
+    }
+    if(key == InputKey::Left && input.cursor_x > 0) {
+        --input.cursor_x;
+        return true;
+    }
+    if(key == InputKey::Right) {
+        const char* row = kKeyboardRows[input.cursor_y];
+        if(input.cursor_x + 1 < std::strlen(row)) ++input.cursor_x;
+        return true;
+    }
+    if(key == InputKey::Up && input.cursor_y > 0) {
+        --input.cursor_y;
+        const char* row = kKeyboardRows[input.cursor_y];
+        if(input.cursor_x >= std::strlen(row)) input.cursor_x = static_cast<std::uint32_t>(std::strlen(row)) - 1;
+        return true;
+    }
+    if(key == InputKey::Down && input.cursor_y + 1 < kKeyboardRows.size()) {
+        ++input.cursor_y;
+        const char* row = kKeyboardRows[input.cursor_y];
+        if(input.cursor_x >= std::strlen(row)) input.cursor_x = static_cast<std::uint32_t>(std::strlen(row)) - 1;
+        return true;
+    }
+    if(key == InputKey::Ok) {
+        const char c = keyboard_key_at(input.cursor_x, input.cursor_y, input.uppercase);
+        if(c == '<') {
+            if(!input.text.empty()) input.text.pop_back();
+        } else if(c == '>') {
+            input.uppercase = !input.uppercase;
+        } else if(c == '_') {
+            input.text.push_back(' ');
+        } else if(c != '\0') {
+            input.text.push_back(c);
+        }
+        write_buffer();
+        return true;
+    }
+    return false;
+}
+
+Result<void> GuiService::text_input_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<TextInputObject>()));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::text_input_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::text_input_reset(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto input = handles_->get<TextInputObject>(handle.value());
+    if(!input) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid text input"));
+    input->text.clear();
+    input->header.clear();
+    input->cursor_x = 0;
+    input->cursor_y = 0;
+    input->result_callback = 0;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::text_input_get_view(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto input = handles_->get<TextInputObject>(handle.value());
+    if(!input) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid text input"));
+    auto view = std::make_shared<ViewObject>();
+    view->host_widget_handle = handle.value();
+    view->host_widget_kind = 4;
+    invocation.set_result_u32(handles_->insert(view));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::text_input_set_header_text(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto ptr = arg(invocation, 1);
+    if(!handle || !ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "header args"));
+    auto input = handles_->get<TextInputObject>(handle.value());
+    if(!input) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid text input"));
+    input->header.clear();
+    if(ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+        if(text) input->header = std::move(text.value());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::text_input_set_result_callback(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto callback = arg(invocation, 1);
+    auto context = arg(invocation, 2);
+    auto buffer = arg(invocation, 3);
+    auto size = arg(invocation, 4);
+    if(!handle || !callback || !context || !buffer || !size) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "result callback args"));
+    }
+    auto input = handles_->get<TextInputObject>(handle.value());
+    if(!input) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid text input"));
+    input->result_callback = callback.value();
+    input->context = context.value();
+    input->buffer_ptr = buffer.value();
+    input->buffer_size = size.value();
+    auto clear_default = arg(invocation, 5);
+    if(clear_default && clear_default.value() == 0 && buffer.value() != 0) {
+        auto existing = read_guest_cstring(invocation.memory(), GuestPtr{buffer.value()});
+        if(existing) input->text = existing.value();
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::text_input_set_minimum_length(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
     return Result<void>::success();
 }
 
