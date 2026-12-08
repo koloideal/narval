@@ -77,6 +77,10 @@ fun NarvalApp(initialUri: Uri? = null) {
                     val output = ByteArrayOutputStream()
                     input.copyTo(output)
                     val bytes = output.toByteArray()
+                    (state as? AppState.Running)?.let {
+                        it.runtime.stop()
+                        it.runtime.destroy()
+                    }
                     val runtime = NarvalRuntime()
                     val error = runtime.loadFap(bytes)
                     if (error != null) {
@@ -127,14 +131,6 @@ fun NarvalApp(initialUri: Uri? = null) {
 
 @Composable
 private fun LibraryScreen(onFapLoaded: (ByteArray) -> Unit) {
-    val picker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri: Uri? ->
-        if (uri != null) {
-            // ContentResolver access happens inside the composable host.
-        }
-    }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -155,12 +151,6 @@ private fun LibraryScreen(onFapLoaded: (ByteArray) -> Unit) {
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(48.dp))
-        val openDocument = rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.OpenDocument(),
-        ) { uri: Uri? ->
-            uri ?: return@rememberLauncherForActivityResult
-        }
-        // The actual file read requires context; delegate to a helper button composable.
         FapPickerButton(onFapLoaded = onFapLoaded)
     }
 }
