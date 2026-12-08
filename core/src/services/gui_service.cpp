@@ -1634,7 +1634,7 @@ bool GuiService::handle_submenu_input_host(SubmenuObject& submenu, InputKey key,
         if(item.callback != 0) {
             GuestWorkItem work;
             work.function = GuestPtr{item.callback};
-            work.args = {item.index, item.context, 0, 0};
+            work.args = {item.context, item.index, 0, 0};
             work.arg_count = 2;
             work.debug_name = "submenu-select";
             work_queue_->push(std::move(work));
