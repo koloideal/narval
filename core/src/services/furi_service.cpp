@@ -47,6 +47,7 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_string_alloc_vprintf", &FuriService::string_alloc_printf},
         {"furi_string_set", &FuriService::string_set},
         {"furi_string_set_str", &FuriService::string_set_str},
+        {"furi_string_push_back", &FuriService::string_push_back},
         {"furi_string_cat", &FuriService::string_cat},
         {"furi_string_cat_str", &FuriService::string_cat_str},
         {"furi_string_cat_char", &FuriService::string_cat_char},
@@ -111,6 +112,23 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_hal_speaker_start", &FuriService::hal_speaker_stop},
         {"expansion_enable", &FuriService::expansion_control},
         {"furi_hal_usb_set_config", &FuriService::hal_usb_set_config},
+        {"furi_delay_us", &FuriService::delay_us},
+        {"furi_hal_rtc_get_timestamp", &FuriService::rtc_get_timestamp},
+        {"furi_hal_speaker_is_mine", &FuriService::hal_speaker_is_mine},
+        {"furi_hal_usb_unlock", &FuriService::hal_usb_set_config},
+        {"furi_hal_usb_lock", &FuriService::hal_usb_set_config},
+        {"furi_hal_serial_tx_wait_complete", &FuriService::hal_usb_set_config},
+        {"furi_hal_version_get_name_ptr", &FuriService::hal_version_get_name_ptr},
+        {"memmgr_get_free_heap", &FuriService::memmgr_get_free_heap},
+        {"memmgr_get_total_heap", &FuriService::memmgr_get_free_heap},
+        {"memmgr_get_minimum_free_heap", &FuriService::memmgr_get_free_heap},
+        {"nfc_poller_alloc", &FuriService::nfc_alloc},
+        {"nfc_poller_free", &FuriService::nfc_free},
+        {"nfc_poller_stop", &FuriService::nfc_free},
+        {"nfc_listener_alloc", &FuriService::nfc_alloc},
+        {"nfc_listener_free", &FuriService::nfc_free},
+        {"subghz_devices_init", &FuriService::hal_usb_set_config},
+        {"subghz_devices_deinit", &FuriService::hal_usb_set_config},
         {"furi_hal_usb_get_config", &FuriService::hal_usb_get_config},
         {"furi_hal_usb_enable", &FuriService::hal_usb_set_config},
         {"furi_hal_usb_disable", &FuriService::hal_usb_set_config},
@@ -1409,6 +1427,54 @@ Result<void> FuriService::nfc_free(ApiInvocation& invocation) {
     handles_->remove(handle.value());
     invocation.set_result_u32(0);
     return Result<void>::success();
+}
+
+
+Result<void> FuriService::delay_us(ApiInvocation& invocation) {
+    auto us = arg(invocation, 0);
+    const std::uint64_t ticks = us ? (us.value() + 999) / 1000 : 0;
+    if(ticks == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    WaitDescriptor wait;
+    wait.reason = WaitReason::Delay;
+    wait.wake_tick = current_tick_ + ticks;
+    invocation.request_block(wait, 0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::rtc_get_timestamp(ApiInvocation& invocation) {
+    invocation.set_result_u32(static_cast<std::uint32_t>(std::time(nullptr)));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_speaker_is_mine(ApiInvocation& invocation) {
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_version_get_name_ptr(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::memmgr_get_free_heap(ApiInvocation& invocation) {
+    invocation.set_result_u32(48 * 1024);
+    return Result<void>::success();
+}
+
+
+Result<void> FuriService::string_push_back(ApiInvocation& invocation) {
+    auto object = string_from(invocation);
+    if(!object) return Result<void>::failure(object.error());
+    auto character = arg(invocation, 1);
+    if(!character) return Result<void>::failure(character.error());
+    const std::uint32_t handle = arg(invocation, 0).value();
+    auto base = read_string_object(handle, invocation.memory());
+    if(!base) return Result<void>::failure(base.error());
+    base.value().push_back(static_cast<char>(character.value() & 0xff));
+    return write_string_object(handle, base.value(), invocation.memory());
 }
 
 } // namespace narval

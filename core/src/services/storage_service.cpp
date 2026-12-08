@@ -58,6 +58,10 @@ Result<void> StorageService::register_handlers(ApiDispatcher& dispatcher) {
         {"storage_common_stat", &StorageService::common_stat},
         {"storage_simply_mkdir", &StorageService::simply_mkdir},
         {"storage_simply_remove", &StorageService::simply_remove},
+        {"storage_file_sync", &StorageService::file_sync},
+        {"file_info_is_dir", &StorageService::file_info_is_dir},
+        {"flipper_format_read_hex", &StorageService::flipper_format_read_hex},
+        {"flipper_format_write_hex", &StorageService::flipper_format_read_hex},
         {"storage_file_exists", &StorageService::file_exists},
         {"storage_common_mkdir", &StorageService::common_mkdir},
         {"storage_common_remove", &StorageService::common_remove},
@@ -1009,6 +1013,28 @@ Result<void> StorageService::simply_remove(ApiInvocation& invocation) {
     bool removed = false;
     if(resolved) removed = std::filesystem::remove_all(resolved.value(), error) > 0;
     invocation.set_result_u32(removed ? 1 : 0);
+    return Result<void>::success();
+}
+
+
+Result<void> StorageService::file_sync(ApiInvocation& invocation) {
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::file_info_is_dir(ApiInvocation& invocation) {
+    // FileInfo: flags byte at offset 0; bit 0x01 marks a directory.
+    auto ptr = arg(invocation, 0);
+    if(!ptr) return Result<void>::failure(ptr.error());
+    auto raw = invocation.memory().read(GuestPtr{ptr.value()}, 1);
+    if(!raw) return Result<void>::failure(raw.error());
+    const bool is_dir = (static_cast<std::uint8_t>(raw.value()[0]) & 0x01) != 0;
+    invocation.set_result_u32(is_dir ? 1 : 0);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::flipper_format_read_hex(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
     return Result<void>::success();
 }
 

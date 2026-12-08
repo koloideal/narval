@@ -38,6 +38,9 @@ Result<void> LibcService::register_handlers(ApiDispatcher& dispatcher) {
         {"strcpy", &LibcService::strcpy},
         {"strlcpy", &LibcService::strlcpy},
         {"__errno", &LibcService::errno_ptr},
+        {"strtol", &LibcService::strtol_impl},
+        {"strtoul", &LibcService::strtol_impl},
+        {"sscanf", &LibcService::sscanf_impl},
         {"abort", &LibcService::abort_impl},
         {"strlcat", &LibcService::strlcat},
         {"strncpy", &LibcService::strncpy},
@@ -437,6 +440,97 @@ Result<void> LibcService::abort_impl(ApiInvocation& invocation) {
     // Guest abort terminates the current slice with a failure visible to the
     // host; there is no correct value to return.
     return Result<void>::failure(Error::make(ErrorCode::Unsupported, "guest called abort()"));
+}
+
+
+Result<void> LibcService::strtol_impl(ApiInvocation& invocation) {
+    auto ptr = required_arg(invocation, 0);
+    if(!ptr) return Result<void>::failure(ptr.error());
+    auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+    if(!text) return Result<void>::failure(text.error());
+    auto base = required_arg(invocation, 2);
+    const int base_value = base ? static_cast<int>(base.value()) : 10;
+    const long value = std::strtol(text.value().c_str(), nullptr, base_value);
+    invocation.set_result_u32(static_cast<std::uint32_t>(value));
+    return Result<void>::success();
+}
+
+Result<void> LibcService::sscanf_impl(ApiInvocation& invocation) {
+    auto input_ptr = required_arg(invocation, 0);
+    auto format_ptr = required_arg(invocation, 1);
+    if(!input_ptr || !format_ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "sscanf args"));
+    auto input = read_guest_cstring(invocation.memory(), GuestPtr{input_ptr.value()});
+    if(!input) return Result<void>::failure(input.error());
+    auto format = read_guest_cstring(invocation.memory(), GuestPtr{format_ptr.value()});
+    if(!format) return Result<void>::failure(format.error());
+
+    // Covers the dominant integer/string conversions with guest-memory
+    // writeback; width specifiers and exotic conversions are out of scope.
+    std::size_t input_pos = 0;
+    const std::string& source = input.value();
+    std::uint32_t converted = 0;
+    std::size_t arg_index = 2;
+
+    auto skip_space = [&]() {
+        while(input_pos < source.size() && std::isspace(static_cast<unsigned char>(source[input_pos]))) ++input_pos;
+    };
+
+    for(std::size_t f = 0; f < format.value().size(); ++f) {
+        if(format.value()[f] != '%') {
+            if(input_pos < source.size() && source[input_pos] == format.value()[f]) ++input_pos;
+            continue;
+        }
+        ++f;
+        if(f >= format.value().size()) break;
+        if(format.value()[f] == '%') {
+            if(input_pos < source.size() && source[input_pos] == '%') ++input_pos;
+            continue;
+        }
+        const char conv = format.value()[f];
+        auto dest = required_arg(invocation, arg_index++);
+        if(!dest) break;
+
+        auto write_u32 = [&](std::uint32_t value) {
+            std::byte raw[4] = {
+                static_cast<std::byte>(value & 0xff),
+                static_cast<std::byte>((value >> 8) & 0xff),
+                static_cast<std::byte>((value >> 16) & 0xff),
+                static_cast<std::byte>((value >> 24) & 0xff)};
+            (void)invocation.memory().write(GuestPtr{dest.value()}, std::span<const std::byte>(raw, 4));
+        };
+
+        if(conv == 'd' || conv == 'i' || conv == 'u' || conv == 'x') {
+            skip_space();
+            const int base = conv == 'x' ? 16 : 10;
+            char* end = nullptr;
+            const long value = std::strtol(source.c_str() + input_pos, &end, base);
+            if(end == source.c_str() + input_pos) break;
+            input_pos += static_cast<std::size_t>(end - (source.c_str() + input_pos));
+            write_u32(static_cast<std::uint32_t>(value));
+            ++converted;
+        } else if(conv == 's') {
+            skip_space();
+            std::size_t end = input_pos;
+            while(end < source.size() && !std::isspace(static_cast<unsigned char>(source[end]))) ++end;
+            const std::size_t length = end - input_pos;
+            if(length == 0) break;
+            std::vector<std::byte> bytes(length + 1, std::byte{0});
+            for(std::size_t i = 0; i < length; ++i) bytes[i] = static_cast<std::byte>(source[input_pos + i]);
+            (void)invocation.memory().write(GuestPtr{dest.value()}, std::span<const std::byte>(bytes.data(), bytes.size()));
+            input_pos = end;
+            ++converted;
+        } else if(conv == 'c') {
+            if(input_pos >= source.size()) break;
+            std::byte raw[1] = {static_cast<std::byte>(source[input_pos])};
+            (void)invocation.memory().write(GuestPtr{dest.value()}, std::span<const std::byte>(raw, 1));
+            ++input_pos;
+            ++converted;
+        } else {
+            break;
+        }
+    }
+    invocation.set_result_u32(converted);
+    return Result<void>::success();
 }
 
 } // namespace narval

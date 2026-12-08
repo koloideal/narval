@@ -129,6 +129,27 @@ void register_gpio_ext_pins(ApiCatalog& catalog) {
     }
 }
 
+
+void register_extra_firmware_variables(ApiCatalog& catalog) {
+    for(const char* variable_name : {
+            "sequence_display_backlight_on",
+            "sequence_display_backlight_off_variant",
+            "message_do_not_reset",
+            "message_blink_start_show",
+            "message_blink_stop",
+            "message_force_volume_setting_1f",
+            "message_force_speaker_volume_setting_1f",
+            "message_vibro_force"}) {
+        ApiSymbolDescription variable;
+        variable.name = variable_name;
+        variable.kind = ApiSymbolKind::Variable;
+        variable.availability = ApiSymbolAvailability::Implemented;
+        variable.backing_size = 16;
+        variable.backing_alignment = 4;
+        (void)catalog.register_symbol(variable);
+    }
+}
+
 } // namespace
 
 Result<ApiCatalog> build_runtime_catalog() {
@@ -177,6 +198,7 @@ Result<ApiCatalog> build_runtime_catalog() {
     register_notification_sequences(catalog);
     register_misc_variables(catalog);
     register_gpio_ext_pins(catalog);
+    register_extra_firmware_variables(catalog);
     return Result<ApiCatalog>::success(std::move(catalog));
 }
 

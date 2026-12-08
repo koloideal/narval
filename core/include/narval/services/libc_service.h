@@ -25,6 +25,8 @@ private:
     Result<void> strlen(ApiInvocation& invocation);
     Result<void> strlcpy(ApiInvocation& invocation);
     Result<void> errno_ptr(ApiInvocation& invocation);
+    Result<void> strtol_impl(ApiInvocation& invocation);
+    Result<void> sscanf_impl(ApiInvocation& invocation);
     Result<void> abort_impl(ApiInvocation& invocation);
     Result<void> strlcat(ApiInvocation& invocation);
     Result<void> strcmp(ApiInvocation& invocation);

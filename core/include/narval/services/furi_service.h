@@ -110,6 +110,7 @@ private:
     Result<void> string_alloc_printf(ApiInvocation& invocation);
     Result<void> string_set(ApiInvocation& invocation);
     Result<void> string_set_str(ApiInvocation& invocation);
+    Result<void> string_push_back(ApiInvocation& invocation);
     Result<void> string_cat(ApiInvocation& invocation);
     Result<void> string_cat_str(ApiInvocation& invocation);
     Result<void> string_cat_char(ApiInvocation& invocation);
@@ -197,6 +198,11 @@ private:
     Result<void> hal_speaker_stop(ApiInvocation& invocation);
     Result<void> expansion_control(ApiInvocation& invocation);
     Result<void> hal_usb_set_config(ApiInvocation& invocation);
+    Result<void> delay_us(ApiInvocation& invocation);
+    Result<void> rtc_get_timestamp(ApiInvocation& invocation);
+    Result<void> hal_speaker_is_mine(ApiInvocation& invocation);
+    Result<void> hal_version_get_name_ptr(ApiInvocation& invocation);
+    Result<void> memmgr_get_free_heap(ApiInvocation& invocation);
     Result<void> hal_usb_get_config(ApiInvocation& invocation);
     Result<void> nfc_alloc(ApiInvocation& invocation);
     Result<void> nfc_free(ApiInvocation& invocation);

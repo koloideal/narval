@@ -57,6 +57,9 @@ private:
     Result<void> common_mkdir(ApiInvocation& invocation);
     Result<void> simply_mkdir(ApiInvocation& invocation);
     Result<void> simply_remove(ApiInvocation& invocation);
+    Result<void> file_sync(ApiInvocation& invocation);
+    Result<void> file_info_is_dir(ApiInvocation& invocation);
+    Result<void> flipper_format_read_hex(ApiInvocation& invocation);
     Result<void> file_exists(ApiInvocation& invocation);
     Result<void> common_remove(ApiInvocation& invocation);
     Result<void> common_rename(ApiInvocation& invocation);
