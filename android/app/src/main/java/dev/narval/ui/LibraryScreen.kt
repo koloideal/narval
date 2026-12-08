@@ -325,6 +325,7 @@ private fun CatalogTab(
     var apps by remember { mutableStateOf<List<CatalogApp>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var installing by remember { mutableStateOf<String?>(null) }
+    var statusLine by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
@@ -368,6 +369,15 @@ private fun CatalogTab(
                     unfocusedTextColor = FlipperWhite,
                     cursorColor = FlipperOrange,
                 ),
+            )
+        }
+        statusLine?.let { line ->
+            Text(
+                text = line,
+                color = if (line.startsWith("installed")) FlipperOrange else FlipperGray,
+                fontFamily = mono,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
         }
         when {
@@ -433,8 +443,15 @@ private fun CatalogTab(
                                         scope.launch {
                                             val bytes = CatalogClient.downloadFap(app)
                                             if (bytes != null) {
-                                                library.import(bytes, app.alias)
-                                                onInstalled()
+                                                val entry = library.import(bytes, app.alias)
+                                                if (entry != null) {
+                                                    statusLine = "installed: ${entry.displayName}"
+                                                    onInstalled()
+                                                } else {
+                                                    statusLine = "install failed: cannot write file"
+                                                }
+                                            } else {
+                                                statusLine = "install failed: no compatible build"
                                             }
                                             installing = null
                                         }
