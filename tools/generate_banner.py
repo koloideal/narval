@@ -1,202 +1,324 @@
 """Generate assets/banner.png — pixel-art narwhal + wordmark, project palette."""
 
 import random
+from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeAlias
 
 from PIL import Image, ImageDraw, ImageFont
 
-REPO = Path(__file__).resolve().parent.parent
-FONT_PATH = REPO / "android/app/src/main/res/font/press_start_2p.ttf"
-OUT_PATH = REPO / "assets/banner.png"
+REPO_ROOT: Path = Path(__file__).resolve().parent.parent
+FONT_PATH: Path = REPO_ROOT / "android/app/src/main/res/font/press_start_2p.ttf"
+OUT_PATH: Path = REPO_ROOT / "assets/banner.png"
 
-W, H = 1280, 720
-BLACK = (10, 10, 12)
-ORANGE = (255, 140, 0)
-ORANGE_DARK = (153, 76, 0)
-AMBER = (255, 181, 33)
-
-BODY_LIGHT = (223, 230, 238)
-BODY_MID = (157, 176, 196)
-BODY_DARK = (90, 110, 132)
-SPECKLE = (74, 92, 116)
-TUSK_IVORY = (242, 234, 216)
-TUSK_STRIPE = (200, 134, 42)
-EYE_DARK = (16, 24, 34)
-SHINE = (255, 255, 255)
-
-# Narwhal bitmap resolution (scaled up for the banner)
-NW, NH = 132, 56
+Color: TypeAlias = tuple[int, int, int]
+Pixel: TypeAlias = tuple[int, int]
 
 
-def body_half_height(x: int) -> float:
-    """Narwhal silhouette: half-height of the body at column x, head at left."""
-    if x < 30 or x > 116:
-        return 0.0
-    if x <= 40:
-        # rounded melon forehead curving down to the nose
-        t = (x - 30) / 10.0
-        return 3.0 + (t ** 0.7) * 13.0
-    if x <= 58:
-        # deepest section just behind the head
-        t = (x - 40) / 18.0
-        return 16.0 + t * 2.0
-    # long taper toward the tail stock
-    t = (x - 58) / 58.0
-    return 18.0 * (1.0 - t) ** 1.25 + 3.0 * t
+@dataclass(frozen=True)
+class Palette:
+    canvas: Color = (10, 10, 12)
+    wordmark: Color = (255, 140, 0)
+    wordmark_shadow: Color = (153, 76, 0)
+    subtitle: Color = (255, 181, 33)
+    body_light: Color = (223, 230, 238)
+    body_mid: Color = (157, 176, 196)
+    body_dark: Color = (90, 110, 132)
+    speckle: Color = (74, 92, 116)
+    tusk_ivory: Color = (242, 234, 216)
+    tusk_stripe: Color = (200, 134, 42)
+    eye: Color = (16, 24, 34)
+    shine: Color = (255, 255, 255)
+    sparkle_dim: Color = (46, 34, 16)
+    sparkle_bright: Color = (60, 44, 20)
 
 
-def draw_narwhal() -> Image.Image:
-    img = Image.new("RGBA", (NW, NH), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    cy = 27.0
+@dataclass(frozen=True)
+class Silhouette:
+    centerline: float = 27.0
+    nose_x: int = 30
+    melon_x: int = 40
+    deepest_x: int = 58
+    tail_x: int = 116
 
-    # --- body: column-by-column teardrop silhouette ---
-    for x in range(30, 117):
-        h = body_half_height(x)
-        top = round(cy - h)
-        bot = round(cy + h)
-        for y in range(top, bot + 1):
-            d.point((x, y), fill=BODY_LIGHT)
+    def half_height(self, x: int) -> float:
+        if x < self.nose_x or x > self.tail_x:
+            return 0.0
+        if x <= self.melon_x:
+            t = (x - self.nose_x) / 10.0
+            return 3.0 + (t**0.7) * 13.0
+        if x <= self.deepest_x:
+            t = (x - self.melon_x) / 18.0
+            return 16.0 + t * 2.0
+        t = (x - self.deepest_x) / 58.0
+        return 18.0 * (1.0 - t) ** 1.25 + 3.0 * t
 
-    # --- belly shading: darker lower band following the silhouette ---
-    for x in range(34, 116):
-        h = body_half_height(x)
-        bot = round(cy + h)
-        shade_top = round(cy + h * 0.25)
-        for y in range(shade_top, bot + 1):
-            d.point((x, y), fill=BODY_MID)
+    def top(self, x: int) -> int:
+        return round(self.centerline - self.half_height(x))
 
-    # --- tail stock junction filler ---
-    d.polygon([(104, 21), (126, 24), (126, 30), (104, 33)], fill=BODY_LIGHT)
+    def bottom(self, x: int) -> int:
+        return round(self.centerline + self.half_height(x))
 
-    # --- tail flukes: two triangular lobes fanning up/down at the right ---
-    d.polygon([(110, 24), (131, 8), (124, 26)], fill=BODY_MID)
-    d.polygon([(110, 30), (131, 46), (124, 28)], fill=BODY_MID)
-    d.polygon([(114, 25), (128, 12), (123, 25)], fill=BODY_LIGHT)
-    d.polygon([(114, 29), (128, 42), (123, 29)], fill=BODY_LIGHT)
+    def column(self, x: int) -> Iterable[int]:
+        return range(self.top(x), self.bottom(x) + 1)
 
-    # --- dorsal ridge: small bumps along the back instead of a fin ---
-    for bx in range(56, 100, 7):
-        h = body_half_height(bx)
-        top = round(cy - h)
-        d.point([(bx, top - 1), (bx + 1, top - 1)], fill=BODY_MID)
 
-    # --- pectoral fin: small flipper hanging below, behind the head ---
-    d.polygon([(48, 40), (60, 40), (53, 52), (49, 46)], fill=BODY_MID)
-    d.polygon([(50, 41), (57, 41), (53, 49)], fill=BODY_DARK)
+@dataclass(frozen=True)
+class Tusk:
+    base_x: int = 33
+    y: int = 28
+    length: int = 33
+    max_thickness: float = 3.2
+    stripe_period: int = 6
+    stripe_width: int = 3
 
-    # --- mottled speckles: dense on the back, fading toward the belly ---
-    rng = random.Random(1337)
-    for _ in range(380):
-        x = rng.randint(46, 108)
-        h = body_half_height(x)
-        if h < 6.0:
-            continue
-        top = cy - h
-        # pick a depth in the upper 55% of the body at this column
-        depth = rng.random() ** 1.6 * h * 1.1
-        y = round(top + depth)
-        density = max(0.0, 1.0 - depth / (h * 0.55))
-        if rng.random() < density:
-            size = 1 if rng.random() < 0.9 else 2
-            for dx in range(size):
-                for dy in range(size):
-                    if img.getpixel((x + dx, y + dy))[3] > 0:
-                        d.point((x + dx, y + dy), fill=SPECKLE)
+    def thickness_at(self, step: int) -> float:
+        return (1.0 - step / self.length) * self.max_thickness
 
-    # --- face: eye with shine, smiling mouth ---
-    d.point([(38, 24), (39, 24), (38, 25), (39, 25), (38, 26), (39, 26)], fill=EYE_DARK)
-    d.point((38, 24), fill=SHINE)
-    for x in range(32, 43):
-        y = 33 + max(0, (x - 37)) // 3
-        d.point((x, y), fill=BODY_DARK)
+    def spans(self) -> Iterable[tuple[int, int, int]]:
+        for step in range(self.length):
+            half = self.thickness_at(step) / 2
+            yield self.base_x - step, round(self.y - half), round(self.y + half)
 
-    # --- tusk: long straight cone, tapering to a point at the tip ---
-    tusk_y = 28
-    tusk_len = 33
-    base_x = 33
-    for i in range(tusk_len):
-        x = base_x - i
-        frac = 1.0 - i / tusk_len
-        thick = frac * 3.2
-        y0 = round(tusk_y - thick / 2)
-        y1 = round(tusk_y + thick / 2)
-        for y in range(y0, y1 + 1):
-            d.point((x, y), fill=TUSK_IVORY)
-    # spiral grooves: alternating diagonal bands along the tusk
-    period = 6
-    for i in range(0, tusk_len - 1, period):
-        for j in range(3):
-            x = base_x - i - j
-            frac = 1.0 - (i + j) / tusk_len
-            thick = frac * 3.2
-            y0 = round(tusk_y - thick / 2)
-            y1 = round(tusk_y + thick / 2)
-            # paint the band slanted: shift down as j grows
+
+@dataclass(frozen=True)
+class NarwhalSpec:
+    width: int = 132
+    height: int = 56
+    silhouette: Silhouette = Silhouette()
+    tusk: Tusk = Tusk()
+    speckle_seed: int = 1337
+    speckle_attempts: int = 380
+
+
+class NarwhalRenderer:
+    def __init__(self, spec: NarwhalSpec, palette: Palette) -> None:
+        self._spec: NarwhalSpec = spec
+        self._palette: Palette = palette
+        self._image: Image.Image = Image.new(
+            "RGBA", (spec.width, spec.height), (0, 0, 0, 0)
+        )
+        self._draw: ImageDraw.ImageDraw = ImageDraw.Draw(self._image)
+
+    def render(self) -> Image.Image:
+        self._fill_body()
+        self._shade_belly()
+        self._fill_tail_stock()
+        self._draw_flukes()
+        self._draw_dorsal_ridge()
+        self._draw_pectoral_fin()
+        self._scatter_speckles()
+        self._draw_face()
+        self._draw_tusk()
+        return self._image
+
+    def _fill_body(self) -> None:
+        body = self._spec.silhouette
+        for x in range(body.nose_x, body.tail_x + 1):
+            for y in body.column(x):
+                self._draw.point((x, y), fill=self._palette.body_light)
+
+    def _shade_belly(self) -> None:
+        body = self._spec.silhouette
+        for x in range(body.nose_x + 4, body.tail_x):
+            shade_top = round(body.centerline + body.half_height(x) * 0.25)
+            for y in range(shade_top, body.bottom(x) + 1):
+                self._draw.point((x, y), fill=self._palette.body_mid)
+
+    def _fill_tail_stock(self) -> None:
+        self._draw.polygon(
+            [(104, 21), (126, 24), (126, 30), (104, 33)],
+            fill=self._palette.body_light,
+        )
+
+    def _draw_flukes(self) -> None:
+        mid = self._palette.body_mid
+        light = self._palette.body_light
+        for fill, polygons in (
+            (
+                mid,
+                [[(110, 24), (131, 8), (124, 26)], [(110, 30), (131, 46), (124, 28)]],
+            ),
+            (
+                light,
+                [[(114, 25), (128, 12), (123, 25)], [(114, 29), (128, 42), (123, 29)]],
+            ),
+        ):
+            for polygon in polygons:
+                self._draw.polygon(polygon, fill=fill)
+
+    def _draw_dorsal_ridge(self) -> None:
+        body = self._spec.silhouette
+        for x in range(56, 100, 7):
+            self._draw.point(
+                [(x, body.top(x) - 1), (x + 1, body.top(x) - 1)],
+                fill=self._palette.body_mid,
+            )
+
+    def _draw_pectoral_fin(self) -> None:
+        self._draw.polygon(
+            [(48, 40), (60, 40), (53, 52), (49, 46)], fill=self._palette.body_mid
+        )
+        self._draw.polygon([(50, 41), (57, 41), (53, 49)], fill=self._palette.body_dark)
+
+    def _scatter_speckles(self) -> None:
+        body = self._spec.silhouette
+        rng = random.Random(self._spec.speckle_seed)
+        for _ in range(self._spec.speckle_attempts):
+            x = rng.randint(46, 108)
+            half = body.half_height(x)
+            if half < 6.0:
+                continue
+            depth = rng.random() ** 1.6 * half * 1.1
+            if rng.random() >= max(0.0, 1.0 - depth / (half * 0.55)):
+                continue
+            self._stamp_speckle(
+                x, round(body.top(x) + depth), 1 if rng.random() < 0.9 else 2
+            )
+
+    def _stamp_speckle(self, x: int, y: int, size: int) -> None:
+        for dx in range(size):
+            for dy in range(size):
+                if self._opaque(x + dx, y + dy):
+                    self._draw.point((x + dx, y + dy), fill=self._palette.speckle)
+
+    def _draw_face(self) -> None:
+        eye_pixels = [(38, 24), (39, 24), (38, 25), (39, 25), (38, 26), (39, 26)]
+        self._draw.point(eye_pixels, fill=self._palette.eye)
+        self._draw.point((38, 24), fill=self._palette.shine)
+        smile = self._smile_arc(origin=(31, 28), width=10)
+        self._draw.point(smile, fill=self._palette.body_dark)
+
+    @staticmethod
+    def _smile_arc(origin: Pixel, width: int) -> list[Pixel]:
+        ox, oy = origin
+        profile = (3, 3, 4, 4, 3, 3, 2, 1, 0, 0)[:width]
+        return [(ox + dx, oy + dy) for dx, dy in enumerate(profile)]
+
+    def _draw_tusk(self) -> None:
+        tusk = self._spec.tusk
+        for x, y0, y1 in tusk.spans():
             for y in range(y0, y1 + 1):
-                sy = y + (1 if j >= 1 else 0) - (1 if j == 2 else 0)
+                self._draw.point((x, y), fill=self._palette.tusk_ivory)
+        for band in range(0, tusk.length - 1, tusk.stripe_period):
+            self._paint_stripe_band(band)
+
+    def _paint_stripe_band(self, band: int) -> None:
+        tusk = self._spec.tusk
+        for j in range(tusk.stripe_width):
+            step = band + j
+            x = tusk.base_x - step
+            half = tusk.thickness_at(step) / 2
+            y0, y1 = round(tusk.y - half), round(tusk.y + half)
+            slant = (1 if j >= 1 else 0) - (1 if j == 2 else 0)
+            for y in range(y0, y1 + 1):
+                sy = y + slant
                 if not y0 - 1 <= sy <= y1 + 1:
                     continue
-                pixel = img.getpixel((x, sy))
-                if pixel[3] > 0 and pixel[:3] == TUSK_IVORY:
-                    d.point((x, sy), fill=TUSK_STRIPE)
+                if self._color_at(x, sy) == self._palette.tusk_ivory:
+                    self._draw.point((x, sy), fill=self._palette.tusk_stripe)
 
-    return img
+    def _opaque(self, x: int, y: int) -> bool:
+        return bool(self._image.getpixel((x, y))[3] > 0)
+
+    def _color_at(self, x: int, y: int) -> Color | None:
+        pixel = self._image.getpixel((x, y))
+        if not isinstance(pixel, tuple) or pixel[3] == 0:
+            return None
+        return (pixel[0], pixel[1], pixel[2])
 
 
-def pixel_text(
+@dataclass(frozen=True)
+class Wordmark:
+    text: str
+    font: ImageFont.FreeTypeFont
+    color: Color
+    shadow: Color | None
+
+    def width(self, draw: ImageDraw.ImageDraw) -> int:
+        left, _, right, _ = draw.textbbox((0, 0), self.text, font=self.font)
+        return right - left
+
+    def paint(self, draw: ImageDraw.ImageDraw, x: int, y: int) -> None:
+        if self.shadow is not None:
+            draw.text((x + 6, y + 6), self.text, font=self.font, fill=self.shadow)
+        draw.text((x, y), self.text, font=self.font, fill=self.color)
+
+
+@dataclass(frozen=True)
+class BannerLayout:
+    width: int = 1280
+    height: int = 720
+    wordmark_size: int = 108
+    subtitle_size: int = 30
+    wordmark_y: int = 56
+    subtitle_y: int = 200
+    sprite_scale: int = 7
+    sprite_y: int = 268
+    sparkle_seed: int = 42
+    sparkle_count: int = 40
+
+
+def centered_x(canvas_width: int, content_width: int) -> int:
+    return (canvas_width - content_width) // 2
+
+
+def scatter_sparkles(
     draw: ImageDraw.ImageDraw,
-    xy: tuple[int, int],
-    text: str,
-    font: ImageFont.FreeTypeFont,
-    fill: tuple,
-    shadow: tuple | None = None,
+    layout: BannerLayout,
+    palette: Palette,
 ) -> None:
-    x, y = xy
-    if shadow is not None:
-        draw.text((x + 6, y + 6), text, font=font, fill=shadow)
-    draw.text((x, y), text, font=font, fill=fill)
+    rng = random.Random(layout.sparkle_seed)
+    for _ in range(layout.sparkle_count):
+        x = rng.randint(60, layout.width - 60)
+        y = rng.randint(layout.sprite_y, layout.height - 24)
+        if rng.random() < 0.5:
+            draw.point((x, y), fill=palette.sparkle_bright)
+        else:
+            draw.rectangle([x, y, x + 2, y + 2], fill=palette.sparkle_dim)
+
+
+def render_banner(layout: BannerLayout, palette: Palette) -> Image.Image:
+    canvas = Image.new("RGB", (layout.width, layout.height), palette.canvas)
+    draw = ImageDraw.Draw(canvas)
+
+    wordmark = Wordmark(
+        text="NARVAL",
+        font=ImageFont.truetype(str(FONT_PATH), layout.wordmark_size),
+        color=palette.wordmark,
+        shadow=palette.wordmark_shadow,
+    )
+    wordmark.paint(
+        draw, centered_x(layout.width, wordmark.width(draw)), layout.wordmark_y
+    )
+
+    subtitle = Wordmark(
+        text="flipper zero runtime",
+        font=ImageFont.truetype(str(FONT_PATH), layout.subtitle_size),
+        color=palette.subtitle,
+        shadow=None,
+    )
+    subtitle.paint(
+        draw, centered_x(layout.width, subtitle.width(draw)), layout.subtitle_y
+    )
+
+    spec = NarwhalSpec()
+    sprite = NarwhalRenderer(spec, palette).render()
+    scale = layout.sprite_scale
+    scaled = sprite.resize((spec.width * scale, spec.height * scale), Image.NEAREST)
+    canvas.paste(
+        scaled, (centered_x(layout.width, spec.width * scale), layout.sprite_y), scaled
+    )
+
+    scatter_sparkles(draw, layout, palette)
+    return canvas
 
 
 def main() -> None:
-    img = Image.new("RGB", (W, H), BLACK)
-    d = ImageDraw.Draw(img)
-
-    font_big = ImageFont.truetype(str(FONT_PATH), 108)
-    font_small = ImageFont.truetype(str(FONT_PATH), 30)
-
-    # wordmark
-    text = "NARVAL"
-    bbox = d.textbbox((0, 0), text, font=font_big)
-    tw = bbox[2] - bbox[0]
-    pixel_text(d, ((W - tw) // 2, 56), text, font_big, fill=ORANGE, shadow=ORANGE_DARK)
-
-    # subtitle
-    sub = "flipper zero runtime"
-    sbbox = d.textbbox((0, 0), sub, font=font_small)
-    sw = sbbox[2] - sbbox[0]
-    pixel_text(d, ((W - sw) // 2, 200), sub, font_small, fill=AMBER)
-
-    # narwhal, big and centered
-    narwhal = draw_narwhal()
-    scale = 8
-    big = narwhal.resize((NW * scale, NH * scale), Image.NEAREST)
-    nx = (W - NW * scale) // 2
-    ny = 252
-    img.paste(big, (nx, ny), big)
-
-    # sparse amber sparkle pixels around the narwhal
-    rng = random.Random(42)
-    for _ in range(40):
-        x = rng.randint(60, W - 60)
-        y = rng.randint(252, H - 24)
-        if rng.random() < 0.5:
-            d.point((x, y), fill=(60, 44, 20))
-        else:
-            d.rectangle([x, y, x + 2, y + 2], fill=(46, 34, 16))
-
+    banner = render_banner(BannerLayout(), Palette())
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    img.save(OUT_PATH)
+    banner.save(OUT_PATH)
     print(f"saved {OUT_PATH}")
 
 

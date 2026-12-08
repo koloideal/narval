@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
 
 
 @dataclass(frozen=True)
@@ -30,8 +31,7 @@ class CorpusStatistics:
 
 class CorpusScanner(ABC):
     @abstractmethod
-    def scan(self) -> list[Path]:
-        ...
+    def scan(self) -> list[Path]: ...
 
 
 class RecursiveFapScanner(CorpusScanner):
@@ -42,10 +42,48 @@ class RecursiveFapScanner(CorpusScanner):
         return sorted(self._root.rglob("*.fap"))
 
 
+T = TypeVar("T")
+
+
+def coerced(value: object, expected: type[T], default: T) -> T:
+    return value if isinstance(value, expected) else default
+
+
+@dataclass(frozen=True)
+class CliReportPayload:
+    level: str
+    implemented: int
+    stubbed: int
+    missing: int
+    missing_symbols: tuple[str, ...]
+    total_imports: int
+
+    @classmethod
+    def parse(cls, raw: str) -> "CliReportPayload | None":
+        try:
+            data: object = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        symbols_raw = data.get("missing_symbols")
+        return cls(
+            level=coerced(data.get("level"), str, "unknown"),
+            implemented=coerced(data.get("implemented"), int, 0),
+            stubbed=coerced(data.get("stubbed"), int, 0),
+            missing=coerced(data.get("missing"), int, 0),
+            missing_symbols=(
+                tuple(item for item in symbols_raw if isinstance(item, str))
+                if isinstance(symbols_raw, list)
+                else ()
+            ),
+            total_imports=coerced(data.get("total_imports"), int, 0),
+        )
+
+
 class ReportSource(ABC):
     @abstractmethod
-    def analyze(self, fap: Path) -> CompatibilityReport | None:
-        ...
+    def analyze(self, fap: Path) -> CompatibilityReport | None: ...
 
 
 class NarvalCliReportSource(ReportSource):
@@ -66,23 +104,17 @@ class NarvalCliReportSource(ReportSource):
             return None
         if completed.returncode != 0 or not completed.stdout.startswith("{"):
             return None
-        try:
-            payload: dict[str, object] = json.loads(completed.stdout)
-        except json.JSONDecodeError:
+        payload = CliReportPayload.parse(completed.stdout)
+        if payload is None:
             return None
-        symbols: object = payload.get("missing_symbols", [])
         return CompatibilityReport(
             path=fap,
-            level=str(payload.get("level", "unknown")),
-            implemented=int(payload.get("implemented", 0)),
-            stubbed=int(payload.get("stubbed", 0)),
-            missing=int(payload.get("missing", 0)),
-            missing_symbols=(
-                tuple(str(item) for item in symbols)
-                if isinstance(symbols, list)
-                else ()
-            ),
-            total_imports=int(payload.get("total_imports", 0)),
+            level=payload.level,
+            implemented=payload.implemented,
+            stubbed=payload.stubbed,
+            missing=payload.missing,
+            missing_symbols=payload.missing_symbols,
+            total_imports=payload.total_imports,
         )
 
 
@@ -90,8 +122,7 @@ class StatisticsAggregator(ABC):
     @abstractmethod
     def aggregate(
         self, reports: Iterable[CompatibilityReport], failures: int
-    ) -> CorpusStatistics:
-        ...
+    ) -> CorpusStatistics: ...
 
 
 class HistogramAggregator(StatisticsAggregator):
@@ -120,8 +151,7 @@ class HistogramAggregator(StatisticsAggregator):
 
 class StatisticsRenderer(ABC):
     @abstractmethod
-    def render(self, statistics: CorpusStatistics) -> str:
-        ...
+    def render(self, statistics: CorpusStatistics) -> str: ...
 
 
 class MarkdownStatisticsRenderer(StatisticsRenderer):
@@ -180,8 +210,10 @@ class CorpusAnalysis:
 
 def main(argv: list[str]) -> int:
     binary: Path = Path(argv[1]) if len(argv) > 1 else Path("build/unicorn/narval")
-    corpus_root: Path = Path(argv[2]) if len(argv) > 2 else Path(
-        "/home/kolo/.cache/narval-fap-corpus/resources/apps"
+    corpus_root: Path = (
+        Path(argv[2])
+        if len(argv) > 2
+        else Path("/home/kolo/.cache/narval-fap-corpus/resources/apps")
     )
     analysis: CorpusAnalysis = CorpusAnalysis(
         scanner=RecursiveFapScanner(corpus_root),
