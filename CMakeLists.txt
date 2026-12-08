@@ -100,4 +100,15 @@ if(BUILD_TESTING)
     target_compile_options(narval_core_tests PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_definitions(narval_core_tests PRIVATE NARVAL_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")
     gtest_discover_tests(narval_core_tests)
+
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(
+            NAME TetrisIntegration.CleanExitOnBackLong
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_SOURCE_DIR}/tests/integration/tetris_run.py
+                $<TARGET_FILE:narval>
+                ${CMAKE_SOURCE_DIR}/tests/data
+        )
+    endif()
 endif()

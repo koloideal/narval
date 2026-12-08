@@ -453,6 +453,9 @@ int command_run(const std::string& path, bool trace) {
 
             if(run.value().status == narval::RuntimeSliceStatus::Finished) {
                 std::cout << "finished, total instructions=" << total_instructions << '\n';
+                if(const char* framebuffer_out = std::getenv("NARVAL_FB_OUT")) {
+                    write_pbm(gui.framebuffer(), framebuffer_out);
+                }
                 return 0;
             }
             if(run.value().status == narval::RuntimeSliceStatus::Blocked) {
