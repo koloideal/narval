@@ -189,6 +189,20 @@ Loader pipeline
 9. В MVP callbacks предполагаются короткими и неблокирующимися, но это ограничение должно быть
    явно задокументировано и диагностировано.
 10. Nested callbacks/reentrancy должны учитываться в `CpuEngine` contract. Если Unicorn ограничивает
+11. Каждая реализация wait-satisfaction обязана сначала проверять `wait.reason` и возвращать
+    пустой optional для чужих reason'ов. Отличие «нет ответа» от «ответ 0» критично: возврат
+    engaged optional для чужого wait мгновенно будит заблокированный context с ложным результатом.
+    Именно так `try_satisfy_file_browser` когда-то будил `view_dispatcher_run`, и dispatcher-based
+    приложения завершались за два slice, не успев нарисовать ни кадра.
+12. GUI orchestration (pump_redraw, work queue) качается независимо от состояния main context.
+    Dispatcher-приложения проводят всю жизнь заблокированными в `view_dispatcher_run` — если
+    качать GUI только пока main context runnable, отрисовка никогда не наступит.
+13. Firmware-триггеры первичной отрисовки: `gui_add_view_port` завершается `gui_update` — это
+    единственный способ первого кадра для direct-viewport приложений, которые никогда не вызывают
+    `view_port_update`. Narval воспроизводит это поведение, а не только explicit-update путь.
+14. libc-функции с out-параметрами (`strtoul` endptr и т.п.) обязаны писать результат в guest
+    memory по guest-указателю, пересчитанному на guest base. Парсеры embedded-данных продвигаются
+    именно по endptr; его потеря = чтение нулевого указателя на следующей итерации.
     nested execution, это инкапсулируется там, а не протекает во всю систему.
 
 ### 4.4 Firmware services
