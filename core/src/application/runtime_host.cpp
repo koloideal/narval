@@ -413,6 +413,27 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
         static_cast<HostSyncInvoker*>(impl_->sync_invoker.get())->session = impl_->session.get();
     }
     impl_->gui->set_guest_invoker(impl_->sync_invoker.get());
+
+    // Nested callbacks that block inside api calls resolve their waits through
+    // the same satisfaction chain as the main context.
+    if(impl_->session) {
+        GuiService* gui = impl_->gui.get();
+        FuriService* furi = impl_->furi.get();
+        GuestMemory* memory = impl_->engine ? &impl_->engine->memory() : nullptr;
+        impl_->session->wait_satisfier = [furi, gui, memory](const WaitDescriptor& wait, CpuContext& context)
+            -> std::optional<std::uint32_t> {
+            if(furi) {
+                auto satisfied = furi->try_satisfy_wait(wait, context, *memory);
+                if(satisfied) return satisfied;
+            }
+            if(gui) {
+                auto satisfied = gui->try_satisfy_wait(wait);
+                if(satisfied) return satisfied;
+                return gui->try_satisfy_file_browser(wait);
+            }
+            return std::nullopt;
+        };
+    }
     if(impl_->storage) {
         auto* vfs_ptr = &impl_->storage->vfs();
         impl_->gui->set_directory_lister([vfs_ptr](const std::string& path) {

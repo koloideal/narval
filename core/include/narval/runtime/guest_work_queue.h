@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <narval/cpu/cpu_context.h>
+#include <narval/runtime/execution_context.h>
 #include <narval/domain/guest_ptr.h>
 #include <functional>
 #include <optional>
@@ -38,6 +39,16 @@ struct GuestWorkItem {
     // Captured cpu state when the callback was suspended mid-execution; its
     // presence means the invocation resumes rather than starts fresh.
     std::optional<CpuContext> suspended_context;
+    // Present when the suspension is a blocking api wait rather than plain
+    // budget exhaustion. result_value is written into r0 when the wait
+    // completes.
+    std::optional<WaitDescriptor> blocked_wait;
+    std::uint32_t blocked_result = 0;
+    // The shared callback stack is clobbered by any other callback that runs
+    // while this one sleeps, so the live stack window is captured alongside
+    // the cpu state and restored before resumption.
+    std::vector<std::byte> saved_stack;
+    std::uint32_t saved_stack_base = 0;
 };
 
 class GuestWorkQueue {

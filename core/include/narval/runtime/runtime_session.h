@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <narval/api/api_dispatcher.h>
 #include <narval/application/fap_image_loader.h>
@@ -63,6 +64,11 @@ public:
     // in place and can be resumed later.
     Result<RuntimeSliceResult> run_context_slice(CpuContext& context, std::uint64_t max_instructions);
     std::uint32_t magic_return_pc() const;
+    // Installed by the host: resolves whether a blocking wait is complete
+    // for an arbitrary guest context, chaining the service-layer wait
+    // satisfaction exactly like the main-context path does.
+    std::function<std::optional<std::uint32_t>(const WaitDescriptor&, CpuContext&)> wait_satisfier;
+
     Result<bool> pump_guest_work(std::uint64_t max_instructions);
     void set_guest_work_queue(GuestWorkQueue& queue);
     Result<void> wake_blocked(std::uint32_t result_override);

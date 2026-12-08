@@ -274,6 +274,35 @@ Result<bool> RuntimeSession::pump_guest_work(std::uint64_t max_instructions) {
     const bool resuming = item->suspended_context.has_value();
     if(resuming) {
         callback_context = *item->suspended_context;
+        if(item->blocked_wait) {
+            // A blocking wait suspended this invocation; only resume once the
+            // host-side satisfier chain reports completion, exactly like the
+            // main-context path. Until then the item sleeps at the back of
+            // the queue so other callbacks keep flowing.
+            if(!wait_satisfier) {
+                work_queue_->push(std::move(*item));
+                return Result<bool>::success(true);
+            }
+            auto satisfied = wait_satisfier(*item->blocked_wait, callback_context);
+            if(!satisfied) {
+                work_queue_->push(std::move(*item));
+                return Result<bool>::success(true);
+            }
+            item->blocked_wait.reset();
+            callback_context.r[0] = *satisfied;
+        }
+        if(!item->saved_stack.empty()) {
+            // The shared callback stack belongs to whatever ran while this
+            // invocation slept; restore the captured window before touching
+            // the cpu state.
+            auto restored = memory_->write(GuestPtr{item->saved_stack_base}, item->saved_stack);
+            if(!restored) {
+                return Result<bool>::failure(runtime_error(
+                    ErrorCode::IoFailure,
+                    "failed to restore callback stack: " + restored.error().message));
+            }
+            item->saved_stack.clear();
+        }
     } else {
         if(item->prepare) item->prepare();
         callback_context.pc = item->function.value;
@@ -311,18 +340,34 @@ Result<bool> RuntimeSession::pump_guest_work(std::uint64_t max_instructions) {
         mark_failed(executed.error().message + " while running " + item->debug_name);
         return Result<bool>::failure(executed.error());
     }
-    if(executed.value().status == RuntimeSliceStatus::Suspended) {
+    if(executed.value().status == RuntimeSliceStatus::Suspended ||
+        executed.value().status == RuntimeSliceStatus::Blocked) {
         // Resumable nested execution: the captured cpu state travels with the
-        // work item and the next pump continues exactly where this slice
-        // stopped, mirroring how the scheduler time-slices the main context.
+        // work item and a later pump continues exactly where this slice
+        // stopped. Blocking waits additionally carry their descriptor so the
+        // resumption only happens after the host-side satisfier completes.
         item->suspended_context = callback_context;
-        work_queue_->push_front(std::move(*item));
+        if(executed.value().status == RuntimeSliceStatus::Blocked) {
+            if(executed.value().wait) {
+                item->blocked_wait = *executed.value().wait;
+                item->blocked_result = executed.value().result_when_woken.value_or(0);
+            }
+        }
+        // Preserve the live stack window: the callback stack is shared, and
+        // anything running before resumption would otherwise overwrite the
+        // frames this invocation still needs.
+        const std::uint32_t stack_end = memory_options_.callback_stack_base.value +
+            static_cast<std::uint32_t>(memory_options_.callback_stack_size);
+        if(callback_context.sp < stack_end) {
+            const std::uint32_t window = stack_end - callback_context.sp;
+            auto bytes = memory_->read(GuestPtr{callback_context.sp}, window);
+            if(bytes) {
+                item->saved_stack = bytes.value();
+                item->saved_stack_base = callback_context.sp;
+            }
+        }
+        work_queue_->push(std::move(*item));
         return Result<bool>::success(true);
-    }
-    if(executed.value().status == RuntimeSliceStatus::Blocked) {
-        return Result<bool>::failure(runtime_error(
-            ErrorCode::Unsupported,
-            "blocking guest callback execution is not supported: " + item->debug_name));
     }
     if(item->result) {
         item->result->done = true;
