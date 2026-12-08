@@ -1,5 +1,6 @@
 #pragma once
 
+#include <vector>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -34,6 +35,7 @@ class ApiDispatcher {
 public:
     Result<void> register_handler(std::string name, ApiHandler handler);
     void set_fallback_handler(ApiHandler handler);
+    std::vector<std::string> handler_names() const;
     void set_trace_sink(ApiTraceSink sink);
 
     Result<ApiDispatchOutcome> dispatch(

@@ -16,6 +16,13 @@ Result<void> ApiDispatcher::register_handler(std::string name, ApiHandler handle
     return Result<void>::success();
 }
 
+std::vector<std::string> ApiDispatcher::handler_names() const {
+    std::vector<std::string> names;
+    names.reserve(handlers_.size());
+    for(const auto& [name, _] : handlers_) names.push_back(name);
+    return names;
+}
+
 void ApiDispatcher::set_fallback_handler(ApiHandler handler) {
     fallback_ = std::move(handler);
 }

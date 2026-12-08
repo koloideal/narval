@@ -16,6 +16,7 @@
 #include <narval/runtime/runtime_session.h>
 #include <narval/services/furi_service.h>
 #include <narval/services/gui_service.h>
+#include <narval/application/runtime_catalog.h>
 #include <narval/application/runtime_host.h>
 #include <narval/services/input_hardware_service.h>
 #include <narval/runtime/guest_work_queue.h>
@@ -211,15 +212,38 @@ void print_compatibility(const CompatibilityReport& report) {
     }
 }
 
-int command_info(const std::string& path) {
+int command_info(const std::string& path, bool json_output) {
     try {
         const auto bytes = read_file(path);
-        ApiCatalog catalog{ApiProfile{"empty-bootstrap", 0, 0}};
-        FapInspector inspector{catalog};
+        auto catalog_result = narval::build_runtime_catalog();
+        if(!catalog_result) {
+            std::cerr << "error: " << catalog_result.error().message << '\n';
+            return 3;
+        }
+        ApiCatalog catalog = std::move(catalog_result.value());
+        FapInspector inspector{std::move(catalog)};
         auto report = inspector.inspect(std::span<const std::byte>(bytes.data(), bytes.size()));
         if(!report) {
             std::cerr << "error: " << report.error().message << '\n';
             return 3;
+        }
+
+        if(json_output) {
+            const auto& compat = report.value().compatibility;
+            std::cout << "{\"level\":\"" << narval::to_string(compat.level)
+                      << "\",\"implemented\":" << compat.implemented_count()
+                      << ",\"stubbed\":" << compat.stubbed_count()
+                      << ",\"missing\":" << compat.missing_count()
+                      << ",\"missing_symbols\":[";
+            bool first = true;
+            for(const auto& import : compat.imports) {
+                if(import.state != narval::ApiResolutionState::Missing) continue;
+                if(!first) std::cout << ',';
+                first = false;
+                std::cout << "\"" << import.name << "\"";
+            }
+            std::cout << "],\"total_imports\":" << compat.imports.size() << "}\n";
+            return 0;
         }
 
         std::cout << "Narval FAP inspection: " << path << "\n\n";
@@ -470,11 +494,12 @@ int main(int argc, char** argv) {
 #endif
     }
     if(command == "info") {
-        if(argc != 3) {
-            std::cerr << "error: info requires exactly one FAP path\n";
+        if(argc < 3 || argc > 4) {
+            std::cerr << "error: info requires a FAP path and optional --json\n";
             return 2;
         }
-        return command_info(argv[2]);
+        const bool json_output = argc > 3 && std::string(argv[3]) == "--json";
+        return command_info(argv[2], json_output);
     }
 
     std::cerr << "error: unknown command '" << command << "'\n";
