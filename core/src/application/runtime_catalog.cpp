@@ -1,5 +1,6 @@
 #include <narval/application/runtime_catalog.h>
 
+#include <filesystem>
 #include <narval/memory/guest_heap.h>
 #include <narval/memory/handle_table.h>
 #include <narval/memory/segmented_guest_memory.h>
@@ -8,6 +9,8 @@
 #include <narval/services/gui_service.h>
 #include <narval/services/libc_service.h>
 #include <narval/services/notification_service.h>
+#include <narval/services/storage_service.h>
+#include <narval/storage/virtual_filesystem.h>
 
 namespace narval {
 namespace {
@@ -58,6 +61,11 @@ Result<ApiCatalog> build_runtime_catalog() {
 
     NotificationService notification;
     registered = notification.register_handlers(dispatcher);
+    if(!registered) return Result<ApiCatalog>::failure(registered.error());
+
+    VirtualFilesystem vfs{std::filesystem::temp_directory_path() / "narval-catalog-probe"};
+    StorageService storage{handles, vfs};
+    registered = storage.register_handlers(dispatcher);
     if(!registered) return Result<ApiCatalog>::failure(registered.error());
 
     ApiCatalog catalog{ApiProfile{"narval-runtime", 0, 0}};

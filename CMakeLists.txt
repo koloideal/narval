@@ -55,6 +55,8 @@ add_library(narval_core
     core/src/services/input_hardware_service.cpp
     core/src/services/libc_service.cpp
     core/src/services/guest_printf.cpp
+    core/src/services/storage_service.cpp
+    core/src/storage/virtual_filesystem.cpp
     core/src/services/notification_service.cpp
     core/src/services/service_registry.cpp
 )
@@ -92,6 +94,7 @@ if(BUILD_TESTING)
 
     add_executable(narval_core_tests
         tests/test_api_catalog.cpp
+        tests/test_virtual_filesystem.cpp
         tests/test_api_import_layout.cpp
         tests/test_api_invocation.cpp
         tests/test_elf_loader.cpp

@@ -6,6 +6,8 @@
 #include <narval/services/input_hardware_service.h>
 #include <narval/services/libc_service.h>
 #include <narval/services/notification_service.h>
+#include <narval/services/storage_service.h>
+#include <narval/storage/virtual_filesystem.h>
 #include <utility>
 
 #ifdef NARVAL_WITH_UNICORN
@@ -55,6 +57,9 @@ struct RuntimeHost::Impl {
     std::unique_ptr<FuriService> furi;
     std::unique_ptr<GuiService> gui;
     std::unique_ptr<NotificationService> notification;
+    std::unique_ptr<VirtualFilesystem> vfs;
+    std::unique_ptr<StorageService> storage;
+    std::filesystem::path temp_storage_root;
     InputHardwareService input_hardware;
 
     std::uint32_t time_ms = 0;
@@ -117,6 +122,17 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
     impl_->gui = std::make_unique<GuiService>(impl_->handles, impl_->work_queue);
     auto gui_registered = impl_->gui->register_handlers(impl_->dispatcher);
     if(!gui_registered) return gui_registered;
+
+    if(impl_->options.storage_root.empty()) {
+        impl_->temp_storage_root = std::filesystem::temp_directory_path() / "narval-storage";
+    }
+    const auto root = impl_->options.storage_root.empty()
+        ? impl_->temp_storage_root
+        : impl_->options.storage_root;
+    impl_->vfs = std::make_unique<VirtualFilesystem>(root);
+    impl_->storage = std::make_unique<StorageService>(impl_->handles, *impl_->vfs);
+    auto storage_registered = impl_->storage->register_handlers(impl_->dispatcher);
+    if(!storage_registered) return storage_registered;
 
     impl_->notification = std::make_unique<NotificationService>();
     auto notification_registered = impl_->notification->register_handlers(impl_->dispatcher);

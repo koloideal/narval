@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <narval/api/api_catalog.h>
 #include <narval/api/api_dispatcher.h>
@@ -25,6 +26,9 @@ class MonoFramebuffer;
 struct RuntimeHostOptions {
     std::size_t work_items_per_pump = 8;
     std::uint64_t callback_instruction_budget = 50000;
+    // Host backing root for the virtual storage namespaces; empty means
+    // a per-session temporary directory.
+    std::filesystem::path storage_root;
 };
 
 // Composition root for one running FAP instance: owns the CPU engine, guest
