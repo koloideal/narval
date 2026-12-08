@@ -71,6 +71,17 @@ private:
     Result<void> canvas_draw_str(ApiInvocation& invocation);
     Result<void> canvas_draw_str_aligned(ApiInvocation& invocation);
     Result<void> canvas_draw_icon(ApiInvocation& invocation);
+    Result<void> canvas_clear(ApiInvocation& invocation);
+    Result<void> canvas_commit(ApiInvocation& invocation);
+    Result<void> canvas_width(ApiInvocation& invocation);
+    Result<void> canvas_height(ApiInvocation& invocation);
+    Result<void> canvas_current_font_height(ApiInvocation& invocation);
+    Result<void> canvas_draw_circle(ApiInvocation& invocation);
+    Result<void> canvas_draw_disc(ApiInvocation& invocation);
+    Result<void> canvas_draw_rbox(ApiInvocation& invocation);
+    Result<void> canvas_draw_xbm(ApiInvocation& invocation);
+    Result<void> canvas_glyph_width(ApiInvocation& invocation);
+    void draw_circle_impl(CanvasObject& canvas, std::int32_t cx, std::int32_t cy, std::int32_t r, bool fill);
 
     Result<std::shared_ptr<CanvasObject>> canvas_from(ApiInvocation& invocation);
     Result<std::shared_ptr<ViewPortObject>> view_port_from(ApiInvocation& invocation, std::size_t index);

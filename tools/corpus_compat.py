@@ -55,8 +55,8 @@ def main():
     for level, count in levels.most_common():
         print(f"  {level:22s} {count:5d}  ({100.0*count/max(total,1):.1f}%)")
     print("\n### fully loadable (no missing imports):", len(loadable))
-    print("\n### missing symbol histogram (top 40)")
-    for symbol, count in missing_histogram.most_common(40):
+    print("\n### missing symbol histogram (all)")
+    for symbol, count in missing_histogram.most_common():
         print(f"  {count:5d}  {symbol}")
     print("\n### per-category levels")
     for category in sorted(per_category):

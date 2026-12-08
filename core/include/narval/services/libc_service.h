@@ -21,6 +21,19 @@ private:
     Result<void> memcpy(ApiInvocation& invocation);
     Result<void> memmove(ApiInvocation& invocation);
     Result<void> memcmp(ApiInvocation& invocation);
+    Result<void> memchr(ApiInvocation& invocation);
+    Result<void> strlen(ApiInvocation& invocation);
+    Result<void> strcmp(ApiInvocation& invocation);
+    Result<void> strncmp(ApiInvocation& invocation);
+    Result<void> strcpy(ApiInvocation& invocation);
+    Result<void> strncpy(ApiInvocation& invocation);
+    Result<void> strcat(ApiInvocation& invocation);
+    Result<void> strchr(ApiInvocation& invocation);
+    Result<void> strrchr(ApiInvocation& invocation);
+    Result<void> strstr(ApiInvocation& invocation);
+    Result<void> strdup(ApiInvocation& invocation);
+    Result<void> atoi(ApiInvocation& invocation);
+    Result<void> abs(ApiInvocation& invocation);
     Result<void> rand(ApiInvocation& invocation);
     Result<void> snprintf(ApiInvocation& invocation);
 

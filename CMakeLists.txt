@@ -54,6 +54,7 @@ add_library(narval_core
     core/src/services/gui_service.cpp
     core/src/services/input_hardware_service.cpp
     core/src/services/libc_service.cpp
+    core/src/services/notification_service.cpp
     core/src/services/service_registry.cpp
 )
 

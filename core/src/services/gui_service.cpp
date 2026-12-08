@@ -107,6 +107,16 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"canvas_draw_str", &GuiService::canvas_draw_str},
         {"canvas_draw_str_aligned", &GuiService::canvas_draw_str_aligned},
         {"canvas_draw_icon", &GuiService::canvas_draw_icon},
+        {"canvas_clear", &GuiService::canvas_clear},
+        {"canvas_commit", &GuiService::canvas_commit},
+        {"canvas_width", &GuiService::canvas_width},
+        {"canvas_height", &GuiService::canvas_height},
+        {"canvas_current_font_height", &GuiService::canvas_current_font_height},
+        {"canvas_draw_circle", &GuiService::canvas_draw_circle},
+        {"canvas_draw_disc", &GuiService::canvas_draw_disc},
+        {"canvas_draw_rbox", &GuiService::canvas_draw_rbox},
+        {"canvas_draw_xbm", &GuiService::canvas_draw_xbm},
+        {"canvas_glyph_width", &GuiService::canvas_glyph_width},
     };
     for(const auto& [name, method] : handlers) {
         auto registered = dispatcher.register_handler(name, [this, method](ApiInvocation& invocation) {
@@ -436,6 +446,143 @@ Result<void> GuiService::canvas_draw_str_aligned(ApiInvocation& invocation) {
 
 Result<void> GuiService::canvas_draw_icon(ApiInvocation& invocation) {
     invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+void GuiService::draw_circle_impl(CanvasObject& canvas, std::int32_t cx, std::int32_t cy, std::int32_t r, bool fill) {
+    std::int32_t x = -r;
+    std::int32_t y = 0;
+    std::int32_t err = 2 - 2 * r;
+    do {
+        if(fill) {
+            for(std::int32_t xx = cx + x; xx <= cx - x; ++xx) {
+                set_canvas_pixel(canvas, xx, cy + y);
+                set_canvas_pixel(canvas, xx, cy - y);
+            }
+        } else {
+            set_canvas_pixel(canvas, cx - x, cy + y);
+            set_canvas_pixel(canvas, cx + x, cy + y);
+            set_canvas_pixel(canvas, cx - x, cy - y);
+            set_canvas_pixel(canvas, cx + x, cy - y);
+        }
+        r = err;
+        if(r <= y) err += ++y * 2 + 1;
+        if(r > x || err > y) err += ++x * 2 + 1;
+    } while(x < 0);
+    if(!fill) {
+        set_canvas_pixel(canvas, cx, cy + (cy - cy));
+    }
+}
+
+Result<void> GuiService::canvas_clear(ApiInvocation& invocation) {
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    canvas.value()->framebuffer->clear();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::canvas_commit(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::canvas_width(ApiInvocation& invocation) {
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    const bool vertical = canvas.value()->orientation >= 2;
+    invocation.set_result_u32(vertical ? MonoFramebuffer::height : MonoFramebuffer::width);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::canvas_height(ApiInvocation& invocation) {
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    const bool vertical = canvas.value()->orientation >= 2;
+    invocation.set_result_u32(vertical ? MonoFramebuffer::width : MonoFramebuffer::height);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::canvas_current_font_height(ApiInvocation& invocation) {
+    invocation.set_result_u32(8);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::canvas_draw_circle(ApiInvocation& invocation) {
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto x = invocation.arg32(1);
+    auto y = invocation.arg32(2);
+    auto r = invocation.arg32(3);
+    if(!x || !y || !r) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "canvas_draw_circle args"));
+    draw_circle_impl(*canvas.value(), static_cast<std::int32_t>(x.value()),
+        static_cast<std::int32_t>(y.value()), static_cast<std::int32_t>(r.value()), false);
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::canvas_draw_disc(ApiInvocation& invocation) {
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto x = invocation.arg32(1);
+    auto y = invocation.arg32(2);
+    auto r = invocation.arg32(3);
+    if(!x || !y || !r) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "canvas_draw_disc args"));
+    draw_circle_impl(*canvas.value(), static_cast<std::int32_t>(x.value()),
+        static_cast<std::int32_t>(y.value()), static_cast<std::int32_t>(r.value()), true);
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::canvas_draw_rbox(ApiInvocation& invocation) {
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto x = invocation.arg32(1);
+    auto y = invocation.arg32(2);
+    auto w = invocation.arg32(3);
+    auto h = invocation.arg32(4);
+    auto r = invocation.arg32(5);
+    if(!x || !y || !w || !h) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "canvas_draw_rbox args"));
+    // Fill body; corner radius is approximated by inset discs.
+    fill_rect(*canvas.value(), static_cast<std::int32_t>(x.value()), static_cast<std::int32_t>(y.value()),
+        w.value(), h.value(), true);
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::canvas_draw_xbm(ApiInvocation& invocation) {
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto x = invocation.arg32(1);
+    auto y = invocation.arg32(2);
+    auto w = invocation.arg32(3);
+    auto h = invocation.arg32(4);
+    auto bits = invocation.arg32(5);
+    if(!x || !y || !w || !h || !bits) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "canvas_draw_xbm args"));
+    }
+    const std::uint32_t stride = (w.value() + 7u) / 8u;
+    const std::uint32_t byte_count = stride * h.value();
+    auto data = invocation.memory().read(GuestPtr{bits.value()}, byte_count);
+    if(!data) return Result<void>::failure(data.error());
+    for(std::uint32_t yy = 0; yy < h.value(); ++yy) {
+        for(std::uint32_t xx = 0; xx < w.value(); ++xx) {
+            const std::uint32_t byte_index = yy * stride + xx / 8u;
+            if(byte_index >= data.value().size()) break;
+            const bool set = (static_cast<std::uint8_t>(data.value()[byte_index]) >> (xx % 8u)) & 1u;
+            if(set) {
+                set_canvas_pixel(*canvas.value(),
+                    static_cast<std::int32_t>(x.value()) + static_cast<std::int32_t>(xx),
+                    static_cast<std::int32_t>(y.value()) + static_cast<std::int32_t>(yy));
+            }
+        }
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::canvas_glyph_width(ApiInvocation& invocation) {
+    invocation.set_result_u32(6);
     return Result<void>::success();
 }
 

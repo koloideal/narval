@@ -38,10 +38,12 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_delay_ms", &FuriService::delay_ms},
         {"furi_delay_tick", &FuriService::delay_tick},
         {"furi_kernel_get_tick", &FuriService::kernel_get_tick},
+        {"furi_get_tick", &FuriService::kernel_get_tick},
         {"furi_record_open", &FuriService::record_open},
         {"furi_record_close", &FuriService::record_close},
         {"furi_log_print_format", &FuriService::log_print_format},
         {"dolphin_deed", &FuriService::dolphin_deed},
+        {"__furi_crash_implementation", &FuriService::crash_implementation},
     };
     for(const auto& [name, method] : handlers) {
         auto registered = dispatcher.register_handler(name, [this, method](ApiInvocation& invocation) {
@@ -403,6 +405,19 @@ Result<void> FuriService::log_print_format(ApiInvocation& invocation) {
 Result<void> FuriService::dolphin_deed(ApiInvocation& invocation) {
     invocation.set_result_u32(0);
     return Result<void>::success();
+}
+
+
+Result<void> FuriService::crash_implementation(ApiInvocation& invocation) {
+    auto message_ptr = arg(invocation, 0);
+    std::string detail;
+    if(message_ptr && message_ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{message_ptr.value()});
+        if(text) detail = ": " + text.value();
+    }
+    return Result<void>::failure(Error::make(
+        ErrorCode::IoFailure,
+        "guest triggered furi crash" + detail));
 }
 
 } // namespace narval

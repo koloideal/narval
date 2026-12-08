@@ -89,6 +89,7 @@ private:
     Result<void> record_close(ApiInvocation& invocation);
     Result<void> log_print_format(ApiInvocation& invocation);
     Result<void> dolphin_deed(ApiInvocation& invocation);
+    Result<void> crash_implementation(ApiInvocation& invocation);
 
     HandleTable* handles_;
     std::uint32_t current_tick_ = 0;

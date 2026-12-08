@@ -7,6 +7,7 @@
 #include <narval/services/furi_service.h>
 #include <narval/services/gui_service.h>
 #include <narval/services/libc_service.h>
+#include <narval/services/notification_service.h>
 
 namespace narval {
 namespace {
@@ -53,6 +54,10 @@ Result<ApiCatalog> build_runtime_catalog() {
 
     GuiService gui{handles, work_queue};
     registered = gui.register_handlers(dispatcher);
+    if(!registered) return Result<ApiCatalog>::failure(registered.error());
+
+    NotificationService notification;
+    registered = notification.register_handlers(dispatcher);
     if(!registered) return Result<ApiCatalog>::failure(registered.error());
 
     ApiCatalog catalog{ApiProfile{"narval-runtime", 0, 0}};

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <narval/memory/guest_string.h>
 #include <sstream>
 #include <vector>
@@ -199,6 +200,19 @@ Result<void> LibcService::register_handlers(ApiDispatcher& dispatcher) {
         {"memcpy", &LibcService::memcpy},
         {"memmove", &LibcService::memmove},
         {"memcmp", &LibcService::memcmp},
+        {"memchr", &LibcService::memchr},
+        {"strlen", &LibcService::strlen},
+        {"strcmp", &LibcService::strcmp},
+        {"strncmp", &LibcService::strncmp},
+        {"strcpy", &LibcService::strcpy},
+        {"strncpy", &LibcService::strncpy},
+        {"strcat", &LibcService::strcat},
+        {"strchr", &LibcService::strchr},
+        {"strrchr", &LibcService::strrchr},
+        {"strstr", &LibcService::strstr},
+        {"strdup", &LibcService::strdup},
+        {"atoi", &LibcService::atoi},
+        {"abs", &LibcService::abs},
         {"rand", &LibcService::rand},
         {"snprintf", &LibcService::snprintf},
         {"__wrap_snprintf", &LibcService::snprintf},
@@ -303,6 +317,197 @@ Result<void> LibcService::memcmp(ApiInvocation& invocation) {
         }
     }
     invocation.set_result_u32(static_cast<std::uint32_t>(result));
+    return Result<void>::success();
+}
+
+namespace {
+
+Result<std::string> read_string_arg(ApiInvocation& invocation, std::size_t index) {
+    auto ptr = required_arg(invocation, index);
+    if(!ptr) return Result<std::string>::failure(ptr.error());
+    if(ptr.value() == 0) return Result<std::string>::success(std::string{});
+    return read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+}
+
+Result<void> write_bytes_result(
+    ApiInvocation& invocation,
+    std::uint32_t dest,
+    const std::vector<std::byte>& bytes,
+    std::uint32_t result_value) {
+    auto written = invocation.memory().write(GuestPtr{dest}, bytes);
+    if(!written) return written;
+    invocation.set_result_u32(result_value);
+    return Result<void>::success();
+}
+
+} // namespace
+
+Result<void> LibcService::memchr(ApiInvocation& invocation) {
+    auto ptr = required_arg(invocation, 0);
+    if(!ptr) return Result<void>::failure(ptr.error());
+    auto value = required_arg(invocation, 1);
+    if(!value) return Result<void>::failure(value.error());
+    auto size = required_arg(invocation, 2);
+    if(!size) return Result<void>::failure(size.error());
+    auto bytes = invocation.memory().read(GuestPtr{ptr.value()}, size.value());
+    if(!bytes) return Result<void>::failure(bytes.error());
+    const std::byte needle = static_cast<std::byte>(value.value() & 0xffu);
+    for(std::size_t i = 0; i < bytes.value().size(); ++i) {
+        if(bytes.value()[i] == needle) {
+            invocation.set_result_u32(ptr.value() + static_cast<std::uint32_t>(i));
+            return Result<void>::success();
+        }
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> LibcService::strlen(ApiInvocation& invocation) {
+    auto str = read_string_arg(invocation, 0);
+    if(!str) return Result<void>::failure(str.error());
+    invocation.set_result_u32(static_cast<std::uint32_t>(str.value().size()));
+    return Result<void>::success();
+}
+
+Result<void> LibcService::strcmp(ApiInvocation& invocation) {
+    auto lhs = read_string_arg(invocation, 0);
+    if(!lhs) return Result<void>::failure(lhs.error());
+    auto rhs = read_string_arg(invocation, 1);
+    if(!rhs) return Result<void>::failure(rhs.error());
+    const int cmp = lhs.value().compare(rhs.value());
+    invocation.set_result_u32(static_cast<std::uint32_t>(cmp < 0 ? -1 : cmp > 0 ? 1 : 0));
+    return Result<void>::success();
+}
+
+Result<void> LibcService::strncmp(ApiInvocation& invocation) {
+    auto lhs = read_string_arg(invocation, 0);
+    if(!lhs) return Result<void>::failure(lhs.error());
+    auto rhs = read_string_arg(invocation, 1);
+    if(!rhs) return Result<void>::failure(rhs.error());
+    auto count = required_arg(invocation, 2);
+    if(!count) return Result<void>::failure(count.error());
+    const std::string a = lhs.value().substr(0, count.value());
+    const std::string b = rhs.value().substr(0, count.value());
+    const int cmp = a.compare(b);
+    invocation.set_result_u32(static_cast<std::uint32_t>(cmp < 0 ? -1 : cmp > 0 ? 1 : 0));
+    return Result<void>::success();
+}
+
+Result<void> LibcService::strcpy(ApiInvocation& invocation) {
+    auto dest = required_arg(invocation, 0);
+    if(!dest) return Result<void>::failure(dest.error());
+    auto src = read_string_arg(invocation, 1);
+    if(!src) return Result<void>::failure(src.error());
+    std::vector<std::byte> bytes(src.value().size() + 1);
+    std::memcpy(bytes.data(), src.value().data(), src.value().size() + 1);
+    return write_bytes_result(invocation, dest.value(), bytes, dest.value());
+}
+
+Result<void> LibcService::strncpy(ApiInvocation& invocation) {
+    auto dest = required_arg(invocation, 0);
+    if(!dest) return Result<void>::failure(dest.error());
+    auto src = read_string_arg(invocation, 1);
+    if(!src) return Result<void>::failure(src.error());
+    auto count = required_arg(invocation, 2);
+    if(!count) return Result<void>::failure(count.error());
+    std::vector<std::byte> bytes(count.value(), std::byte{0});
+    const std::size_t copied = std::min<std::size_t>(src.value().size(), count.value());
+    std::memcpy(bytes.data(), src.value().data(), copied);
+    return write_bytes_result(invocation, dest.value(), bytes, dest.value());
+}
+
+Result<void> LibcService::strcat(ApiInvocation& invocation) {
+    auto dest = required_arg(invocation, 0);
+    if(!dest) return Result<void>::failure(dest.error());
+    auto existing = read_guest_cstring(invocation.memory(), GuestPtr{dest.value()});
+    if(!existing) return Result<void>::failure(existing.error());
+    auto suffix = read_string_arg(invocation, 1);
+    if(!suffix) return Result<void>::failure(suffix.error());
+    std::vector<std::byte> bytes(suffix.value().size() + 1);
+    std::memcpy(bytes.data(), suffix.value().data(), suffix.value().size() + 1);
+    const std::uint32_t tail = dest.value() + static_cast<std::uint32_t>(existing.value().size());
+    return write_bytes_result(invocation, tail, bytes, dest.value());
+}
+
+Result<void> LibcService::strchr(ApiInvocation& invocation) {
+    auto ptr = required_arg(invocation, 0);
+    if(!ptr) return Result<void>::failure(ptr.error());
+    auto str = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+    if(!str) return Result<void>::failure(str.error());
+    auto chr = required_arg(invocation, 1);
+    if(!chr) return Result<void>::failure(chr.error());
+    const char needle = static_cast<char>(chr.value() & 0xffu);
+    const auto position = str.value().find(needle);
+    if(needle == '\0') {
+        invocation.set_result_u32(ptr.value() + static_cast<std::uint32_t>(str.value().size()));
+    } else if(position != std::string::npos) {
+        invocation.set_result_u32(ptr.value() + static_cast<std::uint32_t>(position));
+    } else {
+        invocation.set_result_u32(0);
+    }
+    return Result<void>::success();
+}
+
+Result<void> LibcService::strrchr(ApiInvocation& invocation) {
+    auto ptr = required_arg(invocation, 0);
+    if(!ptr) return Result<void>::failure(ptr.error());
+    auto str = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+    if(!str) return Result<void>::failure(str.error());
+    auto chr = required_arg(invocation, 1);
+    if(!chr) return Result<void>::failure(chr.error());
+    const char needle = static_cast<char>(chr.value() & 0xffu);
+    const auto position = str.value().rfind(needle);
+    if(position != std::string::npos) {
+        invocation.set_result_u32(ptr.value() + static_cast<std::uint32_t>(position));
+    } else if(needle == '\0') {
+        invocation.set_result_u32(ptr.value());
+    } else {
+        invocation.set_result_u32(0);
+    }
+    return Result<void>::success();
+}
+
+Result<void> LibcService::strstr(ApiInvocation& invocation) {
+    auto ptr = required_arg(invocation, 0);
+    if(!ptr) return Result<void>::failure(ptr.error());
+    auto haystack = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+    if(!haystack) return Result<void>::failure(haystack.error());
+    auto needle = read_string_arg(invocation, 1);
+    if(!needle) return Result<void>::failure(needle.error());
+    const auto position = haystack.value().find(needle.value());
+    invocation.set_result_u32(position == std::string::npos
+        ? 0
+        : ptr.value() + static_cast<std::uint32_t>(position));
+    return Result<void>::success();
+}
+
+Result<void> LibcService::strdup(ApiInvocation& invocation) {
+    auto str = read_string_arg(invocation, 0);
+    if(!str) return Result<void>::failure(str.error());
+    const std::size_t size = str.value().size() + 1;
+    auto allocation = heap_->allocate(size, 4);
+    if(!allocation) return Result<void>::failure(allocation.error());
+    std::vector<std::byte> bytes(size);
+    std::memcpy(bytes.data(), str.value().data(), str.value().size());
+    bytes[size - 1] = std::byte{0};
+    auto written = invocation.memory().write(allocation.value(), bytes);
+    if(!written) return written;
+    invocation.set_result_u32(allocation.value().value);
+    return Result<void>::success();
+}
+
+Result<void> LibcService::atoi(ApiInvocation& invocation) {
+    auto str = read_string_arg(invocation, 0);
+    if(!str) return Result<void>::failure(str.error());
+    invocation.set_result_u32(static_cast<std::uint32_t>(std::atoi(str.value().c_str())));
+    return Result<void>::success();
+}
+
+Result<void> LibcService::abs(ApiInvocation& invocation) {
+    auto value = required_arg(invocation, 0);
+    if(!value) return Result<void>::failure(value.error());
+    const std::int32_t signed_value = static_cast<std::int32_t>(value.value());
+    invocation.set_result_u32(static_cast<std::uint32_t>(std::abs(signed_value)));
     return Result<void>::success();
 }
 
