@@ -300,10 +300,26 @@ struct HostSyncInvoker : GuestInvoker {
         for(std::uint8_t i = 0; i < arg_count && i < 4; ++i) context.r[i] = args[i];
 
         ++depth;
-        auto result = session->run_context_slice(context, 200000);
+        // Nested contexts are resumable for pure budget exhaustion: the slice
+        // loop continues the captured cpu state exactly like the scheduler
+        // time-slices the main context. A hard total cap still protects
+        // against guest infinite loops; genuine blocking inside a nested
+        // callback remains unsupported and surfaces as budget exhaustion.
+        constexpr std::uint64_t slice_budget = 200000;
+        constexpr std::uint64_t total_budget_cap = 2000000;
+        std::uint64_t total_executed = 0;
+        RuntimeSliceStatus status = RuntimeSliceStatus::Suspended;
+        while(status == RuntimeSliceStatus::Suspended && total_executed < total_budget_cap) {
+            auto result = session->run_context_slice(context, slice_budget);
+            if(!result) {
+                --depth;
+                return Result<std::uint32_t>::failure(result.error());
+            }
+            total_executed += result.value().instructions_executed;
+            status = result.value().status;
+        }
         --depth;
-        if(!result) return Result<std::uint32_t>::failure(result.error());
-        if(result.value().status != RuntimeSliceStatus::Finished) {
+        if(status != RuntimeSliceStatus::Finished) {
             return Result<std::uint32_t>::failure(Error::make(
                 ErrorCode::Unsupported,
                 "sync guest callback did not finish within its budget"));

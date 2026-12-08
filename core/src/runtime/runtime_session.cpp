@@ -269,33 +269,38 @@ Result<bool> RuntimeSession::pump_guest_work(std::uint64_t max_instructions) {
     if(work_queue_ == nullptr) return Result<bool>::success(false);
     auto item = work_queue_->pop();
     if(!item) return Result<bool>::success(false);
-    if(item->prepare) item->prepare();
 
     CpuContext callback_context;
-    callback_context.pc = item->function.value;
-    callback_context.lr = memory_options_.magic_return_pc | 1u;
-    std::uint32_t sp = (memory_options_.callback_stack_base.value +
-        static_cast<std::uint32_t>(memory_options_.callback_stack_size)) & ~7u;
+    const bool resuming = item->suspended_context.has_value();
+    if(resuming) {
+        callback_context = *item->suspended_context;
+    } else {
+        if(item->prepare) item->prepare();
+        callback_context.pc = item->function.value;
+        callback_context.lr = memory_options_.magic_return_pc | 1u;
+        std::uint32_t sp = (memory_options_.callback_stack_base.value +
+            static_cast<std::uint32_t>(memory_options_.callback_stack_size)) & ~7u;
 
-    GuestPtr payload_ptr{0};
-    if(!item->stack_payload.empty()) {
-        const std::uint32_t payload_size = static_cast<std::uint32_t>(item->stack_payload.size());
-        const std::uint32_t aligned_size = (payload_size + 7u) & ~7u;
-        sp -= aligned_size;
-        payload_ptr = GuestPtr{sp};
-        auto written = memory_->write(payload_ptr, item->stack_payload);
-        if(!written) {
-            return Result<bool>::failure(runtime_error(
-                ErrorCode::IoFailure,
-                "failed to write callback payload to guest stack: " + written.error().message));
+        GuestPtr payload_ptr{0};
+        if(!item->stack_payload.empty()) {
+            const std::uint32_t payload_size = static_cast<std::uint32_t>(item->stack_payload.size());
+            const std::uint32_t aligned_size = (payload_size + 7u) & ~7u;
+            sp -= aligned_size;
+            payload_ptr = GuestPtr{sp};
+            auto written = memory_->write(payload_ptr, item->stack_payload);
+            if(!written) {
+                return Result<bool>::failure(runtime_error(
+                    ErrorCode::IoFailure,
+                    "failed to write callback payload to guest stack: " + written.error().message));
+            }
         }
-    }
 
-    callback_context.sp = sp;
-    for(std::size_t i = 0; i < item->arg_count && i < 4; ++i) {
-        callback_context.r[i] = item->args[i] == GuestWorkItem::payload_arg_marker
-            ? payload_ptr.value
-            : item->args[i];
+        callback_context.sp = sp;
+        for(std::size_t i = 0; i < item->arg_count && i < 4; ++i) {
+            callback_context.r[i] = item->args[i] == GuestWorkItem::payload_arg_marker
+                ? payload_ptr.value
+                : item->args[i];
+        }
     }
 
     if(trace_api_enabled()) {
@@ -307,10 +312,12 @@ Result<bool> RuntimeSession::pump_guest_work(std::uint64_t max_instructions) {
         return Result<bool>::failure(executed.error());
     }
     if(executed.value().status == RuntimeSliceStatus::Suspended) {
+        // Resumable nested execution: the captured cpu state travels with the
+        // work item and the next pump continues exactly where this slice
+        // stopped, mirroring how the scheduler time-slices the main context.
+        item->suspended_context = callback_context;
         work_queue_->push_front(std::move(*item));
-        return Result<bool>::failure(runtime_error(
-            ErrorCode::Unsupported,
-            "guest callback exceeded its execution budget; resumable nested contexts are not implemented yet"));
+        return Result<bool>::success(true);
     }
     if(executed.value().status == RuntimeSliceStatus::Blocked) {
         return Result<bool>::failure(runtime_error(

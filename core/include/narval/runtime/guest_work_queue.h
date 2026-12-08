@@ -5,6 +5,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <narval/cpu/cpu_context.h>
 #include <narval/domain/guest_ptr.h>
 #include <functional>
 #include <optional>
@@ -34,6 +35,9 @@ struct GuestWorkItem {
     // to reset per-frame rendering state at dispatch time rather than enqueue time.
     std::function<void()> prepare;
     std::shared_ptr<CallbackResult> result;
+    // Captured cpu state when the callback was suspended mid-execution; its
+    // presence means the invocation resumes rather than starts fresh.
+    std::optional<CpuContext> suspended_context;
 };
 
 class GuestWorkQueue {
