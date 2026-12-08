@@ -25,6 +25,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import dev.narval.library.FapEntry
 import dev.narval.runtime.NarvalRuntime
 import kotlinx.coroutines.delay
@@ -45,6 +47,7 @@ private val PadOrange = Color(0xFFFF8C1A)
 private val PadOrangeDark = Color(0xFFE06E00)
 private val PadOrangeLight = Color(0xFFFFA94D)
 private val EmbossDark = Color(0xFFC55E00)
+private val ArrowDebossed = Color(0xFF9E4A00)
 private val EmbossLight = Color(0xFFFFC98C)
 
 private class DeviceLayout(val size: Size) {
@@ -163,7 +166,13 @@ fun EmulatorScreen(
     DisposableEffect(Unit) {
         val previous = activity?.requestedOrientation
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        val window = activity?.window
+        val insets = window?.let { WindowInsetsControllerCompat(it, it.decorView) }
+        insets?.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        insets?.hide(WindowInsetsCompat.Type.systemBars())
         onDispose {
+            insets?.show(WindowInsetsCompat.Type.systemBars())
             if (previous != null) activity?.requestedOrientation = previous
         }
     }
@@ -389,8 +398,8 @@ private fun DrawScope.drawDevice(l: DeviceLayout, pixels: IntArray?, pressedKey:
         Triple(arrowR, 0f, 90f),
     )
     for ((dx, dy, angle) in directions) {
-        arrowTriangle(l.padCx + dx, l.padCy + dy + arrowSize * 0.12f, arrowSize, angle, EmbossDark)
-        arrowTriangle(l.padCx + dx, l.padCy + dy, arrowSize, angle, EmbossLight)
+        arrowTriangle(l.padCx + dx, l.padCy + dy + arrowSize * 0.16f, arrowSize, angle, EmbossLight.copy(alpha = 0.55f))
+        arrowTriangle(l.padCx + dx, l.padCy + dy, arrowSize, angle, ArrowDebossed)
     }
 
     // Center ok cap.
@@ -436,6 +445,6 @@ private fun DrawScope.drawDevice(l: DeviceLayout, pixels: IntArray?, pressedKey:
         lineTo(l.backCx - gs * 0.15f, l.backCy + gs * 0.55f)
         lineTo(l.backCx + gs * 0.5f, l.backCy + gs * 0.55f)
     }
-    drawPath(glyph, color = EmbossLight.copy(alpha = 0.9f), style = Stroke(width = gs * 0.22f))
-    arrowTriangle(l.backCx - gs * 0.55f, l.backCy, gs * 0.34f, -90f, EmbossLight.copy(alpha = 0.9f))
+    drawPath(glyph, color = ArrowDebossed, style = Stroke(width = gs * 0.22f))
+    arrowTriangle(l.backCx - gs * 0.55f, l.backCy, gs * 0.34f, -90f, ArrowDebossed)
 }

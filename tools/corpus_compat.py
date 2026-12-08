@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 from abc import ABC, abstractmethod
@@ -210,10 +211,12 @@ class CorpusAnalysis:
 
 def main(argv: list[str]) -> int:
     binary: Path = Path(argv[1]) if len(argv) > 1 else Path("build/unicorn/narval")
+    cache_home = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    fallback = str(cache_home / "narval-fap-corpus" / "resources" / "apps")
     corpus_root: Path = (
         Path(argv[2])
         if len(argv) > 2
-        else Path("/home/kolo/.cache/narval-fap-corpus/resources/apps")
+        else Path(os.environ.get("NARVAL_FAP_CORPUS", fallback))
     )
     analysis: CorpusAnalysis = CorpusAnalysis(
         scanner=RecursiveFapScanner(corpus_root),

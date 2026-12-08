@@ -48,6 +48,7 @@ import dev.narval.library.CatalogApp
 import dev.narval.library.CatalogClient
 import dev.narval.library.FapEntry
 import dev.narval.library.FapLibrary
+import dev.narval.library.normalizedFapName
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 
@@ -321,6 +322,17 @@ private fun InstalledTab(
     }
 }
 
+
+/** The installed entry backing a catalog application, if any. Matches the
+ *  canonical alias first, then falls back to normalized display names for
+ *  side-loaded files that never knew their catalog identity. */
+private fun installedEntryOf(entries: List<FapEntry>, app: CatalogApp): FapEntry? =
+    entries.firstOrNull { entry ->
+        entry.file.nameWithoutExtension.equals(app.alias, ignoreCase = true) ||
+            normalizedFapName(entry.displayName) == normalizedFapName(app.name) ||
+            normalizedFapName(entry.displayName) == normalizedFapName(app.alias)
+    }
+
 @Composable
 private fun CatalogTab(
     library: FapLibrary,
@@ -332,7 +344,37 @@ private fun CatalogTab(
     var statusLine by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<CatalogApp?>(null) }
+    var installedEntries by remember { mutableStateOf(library.list()) }
     val scope = rememberCoroutineScope()
+
+    fun install(app: CatalogApp) {
+        if (installing != null) return
+        installing = app.versionUid
+        scope.launch {
+            val bytes = CatalogClient.downloadFap(app)
+            if (bytes != null) {
+                val entry = library.import(bytes, app.alias)
+                if (entry != null) {
+                    statusLine = "installed: ${entry.displayName}"
+                    installedEntries = library.list()
+                    onInstalled()
+                } else {
+                    statusLine = "install failed: cannot write file"
+                }
+            } else {
+                statusLine = "install failed: no compatible build"
+            }
+            installing = null
+        }
+    }
+
+    fun uninstall(app: CatalogApp) {
+        val entry = installedEntryOf(installedEntries, app) ?: return
+        library.delete(entry)
+        installedEntries = library.list()
+        statusLine = "removed: ${entry.displayName}"
+        onInstalled()
+    }
 
     LaunchedEffect(Unit) {
         if (apps == null) {
@@ -355,25 +397,9 @@ private fun CatalogTab(
         CatalogDetailScreen(
             app = picked,
             installing = installing == picked.versionUid,
-            installed = library.list().any { it.file.nameWithoutExtension == picked.alias || it.displayName == picked.name },
-            onInstall = {
-                installing = picked.versionUid
-                scope.launch {
-                    val bytes = CatalogClient.downloadFap(picked)
-                    if (bytes != null) {
-                        val entry = library.import(bytes, picked.alias)
-                        if (entry != null) {
-                            statusLine = "installed: ${entry.displayName}"
-                            onInstalled()
-                        } else {
-                            statusLine = "install failed: cannot write file"
-                        }
-                    } else {
-                        statusLine = "install failed: no compatible build"
-                    }
-                    installing = null
-                }
-            },
+            installed = installedEntryOf(installedEntries, picked) != null,
+            onInstall = { install(picked) },
+            onUninstall = { uninstall(picked) },
             onBack = { selected = null },
         )
         return
@@ -458,11 +484,21 @@ private fun CatalogTab(
                             }
                         }
                         Spacer(modifier = Modifier.width(8.dp))
+                        val isInstalled = installedEntryOf(installedEntries, app) != null
                         if (busy) {
                             CircularProgressIndicator(
                                 color = FlipperOrange,
                                 modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
+                            )
+                        } else if (isInstalled) {
+                            Text(
+                                text = "INSTALLED",
+                                color = FlipperDarkGray,
+                                fontFamily = mono,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             )
                         } else {
                             Text(
@@ -473,24 +509,7 @@ private fun CatalogTab(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
-                                    .clickable {
-                                        installing = app.versionUid
-                                        scope.launch {
-                                            val bytes = CatalogClient.downloadFap(app)
-                                            if (bytes != null) {
-                                                val entry = library.import(bytes, app.alias)
-                                                if (entry != null) {
-                                                    statusLine = "installed: ${entry.displayName}"
-                                                    onInstalled()
-                                                } else {
-                                                    statusLine = "install failed: cannot write file"
-                                                }
-                                            } else {
-                                                statusLine = "install failed: no compatible build"
-                                            }
-                                            installing = null
-                                        }
-                                    }
+                                    .clickable { install(app) }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             )
                         }

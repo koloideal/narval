@@ -64,6 +64,7 @@ fun CatalogDetailScreen(
     installing: Boolean,
     installed: Boolean,
     onInstall: () -> Unit,
+    onUninstall: () -> Unit,
     onBack: () -> Unit,
 ) {
     var detail by remember(app.uid) { mutableStateOf<CatalogDetail?>(null) }
@@ -224,7 +225,7 @@ fun CatalogDetailScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
                     .background(if (installed) FlipperDarkGray else FlipperOrange)
-                    .clickable(enabled = !installing && !installed) { onInstall() }
+                    .clickable(enabled = !installing) { if (installed) onUninstall() else onInstall() }
                     .padding(vertical = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -232,8 +233,8 @@ fun CatalogDetailScreen(
                     CircularProgressIndicator(color = FlipperBlack, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 } else {
                     Text(
-                        text = if (installed) "installed" else "install",
-                        color = if (installed) FlipperGray else FlipperBlack,
+                        text = if (installed) "uninstall" else "install",
+                        color = if (installed) FlipperWhite else FlipperBlack,
                         fontFamily = PixelFont,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,

@@ -23,8 +23,6 @@ object FapMetaParser {
     private const val MAGIC = 0x52474448L
     private const val ICON_SIZE = 128 // 32x32 1bpp
 
-    fun parse(bytes: ByteArray): FapEntry? = null // replaced by parseMeta below
-
     data class Meta(
         val name: String,
         val apiMajor: Int,
@@ -98,6 +96,11 @@ object FapMetaParser {
     }
 }
 
+/** Normalizes an application name for identity matching: the catalog uses
+ *  lowercase alias ids, manifests carry display names — case, spaces and
+ *  punctuation must not defeat the comparison. */
+fun normalizedFapName(raw: String): String = raw.lowercase().replace(Regex("[^a-z0-9]"), "")
+
 class FapLibrary(private val context: Context) {
     private val dir: File
         get() = File(context.filesDir, "faps").apply { mkdirs() }
@@ -124,12 +127,7 @@ class FapLibrary(private val context: Context) {
         val meta = FapMetaParser.parseMeta(bytes)
         val base = (meta?.name ?: suggestedName ?: "application")
             .replace(Regex("[^A-Za-z0-9_.-]"), "_")
-        var candidate = File(dir, "$base.fap")
-        var counter = 2
-        while (candidate.exists()) {
-            candidate = File(dir, "${base}_$counter.fap")
-            counter++
-        }
+        val candidate = File(dir, "$base.fap")
         return try {
             candidate.writeBytes(bytes)
             FapEntry(
