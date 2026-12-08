@@ -750,26 +750,37 @@ public:
     HeatshrinkDecoder(const std::uint8_t* data, std::size_t size)
         : data_(data), size_(size) {}
 
+    // Canonical heatshrink semantics: backreferences index a circular window
+    // of 2^window_sz2 bytes that starts zero-filled, not the produced output.
+    // This is what allows streams to begin with a backreference (the zeros
+    // case is literally how sparse bitmaps compress best), and overlapping
+    // copies replicate through the window exactly like the firmware decoder.
     std::vector<std::uint8_t> decode(std::size_t expected_size) {
         std::vector<std::uint8_t> output;
         output.reserve(expected_size + 16);
+        std::vector<std::uint8_t> window(window_size_, 0);
+        std::uint32_t head_index = 0;
+        const std::uint32_t mask = window_size_ - 1;
+        auto emit = [&](std::uint8_t byte) {
+            output.push_back(byte);
+            window[head_index & mask] = byte;
+            ++head_index;
+        };
         while(output.size() < expected_size) {
             int tag = read_bit();
             if(tag < 0) break;
             if(tag == 1) {
                 int literal = read_bits(8);
                 if(literal < 0) break;
-                output.push_back(static_cast<std::uint8_t>(literal));
+                emit(static_cast<std::uint8_t>(literal));
             } else {
                 int index = read_bits(8);
                 int count = read_bits(4);
                 if(index < 0 || count < 0) break;
-                index += 1;
-                count += 1;
-                if(static_cast<std::size_t>(index) > output.size()) break;
-                for(int i = 0; i < count; ++i) {
-                    output.push_back(output[output.size() - static_cast<std::size_t>(index)]);
-                    if(output.size() >= expected_size) break;
+                const std::uint32_t neg_offset = static_cast<std::uint32_t>(index) + 1;
+                std::uint32_t remaining = static_cast<std::uint32_t>(count) + 1;
+                while(remaining-- > 0 && output.size() < expected_size) {
+                    emit(window[(head_index - neg_offset) & mask]);
                 }
             }
         }
@@ -798,6 +809,7 @@ private:
         return value;
     }
 
+    static constexpr std::uint32_t window_size_ = 256;
     const std::uint8_t* data_;
     std::size_t size_;
     int byte_pos_ = 0;
@@ -857,16 +869,23 @@ Result<void> GuiService::canvas_draw_icon(ApiInvocation& invocation) {
     if(!frame_header) return Result<void>::failure(frame_header.error());
     const bool is_compressed = static_cast<std::uint8_t>(frame_header.value()[0]) != 0;
 
+    std::uint32_t debug_compressed_size = 0;
     std::vector<std::uint8_t> bitmap;
     if(is_compressed) {
         const std::uint32_t compressed_size =
             static_cast<std::uint8_t>(frame_header.value()[2]) |
             (static_cast<std::uint32_t>(static_cast<std::uint8_t>(frame_header.value()[3])) << 8u);
+        debug_compressed_size = compressed_size;
         auto stream = memory.read(GuestPtr{frame_ptr.value() + 4u}, compressed_size);
         if(!stream) return Result<void>::failure(stream.error());
         std::vector<std::uint8_t> input;
         input.reserve(stream.value().size());
         for(auto byte : stream.value()) input.push_back(static_cast<std::uint8_t>(byte));
+        if(std::getenv("NARVAL_DEBUG_ICON")) {
+            fprintf(stderr, "[icon-in] n=%zu head:", input.size());
+            for(std::size_t i = 0; i < input.size() && i < 10; ++i) fprintf(stderr, " %02x", input[i]);
+            fprintf(stderr, "\n");
+        }
         HeatshrinkDecoder decoder(input.data(), input.size());
         bitmap = decoder.decode(data_size);
     } else {
@@ -875,7 +894,7 @@ Result<void> GuiService::canvas_draw_icon(ApiInvocation& invocation) {
         for(auto byte : raw.value()) bitmap.push_back(static_cast<std::uint8_t>(byte));
     }
     if(std::getenv("NARVAL_DEBUG_ICON")) {
-        fprintf(stderr, "[icon-debug] %ux%u compressed=%d bits=%zu first:", width, height, is_compressed ? 1 : 0, bitmap.size());
+        fprintf(stderr, "[icon-debug] %ux%u compressed=%d bits=%zu csize=%u first:", width, height, is_compressed ? 1 : 0, bitmap.size(), debug_compressed_size);
         for(std::size_t i = 0; i < bitmap.size() && i < 12; ++i) fprintf(stderr, " %02x", bitmap[i]);
         fprintf(stderr, "\n");
     }
