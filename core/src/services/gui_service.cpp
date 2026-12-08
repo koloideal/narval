@@ -1543,7 +1543,7 @@ Result<void> GuiService::view_dispatcher_send_custom_event(ApiInvocation& invoca
     if(dispatcher->custom_callback != 0) {
         GuestWorkItem item;
         item.function = GuestPtr{dispatcher->custom_callback};
-        item.args = {event.value(), dispatcher->event_context, 0, 0};
+        item.args = {dispatcher->event_context, event.value(), 0, 0};
         item.arg_count = 2;
         item.debug_name = "view-custom-event";
         work_queue_->push(std::move(item));
