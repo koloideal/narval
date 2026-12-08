@@ -5,6 +5,15 @@
 #include <sstream>
 
 namespace narval {
+
+namespace {
+
+bool trace_api_enabled() {
+    static const bool enabled = std::getenv("NARVAL_TRACE_API") != nullptr;
+    return enabled;
+}
+
+} // namespace
 namespace {
 
 std::size_t align_up_size(std::size_t value, std::size_t alignment) {
@@ -121,7 +130,14 @@ RuntimeSession::RuntimeSession(
       memory_(&memory),
       dispatcher_(&dispatcher),
       memory_options_(memory_options),
-      entry_args_(entry_args) {}
+      entry_args_(entry_args) {
+    if(entry_args_.value == 0) {
+        auto allocated = heap_.allocate(4, 4);
+        if(allocated) {
+            empty_args_storage_ = allocated.value().value;
+        }
+    }
+}
 
 RuntimeSession::~RuntimeSession() {
     if(memory_ == nullptr) return;
@@ -174,6 +190,17 @@ Result<RuntimeSliceResult> RuntimeSession::execute_context(CpuContext& context, 
                 " at pc " + hex32(run.value().pc) +
                 (run.value().diagnostic ? " (" + *run.value().diagnostic + ")" : "");
             return Result<RuntimeSliceResult>::failure(runtime_error(ErrorCode::IoFailure, diagnostic));
+        }
+
+        if(trace_api_enabled()) {
+            for(const auto& placement : image_.api_import_plan.placements) {
+                const std::uint32_t even = placement.resolved_address.value & ~1u;
+                if(even == (run.value().pc & ~1u)) {
+                    fprintf(stderr, "[api] %s r0=%08x r1=%08x r2=%08x r3=%08x\n",
+                        placement.name.c_str(), context.r[0], context.r[1], context.r[2], context.r[3]);
+                    break;
+                }
+            }
         }
 
         auto dispatched = dispatcher_->dispatch(
@@ -346,7 +373,11 @@ CpuContext RuntimeSession::make_initial_context() const {
     context.pc = image_.entry_point.value;
     context.lr = memory_options_.magic_return_pc | 1u;
     context.sp = (stack_base_.value + static_cast<std::uint32_t>(stack_size_)) & ~7u;
-    context.r[0] = entry_args_.value;
+    if(entry_args_.value == 0 && empty_args_storage_ != 0) {
+        context.r[0] = empty_args_storage_;
+    } else {
+        context.r[0] = entry_args_.value;
+    }
     return context;
 }
 

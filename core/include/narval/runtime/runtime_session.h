@@ -100,6 +100,7 @@ private:
     GuestWorkQueue* work_queue_ = nullptr;
     RuntimeMemoryOptions memory_options_;
     GuestPtr entry_args_;
+    std::uint32_t empty_args_storage_ = 0;
 
     CpuContext context_;
     bool started_ = false;
