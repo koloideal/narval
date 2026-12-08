@@ -23,6 +23,8 @@ private:
     Result<void> memcmp(ApiInvocation& invocation);
     Result<void> memchr(ApiInvocation& invocation);
     Result<void> strlen(ApiInvocation& invocation);
+    Result<void> strlcpy(ApiInvocation& invocation);
+    Result<void> strlcat(ApiInvocation& invocation);
     Result<void> strcmp(ApiInvocation& invocation);
     Result<void> strncmp(ApiInvocation& invocation);
     Result<void> strcpy(ApiInvocation& invocation);

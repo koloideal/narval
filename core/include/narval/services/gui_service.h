@@ -89,6 +89,8 @@ private:
         // When set, drawing and input run host-side instead of guest callbacks.
         std::uint32_t host_widget_handle = 0;
         std::uint32_t host_widget_kind = 0; // 1 = submenu
+        std::uint32_t enter_callback = 0;
+        std::uint32_t exit_callback = 0;
     };
     struct SubmenuItem {
         std::string label;
@@ -140,6 +142,9 @@ private:
         std::uint32_t result_string_handle = 0;
         bool completed = false;
         bool picked = false;
+    };
+    struct TextBoxObjectT {
+        std::string text;
     };
     struct PopupObject {
         std::string header;
@@ -293,6 +298,19 @@ private:
     Result<void> popup_set_timeout(ApiInvocation& invocation);
     Result<void> popup_enable_timeout(ApiInvocation& invocation);
     Result<void> popup_disable_timeout(ApiInvocation& invocation);
+    Result<void> elements_button_center(ApiInvocation& invocation);
+    Result<void> elements_button_left(ApiInvocation& invocation);
+    Result<void> elements_button_right(ApiInvocation& invocation);
+    Result<void> view_set_enter_callback(ApiInvocation& invocation);
+    Result<void> view_set_exit_callback(ApiInvocation& invocation);
+    Result<void> variable_item_list_set_selected_item(ApiInvocation& invocation);
+    Result<void> text_box_alloc(ApiInvocation& invocation);
+    Result<void> text_box_free(ApiInvocation& invocation);
+    Result<void> text_box_reset(ApiInvocation& invocation);
+    Result<void> text_box_get_view(ApiInvocation& invocation);
+    Result<void> text_box_set_text(ApiInvocation& invocation);
+    Result<void> text_box_set_font(ApiInvocation& invocation);
+    void draw_text_box_host(struct TextBoxObjectT& box);
     void draw_popup_host(PopupObject& popup);
     bool handle_popup_key(PopupObject& popup);
     void draw_file_browser_host(FileBrowserObject& browser);

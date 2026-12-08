@@ -192,6 +192,18 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"popup_set_timeout", &GuiService::popup_set_timeout},
         {"popup_enable_timeout", &GuiService::popup_enable_timeout},
         {"popup_disable_timeout", &GuiService::popup_disable_timeout},
+        {"elements_button_center", &GuiService::elements_button_center},
+        {"elements_button_left", &GuiService::elements_button_left},
+        {"elements_button_right", &GuiService::elements_button_right},
+        {"view_set_enter_callback", &GuiService::view_set_enter_callback},
+        {"view_set_exit_callback", &GuiService::view_set_exit_callback},
+        {"variable_item_list_set_selected_item", &GuiService::variable_item_list_set_selected_item},
+        {"text_box_alloc", &GuiService::text_box_alloc},
+        {"text_box_free", &GuiService::text_box_free},
+        {"text_box_reset", &GuiService::text_box_reset},
+        {"text_box_get_view", &GuiService::text_box_get_view},
+        {"text_box_set_text", &GuiService::text_box_set_text},
+        {"text_box_set_font", &GuiService::text_box_set_font},
         {"view_dispatcher_set_tick_event_callback", &GuiService::view_dispatcher_set_tick_event_callback},
         {"canvas_draw_icon", &GuiService::canvas_draw_icon},
         {"canvas_clear", &GuiService::canvas_clear},
@@ -868,6 +880,14 @@ void GuiService::pump_redraw(std::uint32_t current_tick) {
     auto view_it = dispatcher->views.find(dispatcher->current_view);
     if(view_it != dispatcher->views.end()) {
         auto view = handles_->get<ViewObject>(view_it->second);
+        if(view && view->host_widget_kind == 7) {
+            auto box = handles_->get<TextBoxObjectT>(view->host_widget_handle);
+            if(box) {
+                draw_text_box_host(*box);
+                dispatcher->redraw_pending = false;
+                return;
+            }
+        }
         if(view && view->host_widget_kind == 6) {
             auto popup = handles_->get<PopupObject>(view->host_widget_handle);
             if(popup) {
@@ -1142,8 +1162,35 @@ Result<void> GuiService::view_dispatcher_switch_to_view(ApiInvocation& invocatio
     if(!dispatcher) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view dispatcher"));
     auto view_id = arg(invocation, 1);
     if(!view_id) return Result<void>::failure(view_id.error());
+
+    auto old_it = dispatcher->views.find(dispatcher->current_view);
+    if(old_it != dispatcher->views.end() && dispatcher->current_view != view_id.value()) {
+        auto old_view = handles_->get<ViewObject>(old_it->second);
+        if(old_view && old_view->exit_callback != 0) {
+            GuestWorkItem work;
+            work.function = GuestPtr{old_view->exit_callback};
+            work.args = {old_view->context, 0, 0, 0};
+            work.arg_count = 1;
+            work.debug_name = "view-exit";
+            work_queue_->push(std::move(work));
+        }
+    }
+
     dispatcher->current_view = view_id.value();
     dispatcher->redraw_pending = true;
+
+    auto new_it = dispatcher->views.find(view_id.value());
+    if(new_it != dispatcher->views.end()) {
+        auto new_view = handles_->get<ViewObject>(new_it->second);
+        if(new_view && new_view->enter_callback != 0) {
+            GuestWorkItem work;
+            work.function = GuestPtr{new_view->enter_callback};
+            work.args = {new_view->context, 0, 0, 0};
+            work.arg_count = 1;
+            work.debug_name = "view-enter";
+            work_queue_->push(std::move(work));
+        }
+    }
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -2721,6 +2768,141 @@ Result<void> GuiService::popup_enable_timeout(ApiInvocation& invocation) {
 }
 
 Result<void> GuiService::popup_disable_timeout(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+namespace {
+
+Result<void> draw_button_element(ApiInvocation& invocation, int alignment) {
+    auto canvas_handle = invocation.arg32(0);
+    auto text_ptr = invocation.arg32(1);
+    if(!canvas_handle || !text_ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "button args"));
+    std::string text;
+    if(text_ptr.value() != 0) {
+        auto read = read_guest_cstring(invocation.memory(), GuestPtr{text_ptr.value()});
+        if(read) text = std::move(read.value());
+    }
+    (void)canvas_handle;
+    (void)alignment;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+} // namespace
+
+Result<void> GuiService::elements_button_center(ApiInvocation& invocation) {
+    return draw_button_element(invocation, 2);
+}
+
+Result<void> GuiService::elements_button_left(ApiInvocation& invocation) {
+    return draw_button_element(invocation, 0);
+}
+
+Result<void> GuiService::elements_button_right(ApiInvocation& invocation) {
+    return draw_button_element(invocation, 1);
+}
+
+Result<void> GuiService::view_set_enter_callback(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto callback = arg(invocation, 1);
+    if(!handle || !callback) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "enter args"));
+    auto view = handles_->get<ViewObject>(handle.value());
+    if(view) view->enter_callback = callback.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_set_exit_callback(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto callback = arg(invocation, 1);
+    if(!handle || !callback) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "exit args"));
+    auto view = handles_->get<ViewObject>(handle.value());
+    if(view) view->exit_callback = callback.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::variable_item_list_set_selected_item(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto index = arg(invocation, 1);
+    if(!handle || !index) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "selected args"));
+    auto list = handles_->get<VariableItemListObject>(handle.value());
+    if(list && index.value() < list->items.size()) {
+        list->selected = index.value();
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+void GuiService::draw_text_box_host(TextBoxObjectT& box) {
+    framebuffer_.clear();
+    CanvasObject canvas;
+    canvas.framebuffer = &framebuffer_;
+    canvas.color = 1;
+    canvas.orientation = 0;
+    std::string remaining = box.text;
+    std::int32_t y = 2;
+    while(!remaining.empty() && y < 62) {
+        const std::size_t per_line = 21;
+        std::string line = remaining.substr(0, per_line);
+        remaining = remaining.size() > per_line ? remaining.substr(per_line) : "";
+        draw_text(canvas, 2, y, line);
+        y += 10;
+    }
+}
+
+Result<void> GuiService::text_box_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<TextBoxObjectT>()));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::text_box_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::text_box_reset(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto box = handles_->get<TextBoxObjectT>(handle.value());
+    if(box) box->text.clear();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::text_box_get_view(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto box = handles_->get<TextBoxObjectT>(handle.value());
+    if(!box) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid text box"));
+    auto view = std::make_shared<ViewObject>();
+    view->host_widget_handle = handle.value();
+    view->host_widget_kind = 7;
+    invocation.set_result_u32(handles_->insert(view));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::text_box_set_text(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto ptr = arg(invocation, 1);
+    if(!handle || !ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "text args"));
+    auto box = handles_->get<TextBoxObjectT>(handle.value());
+    if(!box) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid text box"));
+    box->text.clear();
+    if(ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+        if(text) box->text = std::move(text.value());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::text_box_set_font(ApiInvocation& invocation) {
     invocation.set_result_u32(0);
     return Result<void>::success();
 }

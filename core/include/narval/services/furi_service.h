@@ -189,6 +189,13 @@ private:
     Result<void> hal_power_get_battery_percent(ApiInvocation& invocation);
     Result<void> hal_vibro_on(ApiInvocation& invocation);
     Result<void> hal_light_set(ApiInvocation& invocation);
+    Result<void> hal_random_get(ApiInvocation& invocation);
+    Result<void> hal_serial_async_rx_start(ApiInvocation& invocation);
+    Result<void> hal_serial_async_rx(ApiInvocation& invocation);
+    Result<void> hal_serial_async_rx_stop(ApiInvocation& invocation);
+    Result<void> hal_power_is_otg_enabled(ApiInvocation& invocation);
+    Result<void> hal_speaker_stop(ApiInvocation& invocation);
+    Result<void> expansion_control(ApiInvocation& invocation);
     Result<void> kernel_tick_frequency(ApiInvocation& invocation);
     Result<void> thread_set_callback(ApiInvocation& invocation);
     Result<void> thread_set_context(ApiInvocation& invocation);

@@ -36,6 +36,8 @@ Result<void> LibcService::register_handlers(ApiDispatcher& dispatcher) {
         {"strcmp", &LibcService::strcmp},
         {"strncmp", &LibcService::strncmp},
         {"strcpy", &LibcService::strcpy},
+        {"strlcpy", &LibcService::strlcpy},
+        {"strlcat", &LibcService::strlcat},
         {"strncpy", &LibcService::strncpy},
         {"strcat", &LibcService::strcat},
         {"strchr", &LibcService::strchr},
@@ -367,6 +369,54 @@ Result<void> LibcService::snprintf(ApiInvocation& invocation) {
         if(!written) return written;
     }
     invocation.set_result_u32(static_cast<std::uint32_t>(formatted.value().size()));
+    return Result<void>::success();
+}
+
+
+Result<void> LibcService::strlcpy(ApiInvocation& invocation) {
+    auto dst = required_arg(invocation, 0);
+    if(!dst) return Result<void>::failure(dst.error());
+    auto src = required_arg(invocation, 1);
+    if(!src) return Result<void>::failure(src.error());
+    auto size = required_arg(invocation, 2);
+    if(!size) return Result<void>::failure(size.error());
+    auto source = read_guest_cstring(invocation.memory(), GuestPtr{src.value()});
+    if(!source) return Result<void>::failure(source.error());
+    const std::size_t length = source.value().size();
+    if(size.value() != 0) {
+        const std::size_t copy_count = std::min<std::size_t>(length, size.value() - 1);
+        std::vector<std::byte> bytes(copy_count + 1, std::byte{0});
+        for(std::size_t i = 0; i < copy_count; ++i) bytes[i] = static_cast<std::byte>(source.value()[i]);
+        auto written = invocation.memory().write(GuestPtr{dst.value()}, std::span<const std::byte>(bytes.data(), bytes.size()));
+        if(!written) return Result<void>::failure(written.error());
+    }
+    invocation.set_result_u32(static_cast<std::uint32_t>(length));
+    return Result<void>::success();
+}
+
+Result<void> LibcService::strlcat(ApiInvocation& invocation) {
+    auto dst = required_arg(invocation, 0);
+    if(!dst) return Result<void>::failure(dst.error());
+    auto src = required_arg(invocation, 1);
+    if(!src) return Result<void>::failure(src.error());
+    auto size = required_arg(invocation, 2);
+    if(!size) return Result<void>::failure(size.error());
+    auto current = read_guest_cstring(invocation.memory(), GuestPtr{dst.value()});
+    if(!current) return Result<void>::failure(current.error());
+    auto source = read_guest_cstring(invocation.memory(), GuestPtr{src.value()});
+    if(!source) return Result<void>::failure(source.error());
+    const std::size_t current_length = std::min<std::size_t>(current.value().size(), size.value());
+    const std::size_t total = current_length + source.value().size();
+    if(current_length < size.value()) {
+        const std::size_t space = size.value() - current_length - 1;
+        const std::size_t copy_count = std::min<std::size_t>(space, source.value().size());
+        std::vector<std::byte> bytes(copy_count + 1, std::byte{0});
+        for(std::size_t i = 0; i < copy_count; ++i) bytes[i] = static_cast<std::byte>(source.value()[i]);
+        auto written = invocation.memory().write(GuestPtr{dst.value() + static_cast<std::uint32_t>(current.value().size())},
+            std::span<const std::byte>(bytes.data(), bytes.size()));
+        if(!written) return Result<void>::failure(written.error());
+    }
+    invocation.set_result_u32(static_cast<std::uint32_t>(total));
     return Result<void>::success();
 }
 

@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <ctime>
 #include <narval/services/furi_service.h>
 
@@ -101,6 +102,15 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_hal_power_get_battery_percent", &FuriService::hal_power_get_battery_percent},
         {"furi_hal_vibro_on", &FuriService::hal_vibro_on},
         {"furi_hal_light_set", &FuriService::hal_light_set},
+        {"furi_hal_random_get", &FuriService::hal_random_get},
+        {"furi_hal_serial_async_rx_start", &FuriService::hal_serial_async_rx_start},
+        {"furi_hal_serial_async_rx", &FuriService::hal_serial_async_rx},
+        {"furi_hal_serial_async_rx_stop", &FuriService::hal_serial_async_rx_stop},
+        {"furi_hal_power_is_otg_enabled", &FuriService::hal_power_is_otg_enabled},
+        {"furi_hal_speaker_stop", &FuriService::hal_speaker_stop},
+        {"furi_hal_speaker_start", &FuriService::hal_speaker_stop},
+        {"expansion_enable", &FuriService::expansion_control},
+        {"expansion_disable", &FuriService::expansion_control},
         {"furi_kernel_get_tick_frequency", &FuriService::kernel_tick_frequency},
         {"furi_thread_set_callback", &FuriService::thread_set_callback},
         {"furi_thread_set_context", &FuriService::thread_set_context},
@@ -1330,6 +1340,42 @@ Result<void> FuriService::hal_vibro_on(ApiInvocation& invocation) {
 }
 
 Result<void> FuriService::hal_light_set(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+Result<void> FuriService::hal_random_get(ApiInvocation& invocation) {
+    invocation.set_result_u32(static_cast<std::uint32_t>(std::rand()));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_serial_async_rx_start(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_serial_async_rx(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_serial_async_rx_stop(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_power_is_otg_enabled(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::hal_speaker_stop(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::expansion_control(ApiInvocation& invocation) {
     invocation.set_result_u32(0);
     return Result<void>::success();
 }

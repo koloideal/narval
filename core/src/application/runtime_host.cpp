@@ -77,6 +77,40 @@ void register_notification_sequences(ApiCatalog& catalog) {
     }
 }
 
+
+void register_misc_variables(ApiCatalog& catalog) {
+    for(const char* variable_name : {
+            "message_sound_off",
+            "message_vibro_off",
+            "message_vibro_on",
+            "message_delay_50",
+            "message_delay_100",
+            "message_green_255",
+            "message_green_0",
+            "message_red_255",
+            "message_red_0",
+            "message_blue_255",
+            "message_blue_0",
+            "message_display_backlight_on",
+            "message_display_backlight_off",
+            "message_force_display_brightness_setting_1f"}) {
+        ApiSymbolDescription variable;
+        variable.name = variable_name;
+        variable.kind = ApiSymbolKind::Variable;
+        variable.availability = ApiSymbolAvailability::Implemented;
+        variable.backing_size = 16;
+        variable.backing_alignment = 4;
+        (void)catalog.register_symbol(variable);
+    }
+    ApiSymbolDescription ctype;
+    ctype.name = "_ctype_";
+    ctype.kind = ApiSymbolKind::Variable;
+    ctype.availability = ApiSymbolAvailability::Implemented;
+    ctype.backing_size = 260;
+    ctype.backing_alignment = 4;
+    (void)catalog.register_symbol(ctype);
+}
+
 } // namespace
 
 struct RuntimeHost::Impl {
@@ -166,6 +200,7 @@ Result<std::unique_ptr<RuntimeHost>> RuntimeHost::create(RuntimeHostOptions opti
 
     register_gpio_symbols(host->impl_->catalog);
     register_notification_sequences(host->impl_->catalog);
+    register_misc_variables(host->impl_->catalog);
     host->impl_->dispatcher.set_fallback_handler([](ApiInvocation& invocation) {
         invocation.set_result_u32(0);
         return Result<void>::success();
