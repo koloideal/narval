@@ -5,6 +5,7 @@
 #include <memory>
 #include <narval/api/api_dispatcher.h>
 #include <narval/cpu/cpu_context.h>
+#include <narval/memory/guest_heap.h>
 #include <narval/memory/guest_memory.h>
 #include <narval/memory/handle_table.h>
 #include <narval/runtime/execution_context.h>
@@ -22,7 +23,7 @@ struct FuriTimerExpiry {
 
 class FuriService {
 public:
-    explicit FuriService(HandleTable& handles);
+    FuriService(HandleTable& handles, GuestHeap& heap);
 
     Result<void> register_handlers(ApiDispatcher& dispatcher);
 
@@ -60,6 +61,42 @@ private:
     struct RecordObject {
         std::string name;
     };
+    struct StringObject {
+        std::uint32_t data = 0;
+        std::uint32_t size = 0;
+        std::uint32_t capacity = 0;
+    };
+
+    Result<std::string> read_string_object(std::uint32_t handle, GuestMemory& memory);
+    Result<void> write_string_object(std::uint32_t handle, const std::string& value, GuestMemory& memory);
+    Result<std::shared_ptr<StringObject>> string_from(ApiInvocation& invocation, std::size_t index = 0);
+    Result<void> string_alloc(ApiInvocation& invocation);
+    Result<void> string_free(ApiInvocation& invocation);
+    Result<void> string_alloc_set(ApiInvocation& invocation);
+    Result<void> string_alloc_set_str(ApiInvocation& invocation);
+    Result<void> string_alloc_printf(ApiInvocation& invocation);
+    Result<void> string_set(ApiInvocation& invocation);
+    Result<void> string_set_str(ApiInvocation& invocation);
+    Result<void> string_cat(ApiInvocation& invocation);
+    Result<void> string_cat_str(ApiInvocation& invocation);
+    Result<void> string_cat_char(ApiInvocation& invocation);
+    Result<void> string_cat_printf(ApiInvocation& invocation);
+    Result<void> string_printf(ApiInvocation& invocation);
+    Result<void> string_get_cstr(ApiInvocation& invocation);
+    Result<void> string_size(ApiInvocation& invocation);
+    Result<void> string_empty(ApiInvocation& invocation);
+    Result<void> string_clear(ApiInvocation& invocation);
+    Result<void> string_cmp(ApiInvocation& invocation);
+    Result<void> string_cmp_str(ApiInvocation& invocation);
+    Result<void> string_equal(ApiInvocation& invocation);
+    Result<void> string_equal_str(ApiInvocation& invocation);
+    Result<void> string_get_char(ApiInvocation& invocation);
+    Result<void> string_start_with_str(ApiInvocation& invocation);
+    Result<void> string_end_with_str(ApiInvocation& invocation);
+    Result<void> string_left(ApiInvocation& invocation);
+    Result<void> string_mid(ApiInvocation& invocation);
+    Result<void> string_right(ApiInvocation& invocation);
+    Result<void> string_trim(ApiInvocation& invocation);
 
     static constexpr std::uint32_t status_ok = 0;
     static constexpr std::uint32_t wait_forever = 0xFFFFFFFFu;
@@ -92,6 +129,7 @@ private:
     Result<void> crash_implementation(ApiInvocation& invocation);
 
     HandleTable* handles_;
+    GuestHeap* heap_;
     std::uint32_t current_tick_ = 0;
 };
 

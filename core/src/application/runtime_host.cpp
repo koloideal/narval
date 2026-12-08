@@ -110,7 +110,7 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
     auto libc_registered = impl_->libc->register_handlers(impl_->dispatcher);
     if(!libc_registered) return libc_registered;
 
-    impl_->furi = std::make_unique<FuriService>(impl_->handles);
+    impl_->furi = std::make_unique<FuriService>(impl_->handles, impl_->session->heap());
     auto furi_registered = impl_->furi->register_handlers(impl_->dispatcher);
     if(!furi_registered) return furi_registered;
 
