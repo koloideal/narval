@@ -343,13 +343,17 @@ std::vector<ScriptedInput> parse_input_script(const char* script) {
         const bool has_type = static_cast<bool>(std::getline(parts, type_text, ':'));
         auto key = keys.find(key_text);
         if(key == keys.end()) continue;
-        narval::InputType resolved_type = narval::InputType::Press;
-        if(has_type) {
-            auto type = types.find(type_text);
-            if(type == types.end()) continue;
-            resolved_type = type->second;
+        if(!has_type) {
+            // A typeless token is a realistic quick tap: the press edge now,
+            // the release edge two slices later. The runtime press model then
+            // synthesizes the firmware Short event exactly like hardware.
+            events.push_back(ScriptedInput{std::stoi(slice_text), key->second, narval::InputType::Press});
+            events.push_back(ScriptedInput{std::stoi(slice_text) + 2, key->second, narval::InputType::Release});
+            continue;
         }
-        events.push_back(ScriptedInput{std::stoi(slice_text), key->second, resolved_type});
+        auto type = types.find(type_text);
+        if(type == types.end()) continue;
+        events.push_back(ScriptedInput{std::stoi(slice_text), key->second, type->second});
     }
     return events;
 }

@@ -351,7 +351,7 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory&
             if(view && view->host_widget_kind == 8) {
                 auto dialog = handles_->get<DialogExObject>(view->host_widget_handle);
                 if(dialog) {
-                    if(type == InputType::Short || type == InputType::Press) {
+                    if(type == InputType::Short || type == InputType::Repeat) {
                         handle_dialog_ex_key(*dialog, key);
                     }
                     dispatcher->redraw_pending = true;
@@ -361,7 +361,7 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory&
             if(view && view->host_widget_kind == 6) {
                 auto popup = handles_->get<PopupObject>(view->host_widget_handle);
                 if(popup) {
-                    if(type == InputType::Short || type == InputType::Press || type == InputType::Long) {
+                    if(type == InputType::Short || type == InputType::Long) {
                         handle_popup_key(*popup);
                     }
                     if(key == InputKey::Back) {
@@ -402,7 +402,7 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory&
                 if(list) {
                     handle_variable_item_list_input_host(*list, key, type);
                     dispatcher->redraw_pending = true;
-                    if(key == InputKey::Back && (type == InputType::Short || type == InputType::Press)) {
+                    if(key == InputKey::Back && type == InputType::Short) {
                         if(dispatcher->navigation_callback != 0) {
                             GuestWorkItem nav;
                             nav.function = GuestPtr{dispatcher->navigation_callback};
@@ -425,7 +425,7 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory&
                 if(widget) {
                     handle_widget_input_host(*widget, key, type);
                     dispatcher->redraw_pending = true;
-                    if(key == InputKey::Back && (type == InputType::Short || type == InputType::Press)) {
+                    if(key == InputKey::Back && type == InputType::Short) {
                         if(dispatcher->navigation_callback != 0) {
                             GuestWorkItem nav;
                             nav.function = GuestPtr{dispatcher->navigation_callback};
@@ -448,7 +448,7 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory&
                 if(submenu) {
                     handle_submenu_input_host(*submenu, key, type);
                     dispatcher->redraw_pending = true;
-                    if(key == InputKey::Back && (type == InputType::Short || type == InputType::Press)) {
+                    if(key == InputKey::Back && type == InputType::Short) {
                         if(dispatcher->navigation_callback != 0) {
                             GuestWorkItem nav;
                             nav.function = GuestPtr{dispatcher->navigation_callback};
@@ -1216,7 +1216,7 @@ void GuiService::process_callback_results() {
             if(dispatcher) dispatcher->redraw_pending = true;
             if(!consumed && dispatcher &&
                key == InputKey::Back &&
-               (type == InputType::Short || type == InputType::Press)) {
+               type == InputType::Short) {
                 if(dispatcher->navigation_callback != 0) {
                     GuestWorkItem nav;
                     nav.function = GuestPtr{dispatcher->navigation_callback};
@@ -1616,7 +1616,7 @@ void GuiService::draw_submenu_host(SubmenuObject& submenu) {
 }
 
 bool GuiService::handle_submenu_input_host(SubmenuObject& submenu, InputKey key, InputType type) {
-    if(type != InputType::Short && type != InputType::Press) return false;
+    if(type != InputType::Short && type != InputType::Repeat) return false;
     if(submenu.items.empty()) return false;
 
     if(key == InputKey::Up) {
@@ -2000,7 +2000,7 @@ void GuiService::draw_widget_host(WidgetObject& widget) {
 }
 
 bool GuiService::handle_widget_input_host(WidgetObject& widget, InputKey key, InputType type) {
-    if(type != InputType::Short && type != InputType::Press) return false;
+    if(type != InputType::Short && type != InputType::Repeat) return false;
     // Button elements map directly onto their named hardware key.
     for(const auto& element : widget.elements) {
         if(element.kind != 5 || element.callback == 0) continue;
@@ -2219,7 +2219,7 @@ void GuiService::draw_variable_item_list_host(VariableItemListObject& list) {
 }
 
 bool GuiService::handle_variable_item_list_input_host(VariableItemListObject& list, InputKey key, InputType type) {
-    if(type != InputType::Short && type != InputType::Press) return false;
+    if(type != InputType::Short && type != InputType::Repeat) return false;
     if(list.items.empty()) return false;
 
     if(key == InputKey::Up) {
@@ -2449,7 +2449,7 @@ void GuiService::draw_text_input_host(TextInputObject& input) {
 }
 
 bool GuiService::handle_text_input_key(TextInputObject& input, InputKey key, InputType type, GuestMemory& memory) {
-    if(type != InputType::Short && type != InputType::Press && type != InputType::Long) return false;
+    if(type != InputType::Short && type != InputType::Repeat && type != InputType::Long) return false;
 
     auto write_buffer = [&]() {
         if(input.buffer_ptr == 0 || input.buffer_size == 0) return;

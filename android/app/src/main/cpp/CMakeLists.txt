@@ -20,7 +20,7 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(unicorn)
 
-file(GLOB_RECURSE NARVAL_CORE_SOURCES
+file(GLOB_RECURSE NARVAL_CORE_SOURCES CONFIGURE_DEPENDS
     "${NARVAL_ROOT}/core/src/*.cpp"
 )
 

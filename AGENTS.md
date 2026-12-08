@@ -218,6 +218,20 @@ Loader pipeline
     именно по endptr; его потеря = чтение нулевого указателя на следующей итерации.
     nested execution, это инкапсулируется там, а не протекает во всю систему.
 
+### 4.3.1 Input event synthesis (firmware input service model)
+
+Инъекция Press/Release сама по себе не воспроизводит наблюдаемое поведение железа.
+Прошивочный input service гоняет периодический таймер 150ms на каждую нажатую клавишу:
+InputTypeLong публикуется на втором тике (300ms), InputTypeRepeat на последующих, а отпускание
+раньше второго тика публикует InputTypeShort ПЕРЕД InputTypeRelease. Многие приложения (включая
+menu-логику игр) реагируют исключительно на Short/Repeat/Long и игнорируют голый Press.
+
+Поэтому RuntimeHost владеет InputPressModel: физические края Press/Release от адаптеров
+трекаются по виртуальному времени, логические события синтезируются в advance_time и на release.
+GUI-виджеты обязаны следовать прошивочной фильтрации типов (активация/навигация на Short/Repeat,
+не на Press), иначе один тап срабатывает дважды. В CLI typeless-токен скрипта означает realistic
+tap (press + release через два слайса); удержание моделируется явным `:press` без авто-release.
+
 ### 4.4 Firmware services
 
 1. Services разделены по доменам: core/furi, gui/canvas, storage, notification, hardware.

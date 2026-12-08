@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <narval/application/runtime_host.h>
+#include <narval/application/input_press_model.h>
 
 #include <narval/memory/guest_heap.h>
 #include <narval/services/furi_service.h>
@@ -268,6 +269,7 @@ struct RuntimeHost::Impl {
     std::unique_ptr<GuestInvoker> sync_invoker;
     std::filesystem::path temp_storage_root;
     InputHardwareService input_hardware;
+    InputPressModel input_press_model;
 
     std::uint32_t time_ms = 0;
     std::optional<std::uint32_t> final_return_value;
@@ -609,6 +611,12 @@ void RuntimeHost::advance_time(std::uint32_t milliseconds) {
     if(!impl_->furi) return;
     impl_->time_ms += milliseconds;
     impl_->furi->advance_ticks(milliseconds);
+    for(const auto& synthesized : impl_->input_press_model.advance(impl_->time_ms)) {
+        impl_->furi->publish_input_event(synthesized.key, synthesized.type);
+        if(impl_->gui && impl_->engine) {
+            (void)impl_->gui->inject_input(synthesized.key, synthesized.type, impl_->engine->memory());
+        }
+    }
     for(const auto& expired : impl_->furi->collect_expired_timers()) {
         GuestWorkItem item;
         item.function = GuestPtr{expired.callback};
@@ -632,6 +640,21 @@ Result<bool> RuntimeHost::inject_input(InputKey key, InputType type) {
     auto hardware_updated = impl_->input_hardware.set_button(impl_->engine->memory(), key, pressed);
     if(!hardware_updated) {
         return Result<bool>::failure(hardware_updated.error());
+    }
+    // The firmware input service never emits a bare Press/Release pair for a
+    // quick tap: InputTypeShort is published ahead of the Release, and held
+    // keys produce Long/Repeat from the press timer. Track physical edges here
+    // and synthesize the logical events so applications observing only those
+    // types respond to injected input exactly as on hardware.
+    bool emit_short_first = false;
+    if(type == InputType::Press) {
+        impl_->input_press_model.press(key, impl_->time_ms);
+    } else if(type == InputType::Release) {
+        emit_short_first = impl_->input_press_model.release(key);
+    }
+    if(emit_short_first) {
+        impl_->furi->publish_input_event(key, InputType::Short);
+        (void)impl_->gui->inject_input(key, InputType::Short, impl_->engine->memory());
     }
     if(impl_->furi) {
         impl_->furi->publish_input_event(key, type);
