@@ -516,29 +516,41 @@ Result<void> GuiService::view_port_enabled_set(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+void GuiService::enqueue_view_port_draw(const std::shared_ptr<ViewPortObject>& view_port) {
+    if(!view_port->enabled || view_port->draw_callback == 0) return;
+    if(!work_queue_->empty()) return;
+    const std::uint32_t orientation = view_port->orientation;
+    GuestWorkItem item;
+    item.function = GuestPtr{view_port->draw_callback};
+    item.args = {canvas_handle_, view_port->draw_context, 0, 0};
+    item.arg_count = 2;
+    item.debug_name = "view-port-draw";
+    item.prepare = [this, orientation]() {
+        framebuffer_.clear();
+        if(auto canvas = handles_->get<CanvasObject>(canvas_handle_)) {
+            canvas->orientation = orientation;
+        }
+    };
+    work_queue_->push(std::move(item));
+}
+
 Result<void> GuiService::view_port_update(ApiInvocation& invocation) {
     auto view_port = view_port_from(invocation, 0);
     if(!view_port) return Result<void>::failure(view_port.error());
-    if(view_port.value()->enabled && view_port.value()->draw_callback != 0 && work_queue_->empty()) {
-        const std::uint32_t orientation = view_port.value()->orientation;
-        GuestWorkItem item;
-        item.function = GuestPtr{view_port.value()->draw_callback};
-        item.args = {canvas_handle_, view_port.value()->draw_context, 0, 0};
-        item.arg_count = 2;
-        item.debug_name = "view-port-draw";
-        item.prepare = [this, orientation]() {
-            framebuffer_.clear();
-            if(auto canvas = handles_->get<CanvasObject>(canvas_handle_)) {
-                canvas->orientation = orientation;
-            }
-        };
-        work_queue_->push(std::move(item));
-    }
+    enqueue_view_port_draw(view_port.value());
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
 
 Result<void> GuiService::gui_add_view_port(ApiInvocation& invocation) {
+    // Firmware semantics: attaching a viewport to the gui requests a redraw,
+    // which is how direct-viewport applications paint their first frame
+    // without ever calling view_port_update.
+    auto view_port = view_port_from(invocation, 1);
+    if(view_port) {
+        view_port.value()->enabled = true;
+        enqueue_view_port_draw(view_port.value());
+    }
     invocation.set_result_u32(0);
     return Result<void>::success();
 }

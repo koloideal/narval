@@ -383,6 +383,7 @@ private:
 
     Result<std::shared_ptr<CanvasObject>> canvas_from(ApiInvocation& invocation);
     Result<std::shared_ptr<ViewPortObject>> view_port_from(ApiInvocation& invocation, std::size_t index);
+    void enqueue_view_port_draw(const std::shared_ptr<ViewPortObject>& view_port);
     void set_canvas_pixel(CanvasObject& canvas, std::int32_t x, std::int32_t y);
     void draw_text(CanvasObject& canvas, std::int32_t x, std::int32_t y, const std::string& text);
     void draw_aligned_line(
