@@ -334,6 +334,10 @@ Result<void> GuiService::view_port_input_callback_set(ApiInvocation& invocation)
 }
 
 Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory& memory) {
+    if(modal_file_browser_ && !active_dispatcher()) {
+        handle_file_browser_key(*modal_file_browser_, key, type, memory);
+        return Result<bool>::success(true);
+    }
     if(auto dispatcher = active_dispatcher()) {
         auto view_it = dispatcher->views.find(dispatcher->current_view);
         if(view_it != dispatcher->views.end()) {
@@ -1064,6 +1068,10 @@ void GuiService::push_active_view_draw() {
 
 void GuiService::pump_redraw(std::uint32_t current_tick) {
     auto dispatcher = active_dispatcher();
+    if((!dispatcher || !dispatcher->running) && modal_file_browser_) {
+        framebuffer_.clear();
+        draw_file_browser_host(*modal_file_browser_);
+    }
     if(!dispatcher || !dispatcher->running) return;
     const bool trace_pump = std::getenv("NARVAL_TRACE_PUMP") != nullptr;
 
@@ -2751,6 +2759,7 @@ std::optional<std::uint32_t> GuiService::try_satisfy_file_browser(const WaitDesc
     auto browser = handles_->get<FileBrowserObject>(wait.object_handle);
     if(browser == nullptr) return 0;
     if(!browser->completed) return std::nullopt;
+    if(modal_file_browser_ == browser) modal_file_browser_.reset();
     return browser->picked ? 1u : 0u;
 }
 
@@ -2811,6 +2820,8 @@ Result<void> GuiService::dialog_file_browser_show(ApiInvocation& invocation) {
 
     auto obj = handles_->get<FileBrowserObject>(browser_handle);
     if(obj) refresh_file_browser_entries(*obj);
+
+    modal_file_browser_ = browser;
 
     WaitDescriptor wait;
     wait.reason = WaitReason::FileBrowserPick;
