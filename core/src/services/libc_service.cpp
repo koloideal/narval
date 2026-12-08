@@ -447,11 +447,20 @@ Result<void> LibcService::abort_impl(ApiInvocation& invocation) {
 Result<void> LibcService::strtol_impl(ApiInvocation& invocation) {
     auto ptr = required_arg(invocation, 0);
     if(!ptr) return Result<void>::failure(ptr.error());
+    auto endptr = required_arg(invocation, 1);
+    if(!endptr) return Result<void>::failure(endptr.error());
     auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
     if(!text) return Result<void>::failure(text.error());
     auto base = required_arg(invocation, 2);
     const int base_value = base ? static_cast<int>(base.value()) : 10;
-    const long value = std::strtol(text.value().c_str(), nullptr, base_value);
+    char* end = nullptr;
+    const long value = std::strtol(text.value().c_str(), &end, base_value);
+    if(endptr.value() != 0 && end != nullptr) {
+        const std::uint32_t guest_end =
+            ptr.value() + static_cast<std::uint32_t>(end - text.value().c_str());
+        auto written = invocation.memory().write_u32(GuestPtr{endptr.value()}, guest_end);
+        if(!written) return Result<void>::failure(written.error());
+    }
     invocation.set_result_u32(static_cast<std::uint32_t>(value));
     return Result<void>::success();
 }
