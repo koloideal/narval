@@ -63,11 +63,38 @@ private:
     Result<void> common_copy(ApiInvocation& invocation);
     Result<void> common_resolve_app_directory(ApiInvocation& invocation);
     Result<void> error_get_desc(ApiInvocation& invocation);
+    Result<void> flipper_format_file_alloc(ApiInvocation& invocation);
+    Result<void> flipper_format_free(ApiInvocation& invocation);
+    Result<void> flipper_format_file_open_existing(ApiInvocation& invocation);
+    Result<void> flipper_format_file_open_always(ApiInvocation& invocation);
+    Result<void> flipper_format_file_close(ApiInvocation& invocation);
+    Result<void> flipper_format_read_header(ApiInvocation& invocation);
+    Result<void> flipper_format_write_header_cstr(ApiInvocation& invocation);
+    Result<void> flipper_format_read_uint32(ApiInvocation& invocation);
+    Result<void> flipper_format_write_uint32(ApiInvocation& invocation);
+    Result<void> flipper_format_read_int32(ApiInvocation& invocation);
+    Result<void> flipper_format_write_int32(ApiInvocation& invocation);
+    Result<void> flipper_format_read_bool(ApiInvocation& invocation);
+    Result<void> flipper_format_write_bool(ApiInvocation& invocation);
+    Result<void> flipper_format_read_string(ApiInvocation& invocation);
+    Result<void> flipper_format_write_string_cstr(ApiInvocation& invocation);
+    Result<void> flipper_format_read_float(ApiInvocation& invocation);
+    Result<void> flipper_format_write_float(ApiInvocation& invocation);
+    Result<void> flipper_format_rewind(ApiInvocation& invocation);
+    Result<void> flipper_format_delete_key(ApiInvocation& invocation);
 
     HandleTable* handles_;
     VirtualFilesystem* vfs_;
     std::uint32_t next_file_handle_ = 1;
     std::map<std::uint32_t, std::shared_ptr<DirObject>> dir_entries_;
+
+    struct FlipperFormatObject {
+        std::vector<std::string> lines;
+        std::string path;
+        bool writable = false;
+        bool dirty = false;
+        std::size_t scan_pos = 0;
+    };
 };
 
 } // namespace narval

@@ -1,3 +1,8 @@
+#include <cstdlib>
+#include <cstdio>
+#include <cstring>
+#include <sstream>
+#include <fstream>
 #include <narval/services/storage_service.h>
 
 #include <narval/memory/guest_string.h>
@@ -60,6 +65,27 @@ Result<void> StorageService::register_handlers(ApiDispatcher& dispatcher) {
         {"storage_common_copy", &StorageService::common_copy},
         {"storage_common_resolve_path_and_ensure_app_directory", &StorageService::common_resolve_app_directory},
         {"storage_error_get_desc", &StorageService::error_get_desc},
+        {"flipper_format_file_alloc", &StorageService::flipper_format_file_alloc},
+        {"flipper_format_alloc", &StorageService::flipper_format_file_alloc},
+        {"flipper_format_free", &StorageService::flipper_format_free},
+        {"flipper_format_file_open_existing", &StorageService::flipper_format_file_open_existing},
+        {"flipper_format_file_open_always", &StorageService::flipper_format_file_open_always},
+        {"flipper_format_file_close", &StorageService::flipper_format_file_close},
+        {"flipper_format_read_header", &StorageService::flipper_format_read_header},
+        {"flipper_format_write_header_cstr", &StorageService::flipper_format_write_header_cstr},
+        {"flipper_format_read_uint32", &StorageService::flipper_format_read_uint32},
+        {"flipper_format_write_uint32", &StorageService::flipper_format_write_uint32},
+        {"flipper_format_read_int32", &StorageService::flipper_format_read_int32},
+        {"flipper_format_write_int32", &StorageService::flipper_format_write_int32},
+        {"flipper_format_read_bool", &StorageService::flipper_format_read_bool},
+        {"flipper_format_write_bool", &StorageService::flipper_format_write_bool},
+        {"flipper_format_read_string", &StorageService::flipper_format_read_string},
+        {"flipper_format_write_string_cstr", &StorageService::flipper_format_write_string_cstr},
+        {"flipper_format_write_string", &StorageService::flipper_format_write_string_cstr},
+        {"flipper_format_read_float", &StorageService::flipper_format_read_float},
+        {"flipper_format_write_float", &StorageService::flipper_format_write_float},
+        {"flipper_format_rewind", &StorageService::flipper_format_rewind},
+        {"flipper_format_delete_key", &StorageService::flipper_format_delete_key},
     };
     for(const auto& [name, method] : handlers) {
         auto registered = dispatcher.register_handler(name, [this, method](ApiInvocation& invocation) {
@@ -523,6 +549,451 @@ Result<void> StorageService::file_exists(ApiInvocation& invocation) {
     if(!path) return Result<void>::failure(path.error());
     auto resolved = vfs_->resolve(path.value());
     invocation.set_result_u32((resolved && std::filesystem::exists(resolved.value())) ? 1 : 0);
+    return Result<void>::success();
+}
+
+
+namespace {
+
+std::vector<std::string> split_lines(const std::string& content) {
+    std::vector<std::string> lines;
+    std::string current;
+    for(char c : content) {
+        if(c == '\n') {
+            lines.push_back(current);
+            current.clear();
+        } else if(c != '\r') {
+            current.push_back(c);
+        }
+    }
+    if(!current.empty()) lines.push_back(current);
+    return lines;
+}
+
+std::string join_lines(const std::vector<std::string>& lines) {
+    std::string out;
+    for(const auto& line : lines) {
+        out += line;
+        out += '\n';
+    }
+    return out;
+}
+
+std::size_t find_key(const std::vector<std::string>& lines, const std::string& key, std::size_t from = 0) {
+    const std::string prefix = key + ":";
+    for(std::size_t i = from; i < lines.size(); ++i) {
+        if(lines[i].compare(0, prefix.size(), prefix) == 0) return i;
+    }
+    return lines.size();
+}
+
+std::vector<std::string> split_values(const std::string& line) {
+    const auto colon = line.find(':');
+    std::string rest = colon == std::string::npos ? "" : line.substr(colon + 1);
+    std::vector<std::string> values;
+    std::string current;
+    for(char c : rest) {
+        if(c == ' ' || c == '\t') {
+            if(!current.empty()) {
+                values.push_back(current);
+                current.clear();
+            }
+        } else {
+            current.push_back(c);
+        }
+    }
+    if(!current.empty()) values.push_back(current);
+    return values;
+}
+
+} // namespace
+
+Result<void> StorageService::flipper_format_file_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<FlipperFormatObject>()));
+    return Result<void>::success();
+}
+
+Result<void> StorageService::flipper_format_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(format && format->writable && format->dirty && !format->path.empty()) {
+        auto resolved = vfs_->resolve(format->path);
+        if(resolved) {
+            std::ofstream out(resolved.value(), std::ios::binary | std::ios::trunc);
+            out << join_lines(format->lines);
+        }
+    }
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::flipper_format_file_open_existing(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto path_ptr = arg(invocation, 1);
+    if(!handle || !path_ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "open args"));
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid format"));
+    auto path = read_guest_cstring(invocation.memory(), GuestPtr{path_ptr.value()});
+    if(!path) return Result<void>::failure(path.error());
+    auto resolved = vfs_->resolve(path.value());
+    if(!resolved || !std::filesystem::exists(resolved.value())) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    std::ifstream in(resolved.value(), std::ios::binary);
+    std::stringstream buffer;
+    buffer << in.rdbuf();
+    format->lines = split_lines(buffer.str());
+    format->path = path.value();
+    format->scan_pos = 0;
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::flipper_format_file_open_always(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto path_ptr = arg(invocation, 1);
+    if(!handle || !path_ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "open args"));
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid format"));
+    auto path = read_guest_cstring(invocation.memory(), GuestPtr{path_ptr.value()});
+    if(!path) return Result<void>::failure(path.error());
+    auto resolved = vfs_->resolve(path.value());
+    format->lines.clear();
+    if(resolved && std::filesystem::exists(resolved.value())) {
+        std::ifstream in(resolved.value(), std::ios::binary);
+        std::stringstream buffer;
+        buffer << in.rdbuf();
+        format->lines = split_lines(buffer.str());
+    }
+    format->path = path.value();
+    format->writable = true;
+    format->scan_pos = 0;
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::flipper_format_file_close(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(format && format->writable && format->dirty && !format->path.empty()) {
+        auto resolved = vfs_->resolve(format->path);
+        if(resolved) {
+            std::error_code ec;
+            std::filesystem::create_directories(resolved.value().parent_path(), ec);
+            std::ofstream out(resolved.value(), std::ios::binary | std::ios::trunc);
+            out << join_lines(format->lines);
+            format->dirty = false;
+        }
+    }
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::flipper_format_read_header(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto filetype_handle = arg(invocation, 1);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format || format->lines.size() < 2) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    // Header semantics satisfied loosely: strict filetype string writeback
+    // requires furi string access the storage layer does not own.
+    auto version_ptr = arg(invocation, 2);
+    if(version_ptr && version_ptr.value() != 0 && format->lines.size() >= 2) {
+        const auto values = split_values(format->lines[1]);
+        if(!values.empty()) {
+            const std::uint32_t version = static_cast<std::uint32_t>(std::strtoul(values[0].c_str(), nullptr, 10));
+            std::byte raw[4] = {
+                static_cast<std::byte>(version & 0xff),
+                static_cast<std::byte>((version >> 8) & 0xff),
+                static_cast<std::byte>((version >> 16) & 0xff),
+                static_cast<std::byte>((version >> 24) & 0xff)};
+            (void)invocation.memory().write(GuestPtr{version_ptr.value()}, std::span<const std::byte>(raw, 4));
+        }
+    }
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::flipper_format_write_header_cstr(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto filetype_ptr = arg(invocation, 1);
+    auto version = arg(invocation, 2);
+    if(!handle || !filetype_ptr || !version) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "header args"));
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid format"));
+    std::string filetype;
+    if(filetype_ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{filetype_ptr.value()});
+        if(text) filetype = std::move(text.value());
+    }
+    if(format->lines.size() < 2) format->lines.resize(2);
+    format->lines[0] = "Filetype: " + filetype;
+    format->lines[1] = "Version: " + std::to_string(version.value());
+    format->dirty = true;
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+namespace {
+
+template<typename T>
+Result<void> read_numeric_values(
+    ApiInvocation& invocation,
+    const std::vector<std::string>& lines,
+    T (*convert)(const std::string&),
+    std::size_t element_size) {
+    auto key_ptr = invocation.arg32(1);
+    auto data_ptr = invocation.arg32(2);
+    auto count = invocation.arg32(3);
+    if(!key_ptr || !data_ptr || !count) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "read args"));
+    auto key = read_guest_cstring(invocation.memory(), GuestPtr{key_ptr.value()});
+    if(!key) return Result<void>::failure(key.error());
+    const std::size_t index = find_key(lines, key.value());
+    if(index >= lines.size()) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const auto values = split_values(lines[index]);
+    if(values.size() < count.value()) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    std::vector<std::byte> raw(count.value() * element_size, std::byte{0});
+    for(std::uint32_t i = 0; i < count.value(); ++i) {
+        const T value = convert(values[i]);
+        for(std::size_t b = 0; b < element_size; ++b) {
+            raw[i * element_size + b] = static_cast<std::byte>((static_cast<std::uint64_t>(value) >> (b * 8)) & 0xff);
+        }
+    }
+    auto written = invocation.memory().write(GuestPtr{data_ptr.value()}, std::span<const std::byte>(raw.data(), raw.size()));
+    if(!written) return Result<void>::failure(written.error());
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+} // namespace
+
+Result<void> StorageService::flipper_format_read_uint32(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid format"));
+    return read_numeric_values<std::uint32_t>(invocation, format->lines,
+        [](const std::string& text) { return static_cast<std::uint32_t>(std::strtoul(text.c_str(), nullptr, 0)); }, 4);
+}
+
+Result<void> StorageService::flipper_format_read_int32(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid format"));
+    return read_numeric_values<std::int32_t>(invocation, format->lines,
+        [](const std::string& text) { return static_cast<std::int32_t>(std::strtol(text.c_str(), nullptr, 0)); }, 4);
+}
+
+Result<void> StorageService::flipper_format_read_bool(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid format"));
+    return read_numeric_values<std::uint8_t>(invocation, format->lines,
+        [](const std::string& text) { return static_cast<std::uint8_t>(std::strtoul(text.c_str(), nullptr, 0) != 0 ? 1 : 0); }, 1);
+}
+
+Result<void> StorageService::flipper_format_read_float(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid format"));
+    auto key_ptr = arg(invocation, 1);
+    auto data_ptr = arg(invocation, 2);
+    if(!key_ptr || !data_ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "read args"));
+    auto key = read_guest_cstring(invocation.memory(), GuestPtr{key_ptr.value()});
+    if(!key) return Result<void>::failure(key.error());
+    const std::size_t index = find_key(format->lines, key.value());
+    if(index >= format->lines.size()) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const auto values = split_values(format->lines[index]);
+    if(values.empty()) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const float value = std::strtof(values[0].c_str(), nullptr);
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, 4);
+    std::byte raw[4] = {
+        static_cast<std::byte>(bits & 0xff),
+        static_cast<std::byte>((bits >> 8) & 0xff),
+        static_cast<std::byte>((bits >> 16) & 0xff),
+        static_cast<std::byte>((bits >> 24) & 0xff)};
+    auto written = invocation.memory().write(GuestPtr{data_ptr.value()}, std::span<const std::byte>(raw, 4));
+    if(!written) return Result<void>::failure(written.error());
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::flipper_format_read_string(ApiInvocation& invocation) {
+    // Strict implementation needs furi string writeback owned by another
+    // service; callers receive success=false until the bridge exists.
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+namespace {
+
+template<typename T>
+Result<void> write_numeric_values(
+    ApiInvocation& invocation,
+    std::vector<std::string>& lines,
+    bool& dirty,
+    std::size_t element_size) {
+    auto key_ptr = invocation.arg32(1);
+    auto data_ptr = invocation.arg32(2);
+    auto count = invocation.arg32(3);
+    if(!key_ptr || !data_ptr || !count) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "write args"));
+    auto key = read_guest_cstring(invocation.memory(), GuestPtr{key_ptr.value()});
+    if(!key) return Result<void>::failure(key.error());
+    auto raw = invocation.memory().read(GuestPtr{data_ptr.value()}, count.value() * static_cast<std::uint32_t>(element_size));
+    if(!raw) return Result<void>::failure(raw.error());
+    std::string line = key.value() + ":";
+    for(std::uint32_t i = 0; i < count.value(); ++i) {
+        std::uint64_t value = 0;
+        for(std::size_t b = 0; b < element_size; ++b) {
+            value |= static_cast<std::uint64_t>(static_cast<std::uint8_t>(raw.value()[i * element_size + b])) << (b * 8);
+        }
+        line += " ";
+        if constexpr(std::is_signed_v<T>) {
+            line += std::to_string(static_cast<std::int64_t>(value));
+        } else {
+            line += std::to_string(value);
+        }
+    }
+    const std::size_t index = find_key(lines, key.value());
+    if(index < lines.size()) {
+        lines[index] = line;
+    } else {
+        lines.push_back(line);
+    }
+    dirty = true;
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+} // namespace
+
+Result<void> StorageService::flipper_format_write_uint32(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid format"));
+    return write_numeric_values<std::uint32_t>(invocation, format->lines, format->dirty, 4);
+}
+
+Result<void> StorageService::flipper_format_write_int32(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid format"));
+    return write_numeric_values<std::int32_t>(invocation, format->lines, format->dirty, 4);
+}
+
+Result<void> StorageService::flipper_format_write_bool(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid format"));
+    return write_numeric_values<std::uint8_t>(invocation, format->lines, format->dirty, 1);
+}
+
+Result<void> StorageService::flipper_format_write_string_cstr(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto key_ptr = arg(invocation, 1);
+    auto value_ptr = arg(invocation, 2);
+    if(!handle || !key_ptr || !value_ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "write string args"));
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid format"));
+    auto key = read_guest_cstring(invocation.memory(), GuestPtr{key_ptr.value()});
+    if(!key) return Result<void>::failure(key.error());
+    std::string value;
+    if(value_ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{value_ptr.value()});
+        if(text) value = std::move(text.value());
+    }
+    const std::string line = key.value() + ": " + value;
+    const std::size_t index = find_key(format->lines, key.value());
+    if(index < format->lines.size()) {
+        format->lines[index] = line;
+    } else {
+        format->lines.push_back(line);
+    }
+    format->dirty = true;
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::flipper_format_write_float(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto key_ptr = arg(invocation, 1);
+    auto data_ptr = arg(invocation, 2);
+    if(!handle || !key_ptr || !data_ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "write float args"));
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid format"));
+    auto key = read_guest_cstring(invocation.memory(), GuestPtr{key_ptr.value()});
+    if(!key) return Result<void>::failure(key.error());
+    auto raw = invocation.memory().read(GuestPtr{data_ptr.value()}, 4);
+    if(!raw) return Result<void>::failure(raw.error());
+    std::uint32_t bits = 0;
+    for(int b = 0; b < 4; ++b) {
+        bits |= static_cast<std::uint32_t>(static_cast<std::uint8_t>(raw.value()[b])) << (b * 8);
+    }
+    float value = 0.0f;
+    std::memcpy(&value, &bits, 4);
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%g", static_cast<double>(value));
+    const std::string line = key.value() + ": " + buffer;
+    const std::size_t index = find_key(format->lines, key.value());
+    if(index < format->lines.size()) {
+        format->lines[index] = line;
+    } else {
+        format->lines.push_back(line);
+    }
+    format->dirty = true;
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::flipper_format_rewind(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(format) format->scan_pos = 0;
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::flipper_format_delete_key(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto key_ptr = arg(invocation, 1);
+    if(!handle || !key_ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "delete args"));
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid format"));
+    auto key = read_guest_cstring(invocation.memory(), GuestPtr{key_ptr.value()});
+    if(!key) return Result<void>::failure(key.error());
+    const std::size_t index = find_key(format->lines, key.value());
+    if(index < format->lines.size()) {
+        format->lines.erase(format->lines.begin() + static_cast<std::ptrdiff_t>(index));
+        format->dirty = true;
+    }
+    invocation.set_result_u32(1);
     return Result<void>::success();
 }
 
