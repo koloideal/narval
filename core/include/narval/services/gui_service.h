@@ -9,6 +9,7 @@
 #include <narval/memory/guest_heap.h>
 #include <narval/memory/handle_table.h>
 #include <narval/runtime/execution_context.h>
+#include <narval/runtime/guest_invoker.h>
 #include <narval/runtime/guest_work_queue.h>
 #include <map>
 #include <vector>
@@ -48,6 +49,7 @@ public:
     // Wait completion for view_dispatcher_run: satisfies once the dispatcher
     // is asked to exit.
     std::optional<std::uint32_t> try_satisfy_wait(const WaitDescriptor& wait);
+    void set_guest_invoker(GuestInvoker* invoker);
 
 private:
     struct CanvasObject {
@@ -86,6 +88,15 @@ private:
         std::vector<SubmenuItem> items;
         std::string header;
         std::uint32_t selected = 0;
+    };
+    struct SceneManagerObjectT {
+        std::vector<std::uint32_t> on_enter;
+        std::vector<std::uint32_t> on_event;
+        std::vector<std::uint32_t> on_exit;
+        std::uint32_t context = 0;
+        std::uint32_t current_scene = 0xffffffffu;
+        std::vector<std::uint32_t> scene_stack;
+        std::map<std::uint32_t, std::uint32_t> scene_states;
     };
     struct ViewDispatcherObject {
         std::map<std::uint32_t, std::uint32_t> views;
@@ -153,6 +164,17 @@ private:
     Result<void> submenu_reset(ApiInvocation& invocation);
     Result<void> submenu_set_header(ApiInvocation& invocation);
     Result<void> submenu_set_selected_item(ApiInvocation& invocation);
+    Result<void> scene_manager_alloc(ApiInvocation& invocation);
+    Result<void> scene_manager_free(ApiInvocation& invocation);
+    Result<void> scene_manager_next_scene(ApiInvocation& invocation);
+    Result<void> scene_manager_previous_scene(ApiInvocation& invocation);
+    Result<void> scene_manager_handle_custom_event(ApiInvocation& invocation);
+    Result<void> scene_manager_handle_back_event(ApiInvocation& invocation);
+    Result<void> scene_manager_handle_tick_event(ApiInvocation& invocation);
+    Result<void> scene_manager_set_scene_state(ApiInvocation& invocation);
+    Result<void> scene_manager_get_scene_state(ApiInvocation& invocation);
+    Result<void> scene_manager_has_previous_scene(ApiInvocation& invocation);
+    std::optional<bool> invoke_scene_event(std::shared_ptr<struct SceneManagerObjectT>& manager, std::uint32_t event_type, std::uint32_t event_data);
     Result<void> view_dispatcher_set_tick_event_callback(ApiInvocation& invocation);
     Result<void> canvas_clear(ApiInvocation& invocation);
     Result<void> canvas_commit(ApiInvocation& invocation);
@@ -183,6 +205,7 @@ private:
     HandleTable* handles_;
     GuestWorkQueue* work_queue_;
     GuestHeap* heap_;
+    GuestInvoker* invoker_ = nullptr;
     struct InputResultMeta {
         InputKey key;
         InputType type;

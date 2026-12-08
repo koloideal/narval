@@ -8,6 +8,7 @@
 #include <narval/services/notification_service.h>
 #include <narval/services/storage_service.h>
 #include <narval/storage/virtual_filesystem.h>
+#include <narval/runtime/guest_invoker.h>
 #include <utility>
 
 #ifdef NARVAL_WITH_UNICORN
@@ -48,6 +49,8 @@ struct RuntimeHost::Impl {
     std::unique_ptr<UnicornCpuEngine> engine;
 #endif
     ApiCatalog catalog{ApiProfile{"narval-bootstrap", 0, 0}};
+
+
     ApiDispatcher dispatcher;
     HandleTable handles;
     GuestWorkQueue work_queue;
@@ -59,6 +62,7 @@ struct RuntimeHost::Impl {
     std::unique_ptr<NotificationService> notification;
     std::unique_ptr<VirtualFilesystem> vfs;
     std::unique_ptr<StorageService> storage;
+    std::unique_ptr<GuestInvoker> sync_invoker;
     std::filesystem::path temp_storage_root;
     InputHardwareService input_hardware;
 
@@ -66,6 +70,48 @@ struct RuntimeHost::Impl {
     std::optional<std::uint32_t> final_return_value;
     bool trace = false;
 };
+struct HostSyncInvoker : GuestInvoker {
+    RuntimeSession* session = nullptr;
+
+    Result<std::uint32_t> invoke_sync(
+        std::uint32_t function,
+        std::array<std::uint32_t, 4> args,
+        std::uint8_t arg_count) override {
+        if(session == nullptr) {
+            return Result<std::uint32_t>::failure(Error::make(
+                ErrorCode::InvalidArgument, "sync invoke without a session"));
+        }
+        if(depth >= 4) {
+            return Result<std::uint32_t>::failure(Error::make(
+                ErrorCode::Unsupported, "sync guest invocation recursion limit"));
+        }
+        if(stacks[depth] == 0) {
+            auto allocation = session->heap().allocate(2048, 8);
+            if(!allocation) return Result<std::uint32_t>::failure(allocation.error());
+            stacks[depth] = allocation.value().value;
+        }
+        CpuContext context;
+        context.pc = function;
+        context.lr = session->magic_return_pc() | 1u;
+        context.sp = (stacks[depth] + 2048u) & ~7u;
+        for(std::uint8_t i = 0; i < arg_count && i < 4; ++i) context.r[i] = args[i];
+
+        ++depth;
+        auto result = session->run_context_slice(context, 200000);
+        --depth;
+        if(!result) return Result<std::uint32_t>::failure(result.error());
+        if(result.value().status != RuntimeSliceStatus::Finished) {
+            return Result<std::uint32_t>::failure(Error::make(
+                ErrorCode::Unsupported,
+                "sync guest callback did not finish within its budget"));
+        }
+        return Result<std::uint32_t>::success(context.r[0]);
+    }
+
+    std::array<std::uint32_t, 4> stacks{};
+    std::uint32_t depth = 0;
+};
+
 
 Result<std::unique_ptr<RuntimeHost>> RuntimeHost::create(RuntimeHostOptions options) {
 #ifdef NARVAL_WITH_UNICORN
@@ -138,6 +184,11 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
     auto notification_registered = impl_->notification->register_handlers(impl_->dispatcher);
     if(!notification_registered) return notification_registered;
 
+    if(!impl_->sync_invoker) {
+        impl_->sync_invoker = std::make_unique<HostSyncInvoker>();
+        static_cast<HostSyncInvoker*>(impl_->sync_invoker.get())->session = impl_->session.get();
+    }
+    impl_->gui->set_guest_invoker(impl_->sync_invoker.get());
     impl_->session->set_guest_work_queue(impl_->work_queue);
 
     auto hardware_prepared = impl_->input_hardware.prepare(

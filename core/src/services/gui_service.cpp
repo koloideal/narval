@@ -135,6 +135,16 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"submenu_reset", &GuiService::submenu_reset},
         {"submenu_set_header", &GuiService::submenu_set_header},
         {"submenu_set_selected_item", &GuiService::submenu_set_selected_item},
+        {"scene_manager_alloc", &GuiService::scene_manager_alloc},
+        {"scene_manager_free", &GuiService::scene_manager_free},
+        {"scene_manager_next_scene", &GuiService::scene_manager_next_scene},
+        {"scene_manager_previous_scene", &GuiService::scene_manager_previous_scene},
+        {"scene_manager_handle_custom_event", &GuiService::scene_manager_handle_custom_event},
+        {"scene_manager_handle_back_event", &GuiService::scene_manager_handle_back_event},
+        {"scene_manager_handle_tick_event", &GuiService::scene_manager_handle_tick_event},
+        {"scene_manager_set_scene_state", &GuiService::scene_manager_set_scene_state},
+        {"scene_manager_get_scene_state", &GuiService::scene_manager_get_scene_state},
+        {"scene_manager_has_previous_scene", &GuiService::scene_manager_has_previous_scene},
         {"view_dispatcher_set_tick_event_callback", &GuiService::view_dispatcher_set_tick_event_callback},
         {"canvas_draw_icon", &GuiService::canvas_draw_icon},
         {"canvas_clear", &GuiService::canvas_clear},
@@ -1247,6 +1257,203 @@ Result<void> GuiService::submenu_set_selected_item(ApiInvocation& invocation) {
         }
     }
     invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+void GuiService::set_guest_invoker(GuestInvoker* invoker) {
+    invoker_ = invoker;
+}
+
+namespace {
+
+Result<std::uint32_t> read_u32_array(GuestMemory& memory, std::uint32_t ptr, std::uint32_t count, std::vector<std::uint32_t>& out) {
+    if(ptr == 0 || count == 0) return Result<std::uint32_t>::success(0);
+    auto bytes = memory.read(GuestPtr{ptr}, count * 4);
+    if(!bytes) return Result<std::uint32_t>::failure(bytes.error());
+    for(std::uint32_t i = 0; i < count; ++i) {
+        std::uint32_t value = 0;
+        for(int b = 0; b < 4; ++b) {
+            value |= static_cast<std::uint32_t>(static_cast<std::uint8_t>(bytes.value()[i * 4 + b])) << (b * 8);
+        }
+        out.push_back(value);
+    }
+    return Result<std::uint32_t>::success(0);
+}
+
+} // namespace
+
+std::optional<bool> GuiService::invoke_scene_event(std::shared_ptr<SceneManagerObjectT>& manager, std::uint32_t event_type, std::uint32_t event_data) {
+    if(invoker_ == nullptr || manager->current_scene >= manager->on_event.size()) {
+        return std::nullopt;
+    }
+    const std::uint32_t handler = manager->on_event[manager->current_scene];
+    if(handler == 0) return false;
+    // SceneManagerEvent is passed by value: {type, event} fills r1/r2.
+    auto result = invoker_->invoke_sync(handler, {manager->context, event_type, event_data, 0}, 3);
+    if(!result) return std::nullopt;
+    return result.value() != 0;
+}
+
+Result<void> GuiService::scene_manager_alloc(ApiInvocation& invocation) {
+    auto handlers_ptr = arg(invocation, 0);
+    auto context = arg(invocation, 1);
+    if(!handlers_ptr || !context) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "scene manager alloc args"));
+
+    auto header = invocation.memory().read(GuestPtr{handlers_ptr.value()}, 16);
+    if(!header) return Result<void>::failure(header.error());
+    auto read32 = [&](std::size_t offset) {
+        std::uint32_t value = 0;
+        for(int b = 0; b < 4; ++b) {
+            value |= static_cast<std::uint32_t>(static_cast<std::uint8_t>(header.value()[offset + b])) << (b * 8);
+        }
+        return value;
+    };
+    const std::uint32_t scene_count = read32(12);
+    if(scene_count == 0 || scene_count > 256) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "implausible scene count"));
+    }
+
+    auto manager = std::make_shared<SceneManagerObjectT>();
+    manager->context = context.value();
+    auto enter_read = read_u32_array(invocation.memory(), read32(0), scene_count, manager->on_enter);
+    if(!enter_read) return Result<void>::failure(enter_read.error());
+    auto event_read = read_u32_array(invocation.memory(), read32(4), scene_count, manager->on_event);
+    if(!event_read) return Result<void>::failure(event_read.error());
+    auto exit_read = read_u32_array(invocation.memory(), read32(8), scene_count, manager->on_exit);
+    if(!exit_read) return Result<void>::failure(exit_read.error());
+
+    invocation.set_result_u32(handles_->insert(manager));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::scene_manager_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::scene_manager_next_scene(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto scene = arg(invocation, 1);
+    if(!handle || !scene) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "next scene args"));
+    auto manager = handles_->get<SceneManagerObjectT>(handle.value());
+    if(!manager) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid scene manager"));
+    if(scene.value() >= manager->on_enter.size()) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    if(manager->current_scene != 0xffffffffu) {
+        manager->scene_stack.push_back(manager->current_scene);
+    }
+    manager->current_scene = scene.value();
+    if(invoker_ && manager->on_enter[scene.value()] != 0) {
+        (void)invoker_->invoke_sync(manager->on_enter[scene.value()], {manager->context, 0, 0, 0}, 1);
+    }
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::scene_manager_previous_scene(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto manager = handles_->get<SceneManagerObjectT>(handle.value());
+    if(!manager) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid scene manager"));
+    if(manager->scene_stack.empty()) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    if(manager->current_scene < manager->on_exit.size() && invoker_ && manager->on_exit[manager->current_scene] != 0) {
+        (void)invoker_->invoke_sync(manager->on_exit[manager->current_scene], {manager->context, 0, 0, 0}, 1);
+    }
+    manager->current_scene = manager->scene_stack.back();
+    manager->scene_stack.pop_back();
+    if(invoker_ && manager->current_scene < manager->on_enter.size() && manager->on_enter[manager->current_scene] != 0) {
+        (void)invoker_->invoke_sync(manager->on_enter[manager->current_scene], {manager->context, 0, 0, 0}, 1);
+    }
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::scene_manager_handle_custom_event(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto event = arg(invocation, 1);
+    if(!handle || !event) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "custom event args"));
+    auto manager = handles_->get<SceneManagerObjectT>(handle.value());
+    if(!manager) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid scene manager"));
+    auto consumed = invoke_scene_event(manager, 0, event.value());
+    invocation.set_result_u32(consumed.value_or(false) ? 1 : 0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::scene_manager_handle_back_event(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto manager = handles_->get<SceneManagerObjectT>(handle.value());
+    if(!manager) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid scene manager"));
+    auto consumed = invoke_scene_event(manager, 1, 0);
+    if(consumed.value_or(false)) {
+        invocation.set_result_u32(1);
+        return Result<void>::success();
+    }
+    // Unconsumed back pops the scene stack; nothing left means exit.
+    if(!manager->scene_stack.empty()) {
+        if(manager->current_scene < manager->on_exit.size() && invoker_ && manager->on_exit[manager->current_scene] != 0) {
+            (void)invoker_->invoke_sync(manager->on_exit[manager->current_scene], {manager->context, 0, 0, 0}, 1);
+        }
+        manager->current_scene = manager->scene_stack.back();
+        manager->scene_stack.pop_back();
+        if(invoker_ && manager->current_scene < manager->on_enter.size() && manager->on_enter[manager->current_scene] != 0) {
+            (void)invoker_->invoke_sync(manager->on_enter[manager->current_scene], {manager->context, 0, 0, 0}, 1);
+        }
+        invocation.set_result_u32(1);
+    } else {
+        invocation.set_result_u32(0);
+    }
+    return Result<void>::success();
+}
+
+Result<void> GuiService::scene_manager_handle_tick_event(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto manager = handles_->get<SceneManagerObjectT>(handle.value());
+    if(!manager) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid scene manager"));
+    (void)invoke_scene_event(manager, 2, 0);
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::scene_manager_set_scene_state(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto scene = arg(invocation, 1);
+    auto state = arg(invocation, 2);
+    if(!handle || !scene || !state) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "set state args"));
+    auto manager = handles_->get<SceneManagerObjectT>(handle.value());
+    if(!manager) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid scene manager"));
+    manager->scene_states[scene.value()] = state.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::scene_manager_get_scene_state(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto scene = arg(invocation, 1);
+    if(!handle || !scene) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "get state args"));
+    auto manager = handles_->get<SceneManagerObjectT>(handle.value());
+    if(!manager) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid scene manager"));
+    const auto it = manager->scene_states.find(scene.value());
+    invocation.set_result_u32(it == manager->scene_states.end() ? 0 : it->second);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::scene_manager_has_previous_scene(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto manager = handles_->get<SceneManagerObjectT>(handle.value());
+    if(!manager) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid scene manager"));
+    invocation.set_result_u32(manager->scene_stack.empty() ? 0 : 1);
     return Result<void>::success();
 }
 
