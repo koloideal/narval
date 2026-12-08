@@ -20,7 +20,8 @@ Result<void> invalid_timer() {
 
 } // namespace
 
-FuriService::FuriService(HandleTable& handles, GuestHeap& heap) : handles_(&handles), heap_(&heap) {}
+FuriService::FuriService(HandleTable& handles, GuestHeap& heap, GuestWorkQueue& work_queue)
+    : handles_(&handles), heap_(&heap), work_queue_(&work_queue) {}
 
 Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
     const std::pair<const char*, Result<void> (FuriService::*)(ApiInvocation&)> handlers[] = {
@@ -174,6 +175,11 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_delay_tick", &FuriService::delay_tick},
         {"furi_kernel_get_tick", &FuriService::kernel_get_tick},
         {"furi_get_tick", &FuriService::kernel_get_tick},
+        {"furi_pubsub_alloc", &FuriService::pubsub_alloc},
+        {"furi_pubsub_free", &FuriService::pubsub_free},
+        {"furi_pubsub_subscribe", &FuriService::pubsub_subscribe},
+        {"furi_pubsub_unsubscribe", &FuriService::pubsub_unsubscribe},
+        {"furi_pubsub_publish", &FuriService::pubsub_publish},
         {"furi_record_open", &FuriService::record_open},
         {"furi_record_close", &FuriService::record_close},
         {"furi_log_print_format", &FuriService::log_print_format},
@@ -554,10 +560,124 @@ Result<void> FuriService::record_open(ApiInvocation& invocation) {
     if(!name_ptr) return Result<void>::failure(name_ptr.error());
     auto name = read_guest_cstring(invocation.memory(), GuestPtr{name_ptr.value()});
     if(!name) return Result<void>::failure(name.error());
+    // input_events is the firmware input service broadcast channel: every
+    // open yields the same shared pubsub so host key injection reaches all
+    // subscribers regardless of when they opened the record.
+    if(name.value() == "input_events") {
+        if(input_pubsub_handle_ == 0) {
+            input_pubsub_handle_ = handles_->insert(std::make_shared<PubSubObject>());
+        }
+        invocation.set_result_u32(input_pubsub_handle_);
+        return Result<void>::success();
+    }
     auto object = std::make_shared<RecordObject>();
     object->name = name.value();
     invocation.set_result_u32(handles_->insert(object));
     return Result<void>::success();
+}
+
+Result<void> FuriService::pubsub_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<PubSubObject>()));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::pubsub_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::pubsub_subscribe(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto callback = arg(invocation, 1);
+    auto context = arg(invocation, 2);
+    if(!handle || !callback || !context) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "pubsub subscribe args"));
+    }
+    auto pubsub = handles_->get<PubSubObject>(handle.value());
+    if(!pubsub) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    PubSubObject::Subscription subscription;
+    subscription.callback = callback.value();
+    subscription.context = context.value();
+    pubsub->subscriptions.push_back(subscription);
+    auto subscription_object = std::make_shared<PubSubSubscriptionObject>();
+    subscription_object->pubsub_handle = handle.value();
+    subscription_object->index = pubsub->subscriptions.size() - 1;
+    invocation.set_result_u32(handles_->insert(subscription_object));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::pubsub_unsubscribe(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto subscription_handle = arg(invocation, 1);
+    if(!handle || !subscription_handle) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "pubsub unsubscribe args"));
+    }
+    auto subscription = handles_->get<PubSubSubscriptionObject>(subscription_handle.value());
+    auto pubsub = handles_->get<PubSubObject>(handle.value());
+    if(subscription && pubsub && subscription->pubsub_handle == handle.value() &&
+        subscription->index < pubsub->subscriptions.size()) {
+        pubsub->subscriptions[subscription->index].active = false;
+    }
+    handles_->remove(subscription_handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+void FuriService::publish_to_pubsub(const std::shared_ptr<PubSubObject>& pubsub, std::uint32_t message_ptr) {
+    for(const auto& subscription : pubsub->subscriptions) {
+        if(!subscription.active || subscription.callback == 0) continue;
+        GuestWorkItem item;
+        item.function = GuestPtr{subscription.callback};
+        item.args = {message_ptr, subscription.context, 0, 0};
+        item.arg_count = 2;
+        item.debug_name = "pubsub-callback";
+        work_queue_->push(std::move(item));
+    }
+}
+
+Result<void> FuriService::pubsub_publish(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto message_ptr = arg(invocation, 1);
+    if(!handle || !message_ptr) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "pubsub publish args"));
+    }
+    auto pubsub = handles_->get<PubSubObject>(handle.value());
+    if(pubsub && message_ptr.value() != 0) {
+        publish_to_pubsub(pubsub, message_ptr.value());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+void FuriService::publish_input_event(InputKey key, InputType type) {
+    if(input_pubsub_handle_ == 0) return;
+    auto pubsub = handles_->get<PubSubObject>(input_pubsub_handle_);
+    if(!pubsub) return;
+    // InputEvent layout with -fshort-enums: u32 sequence @0, u8 key @4, u8
+    // type @5, padded to 8 — identical to the gui viewport event payload.
+    std::vector<std::byte> payload(8, std::byte{0});
+    const std::uint32_t sequence = input_sequence_++;
+    for(std::size_t i = 0; i < 4; ++i) {
+        payload[i] = static_cast<std::byte>((sequence >> (i * 8u)) & 0xffu);
+    }
+    payload[4] = static_cast<std::byte>(static_cast<std::uint32_t>(key) & 0xffu);
+    payload[5] = static_cast<std::byte>(static_cast<std::uint32_t>(type) & 0xffu);
+    for(const auto& subscription : pubsub->subscriptions) {
+        if(!subscription.active || subscription.callback == 0) continue;
+        GuestWorkItem item;
+        item.function = GuestPtr{subscription.callback};
+        item.args = {GuestWorkItem::payload_arg_marker, subscription.context, 0, 0};
+        item.arg_count = 2;
+        item.stack_payload = payload;
+        item.debug_name = "input-pubsub";
+        work_queue_->push(std::move(item));
+    }
 }
 
 Result<void> FuriService::record_close(ApiInvocation& invocation) {

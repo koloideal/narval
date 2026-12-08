@@ -253,7 +253,7 @@ Result<ApiCatalog> build_runtime_catalog() {
     auto registered = libc.register_handlers(dispatcher);
     if(!registered) return Result<ApiCatalog>::failure(registered.error());
 
-    FuriService furi{handles, heap};
+    FuriService furi{handles, heap, work_queue};
     registered = furi.register_handlers(dispatcher);
     if(!registered) return Result<ApiCatalog>::failure(registered.error());
 

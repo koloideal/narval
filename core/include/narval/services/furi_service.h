@@ -8,6 +8,8 @@
 #include <narval/memory/guest_heap.h>
 #include <narval/memory/guest_memory.h>
 #include <narval/memory/handle_table.h>
+#include <narval/domain/input_types.h>
+#include <narval/runtime/guest_work_queue.h>
 #include <narval/runtime/execution_context.h>
 #include <optional>
 #include <string>
@@ -23,11 +25,16 @@ struct FuriTimerExpiry {
 
 class FuriService {
 public:
-    FuriService(HandleTable& handles, GuestHeap& heap);
+    FuriService(HandleTable& handles, GuestHeap& heap, GuestWorkQueue& work_queue);
+
+    // Publishes a host-injected key event to every active subscriber of the
+    // shared input_events pubsub, mirroring how the firmware input service
+    // broadcasts InputEvents independently of gui routing.
 
     Result<void> register_handlers(ApiDispatcher& dispatcher);
 
     void advance_ticks(std::uint32_t ticks);
+    void publish_input_event(InputKey key, InputType type);
     std::uint32_t current_tick() const;
     std::vector<FuriTimerExpiry> collect_expired_timers();
 
@@ -92,6 +99,18 @@ private:
     struct RecordObject {
         std::string name;
     };
+    struct PubSubObject {
+        struct Subscription {
+            std::uint32_t callback = 0;
+            std::uint32_t context = 0;
+            bool active = true;
+        };
+        std::vector<Subscription> subscriptions;
+    };
+    struct PubSubSubscriptionObject {
+        std::uint32_t pubsub_handle = 0;
+        std::size_t index = 0;
+    };
     struct StringObject {
         std::uint32_t data = 0;
         std::uint32_t size = 0;
@@ -100,6 +119,12 @@ private:
 
 
 
+    Result<void> pubsub_alloc(ApiInvocation& invocation);
+    Result<void> pubsub_free(ApiInvocation& invocation);
+    Result<void> pubsub_subscribe(ApiInvocation& invocation);
+    Result<void> pubsub_unsubscribe(ApiInvocation& invocation);
+    Result<void> pubsub_publish(ApiInvocation& invocation);
+    void publish_to_pubsub(const std::shared_ptr<PubSubObject>& pubsub, std::uint32_t message_ptr);
     Result<std::string> read_string_object(std::uint32_t handle, GuestMemory& memory);
     Result<void> write_string_object(std::uint32_t handle, const std::string& value, GuestMemory& memory);
     Result<std::shared_ptr<StringObject>> string_from(ApiInvocation& invocation, std::size_t index = 0);
@@ -232,6 +257,9 @@ private:
 
     HandleTable* handles_;
     GuestHeap* heap_;
+    GuestWorkQueue* work_queue_;
+    std::uint32_t input_pubsub_handle_ = 0;
+    std::uint32_t input_sequence_ = 1;
     std::uint32_t current_tick_ = 0;
 };
 

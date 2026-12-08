@@ -385,7 +385,7 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
     auto libc_registered = impl_->libc->register_handlers(impl_->dispatcher);
     if(!libc_registered) return libc_registered;
 
-    impl_->furi = std::make_unique<FuriService>(impl_->handles, impl_->session->heap());
+    impl_->furi = std::make_unique<FuriService>(impl_->handles, impl_->session->heap(), impl_->work_queue);
     auto furi_registered = impl_->furi->register_handlers(impl_->dispatcher);
     if(!furi_registered) return furi_registered;
 
@@ -632,6 +632,9 @@ Result<bool> RuntimeHost::inject_input(InputKey key, InputType type) {
     auto hardware_updated = impl_->input_hardware.set_button(impl_->engine->memory(), key, pressed);
     if(!hardware_updated) {
         return Result<bool>::failure(hardware_updated.error());
+    }
+    if(impl_->furi) {
+        impl_->furi->publish_input_event(key, type);
     }
     return impl_->gui->inject_input(key, type, impl_->engine->memory());
 #else
