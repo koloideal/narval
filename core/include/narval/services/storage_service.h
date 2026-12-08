@@ -54,6 +54,8 @@ private:
     Result<void> dir_exists(ApiInvocation& invocation);
     Result<void> common_stat(ApiInvocation& invocation);
     Result<void> common_mkdir(ApiInvocation& invocation);
+    Result<void> simply_mkdir(ApiInvocation& invocation);
+    Result<void> file_exists(ApiInvocation& invocation);
     Result<void> common_remove(ApiInvocation& invocation);
     Result<void> common_rename(ApiInvocation& invocation);
     Result<void> common_exists(ApiInvocation& invocation);

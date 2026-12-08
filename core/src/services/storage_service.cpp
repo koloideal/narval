@@ -46,6 +46,8 @@ Result<void> StorageService::register_handlers(ApiDispatcher& dispatcher) {
         {"storage_dir_rewind", &StorageService::dir_rewind},
         {"storage_dir_exists", &StorageService::dir_exists},
         {"storage_common_stat", &StorageService::common_stat},
+        {"storage_simply_mkdir", &StorageService::simply_mkdir},
+        {"storage_file_exists", &StorageService::file_exists},
         {"storage_common_mkdir", &StorageService::common_mkdir},
         {"storage_common_remove", &StorageService::common_remove},
         {"storage_common_rename", &StorageService::common_rename},
@@ -489,6 +491,33 @@ Result<void> StorageService::error_get_desc(ApiInvocation& invocation) {
     // Returning a pointer into constant guest memory is not available here;
     // return null. Callers use this only for diagnostics.
     invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+Result<void> StorageService::simply_mkdir(ApiInvocation& invocation) {
+    auto path_ptr = arg(invocation, 1);
+    if(!path_ptr) return Result<void>::failure(path_ptr.error());
+    auto path = read_guest_cstring(invocation.memory(), GuestPtr{path_ptr.value()});
+    if(!path) return Result<void>::failure(path.error());
+    auto resolved = vfs_->resolve(path.value());
+    std::error_code error;
+    bool ok = false;
+    if(resolved) {
+        ok = std::filesystem::create_directories(resolved.value(), error) ||
+             std::filesystem::is_directory(resolved.value());
+    }
+    invocation.set_result_u32(ok ? 1 : 0);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::file_exists(ApiInvocation& invocation) {
+    auto path_ptr = arg(invocation, 1);
+    if(!path_ptr) return Result<void>::failure(path_ptr.error());
+    auto path = read_guest_cstring(invocation.memory(), GuestPtr{path_ptr.value()});
+    if(!path) return Result<void>::failure(path.error());
+    auto resolved = vfs_->resolve(path.value());
+    invocation.set_result_u32((resolved && std::filesystem::exists(resolved.value())) ? 1 : 0);
     return Result<void>::success();
 }
 

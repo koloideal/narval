@@ -420,6 +420,30 @@ ctest --test-dir build/debug --output-on-failure
 Если команды меняются, этот раздел обновляется. Перед завершением задачи нужно прогнать доступные
 проверки. Для C++ изменений желательно держать код совместимым с ASan/UBSan отдельной debug-сборкой.
 
+
+## 13. Corpus validation (2025-12)
+
+Статический анализ 1010 реальных FAP (`tools/corpus_compat.py`):
+
+- 18 приложений fully loadable (нет missing imports);
+- из них минимум 7 проверены runtime-валидацией: tictactoe, mandelbrotset, countdown,
+  zombiez, fmatrix, dnd_dice_app, paper_plane исполняются без крашей и рисуют
+  осмысленный framebuffer (сетка/фигуры/текст узнаваемы в tictactoe).
+
+Реализованные кластеры сверх baseline Tetris:
+
+- libc string family, extended canvas, notification service;
+- furi_string в guest heap с printf formatting;
+- storage virtual FS с jail против path escape (тесты security-critical);
+- ViewDispatcher/View с callback result capture и tick events;
+- submenu как первый host-rendered виджет;
+- cooperative furi threads с per-thread stacks и blocking joins;
+- scene manager через GuestInvoker — синхронные guest callbacks на API boundary.
+
+Известные ограничения corpus validation: «fully loadable» означает только отсутствие
+missing imports, не доказательство корректного поведения. Widget/variable_item_list/
+text_input/dialogs — следующие по весу кластеры в missing histogram.
+
 ## 12. Текущий проверенный vertical slice
 
 Состояние на 2026-12-08, валидировано end-to-end:

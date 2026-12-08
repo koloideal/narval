@@ -160,6 +160,12 @@ private:
     Result<void> thread_flags_set(ApiInvocation& invocation);
     Result<void> thread_flags_get(ApiInvocation& invocation);
     Result<void> thread_yield(ApiInvocation& invocation);
+    Result<void> ms_to_ticks(ApiInvocation& invocation);
+    Result<void> kernel_tick_frequency(ApiInvocation& invocation);
+    Result<void> thread_set_callback(ApiInvocation& invocation);
+    Result<void> thread_set_context(ApiInvocation& invocation);
+    Result<void> thread_set_stack_size(ApiInvocation& invocation);
+    Result<void> thread_flags_wait(ApiInvocation& invocation);
 
     HandleTable* handles_;
     GuestHeap* heap_;

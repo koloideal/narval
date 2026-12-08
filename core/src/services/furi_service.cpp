@@ -82,6 +82,12 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_thread_flags_set", &FuriService::thread_flags_set},
         {"furi_thread_flags_get", &FuriService::thread_flags_get},
         {"furi_thread_yield", &FuriService::thread_yield},
+        {"furi_ms_to_ticks", &FuriService::ms_to_ticks},
+        {"furi_kernel_get_tick_frequency", &FuriService::kernel_tick_frequency},
+        {"furi_thread_set_callback", &FuriService::thread_set_callback},
+        {"furi_thread_set_context", &FuriService::thread_set_context},
+        {"furi_thread_set_stack_size", &FuriService::thread_set_stack_size},
+        {"furi_thread_flags_wait", &FuriService::thread_flags_wait},
         {"furi_delay_ms", &FuriService::delay_ms},
         {"furi_delay_tick", &FuriService::delay_tick},
         {"furi_kernel_get_tick", &FuriService::kernel_get_tick},
@@ -970,6 +976,55 @@ Result<void> FuriService::thread_alloc_ex(ApiInvocation& invocation) {
         if(name) object->name = std::move(name.value());
     }
     invocation.set_result_u32(handles_->insert(object));
+    return Result<void>::success();
+}
+
+
+Result<void> FuriService::ms_to_ticks(ApiInvocation& invocation) {
+    auto ms = arg(invocation, 0);
+    invocation.set_result_u32(ms ? ms.value() : 0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::kernel_tick_frequency(ApiInvocation& invocation) {
+    invocation.set_result_u32(1000);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::thread_set_callback(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto entry = arg(invocation, 1);
+    if(!handle || !entry) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "set callback args"));
+    auto thread = handles_->get<ThreadObject>(handle.value());
+    if(thread) thread->entry = entry.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::thread_set_context(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto ctx = arg(invocation, 1);
+    if(!handle || !ctx) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "set context args"));
+    auto thread = handles_->get<ThreadObject>(handle.value());
+    if(thread) thread->context_arg = ctx.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::thread_set_stack_size(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto size = arg(invocation, 1);
+    if(!handle || !size) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "set stack args"));
+    auto thread = handles_->get<ThreadObject>(handle.value());
+    if(thread) thread->stack_size = size.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::thread_flags_wait(ApiInvocation& invocation) {
+    // Threads in Narval are cooperative: flags are never signalled externally,
+    // so a wait would deadlock. Return immediately with no flags.
+    invocation.set_result_u32(0);
     return Result<void>::success();
 }
 
