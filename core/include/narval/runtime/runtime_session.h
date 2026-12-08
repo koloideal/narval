@@ -60,7 +60,9 @@ public:
     Result<RuntimeSliceResult> run_slice(std::uint64_t max_instructions);
     Result<bool> pump_guest_work(std::uint64_t max_instructions);
     void set_guest_work_queue(GuestWorkQueue& queue);
-    Result<void> wake_blocked();
+    Result<void> wake_blocked(std::uint32_t result_override);
+    const std::optional<WaitDescriptor>& blocked_wait() const;
+    const CpuContext& main_context() const;
 
     const LoadedFapImage& image() const;
     GuestHeap& heap();
@@ -99,7 +101,7 @@ private:
     bool finished_ = false;
     bool blocked_ = false;
     bool failed_ = false;
-    WaitDescriptor blocked_wait_{};
+    std::optional<WaitDescriptor> blocked_wait_;
     std::uint32_t blocked_result_ = 0;
     std::string failure_diagnostic_;
 };

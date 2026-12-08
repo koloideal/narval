@@ -35,6 +35,9 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_timer_stop", &FuriService::timer_stop},
         {"furi_timer_is_running", &FuriService::timer_is_running},
         {"furi_timer_set_thread_priority", &FuriService::timer_set_thread_priority},
+        {"furi_delay_ms", &FuriService::delay_ms},
+        {"furi_delay_tick", &FuriService::delay_tick},
+        {"furi_kernel_get_tick", &FuriService::kernel_get_tick},
         {"furi_record_open", &FuriService::record_open},
         {"furi_record_close", &FuriService::record_close},
         {"furi_log_print_format", &FuriService::log_print_format},
@@ -99,6 +102,19 @@ Result<void> FuriService::mutex_acquire(ApiInvocation& invocation) {
     auto mutex = handles_->get<MutexObject>(handle.value());
     if(mutex == nullptr) {
         invocation.set_result_u32(status_parameter);
+    } else if(mutex->locked) {
+        auto timeout = arg(invocation, 1);
+        if(timeout && timeout.value() == 0) {
+            invocation.set_result_u32(status_timeout);
+        } else {
+            WaitDescriptor wait;
+            wait.reason = WaitReason::MutexLocked;
+            wait.object_handle = handle.value();
+            if(timeout && timeout.value() != wait_forever) {
+                wait.wake_tick = current_tick_ + timeout.value();
+            }
+            invocation.request_block(wait, status_timeout);
+        }
     } else {
         mutex->locked = true;
         invocation.set_result_u32(status_ok);
@@ -154,7 +170,18 @@ Result<void> FuriService::queue_put(ApiInvocation& invocation) {
         return Result<void>::success();
     }
     if(queue->messages.size() >= queue->capacity) {
-        invocation.set_result_u32(status_timeout);
+        auto timeout = arg(invocation, 2);
+        if(!timeout || timeout.value() == 0) {
+            invocation.set_result_u32(status_timeout);
+            return Result<void>::success();
+        }
+        WaitDescriptor wait;
+        wait.reason = WaitReason::MessageQueueFull;
+        wait.object_handle = handle.value();
+        if(timeout.value() != wait_forever) {
+            wait.wake_tick = current_tick_ + timeout.value();
+        }
+        invocation.request_block(wait, status_timeout);
         return Result<void>::success();
     }
     auto bytes = invocation.memory().read(GuestPtr{message_ptr.value()}, queue->message_size);
@@ -175,7 +202,18 @@ Result<void> FuriService::queue_get(ApiInvocation& invocation) {
         return Result<void>::success();
     }
     if(queue->messages.empty()) {
-        invocation.set_result_u32(status_timeout);
+        auto timeout = arg(invocation, 2);
+        if(!timeout || timeout.value() == 0) {
+            invocation.set_result_u32(status_timeout);
+            return Result<void>::success();
+        }
+        WaitDescriptor wait;
+        wait.reason = WaitReason::MessageQueueEmpty;
+        wait.object_handle = handle.value();
+        if(timeout.value() != wait_forever) {
+            wait.wake_tick = current_tick_ + timeout.value();
+        }
+        invocation.request_block(wait, status_timeout);
         return Result<void>::success();
     }
     auto written = invocation.memory().write(GuestPtr{message_ptr.value()}, queue->messages.front());
@@ -183,6 +221,98 @@ Result<void> FuriService::queue_get(ApiInvocation& invocation) {
     queue->messages.pop_front();
     invocation.set_result_u32(status_ok);
     return Result<void>::success();
+}
+
+Result<void> FuriService::delay_ms(ApiInvocation& invocation) {
+    auto milliseconds = arg(invocation, 0);
+    if(!milliseconds) return Result<void>::failure(milliseconds.error());
+    if(milliseconds.value() == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    WaitDescriptor wait;
+    wait.reason = WaitReason::Delay;
+    wait.wake_tick = current_tick_ + milliseconds.value();
+    invocation.request_block(wait, 0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::delay_tick(ApiInvocation& invocation) {
+    auto ticks = arg(invocation, 0);
+    if(!ticks) return Result<void>::failure(ticks.error());
+    if(ticks.value() == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    WaitDescriptor wait;
+    wait.reason = WaitReason::Delay;
+    wait.wake_tick = current_tick_ + ticks.value();
+    invocation.request_block(wait, 0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::kernel_get_tick(ApiInvocation& invocation) {
+    invocation.set_result_u64(current_tick_);
+    return Result<void>::success();
+}
+
+std::optional<std::uint32_t> FuriService::try_satisfy_wait(
+    const WaitDescriptor& wait,
+    const CpuContext& captured_context,
+    GuestMemory& memory) {
+    const bool timed_out = wait.wake_tick.has_value() &&
+        static_cast<std::int32_t>(current_tick_ - *wait.wake_tick) >= 0;
+
+    switch(wait.reason) {
+    case WaitReason::Delay:
+        if(timed_out) return status_ok;
+        return std::nullopt;
+
+    case WaitReason::MessageQueueEmpty: {
+        auto queue = handles_->get<MessageQueueObject>(wait.object_handle);
+        if(queue == nullptr) return status_timeout;
+        if(!queue->messages.empty()) {
+            const GuestPtr out_ptr{captured_context.r[1]};
+            auto written = memory.write(out_ptr, queue->messages.front());
+            if(!written) return status_timeout;
+            queue->messages.pop_front();
+            return status_ok;
+        }
+        if(timed_out) return status_timeout;
+        return std::nullopt;
+    }
+
+    case WaitReason::MessageQueueFull: {
+        auto queue = handles_->get<MessageQueueObject>(wait.object_handle);
+        if(queue == nullptr) return status_timeout;
+        if(queue->messages.size() < queue->capacity) {
+            const GuestPtr in_ptr{captured_context.r[1]};
+            auto bytes = memory.read(in_ptr, queue->message_size);
+            if(!bytes) return status_timeout;
+            queue->messages.push_back(std::move(bytes.value()));
+            return status_ok;
+        }
+        if(timed_out) return status_timeout;
+        return std::nullopt;
+    }
+
+    case WaitReason::MutexLocked: {
+        auto mutex = handles_->get<MutexObject>(wait.object_handle);
+        if(mutex == nullptr) return status_timeout;
+        if(!mutex->locked) {
+            mutex->locked = true;
+            return status_ok;
+        }
+        if(timed_out) return status_timeout;
+        return std::nullopt;
+    }
+
+    case WaitReason::SemaphoreUnavailable:
+    case WaitReason::ThreadJoin:
+        if(timed_out) return status_timeout;
+        return std::nullopt;
+    }
+    return std::nullopt;
 }
 
 Result<void> FuriService::timer_alloc(ApiInvocation& invocation) {

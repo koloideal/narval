@@ -142,9 +142,8 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
         return Result<RuntimeSliceResult>::failure(host_error(ErrorCode::InvalidArgument, "no FAP is loaded"));
     }
 
-    auto result = impl_->session->run_slice(max_instructions);
-    if(!result) return result;
-
+    // Guest callbacks run first: they are the producers that can satisfy a
+    // blocked main context (input events, timer expirations).
     for(std::size_t i = 0; i < impl_->options.work_items_per_pump; ++i) {
         auto pumped = impl_->session->pump_guest_work(impl_->options.callback_instruction_budget);
         if(!pumped) {
@@ -153,10 +152,39 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
         if(!pumped.value()) break;
     }
 
-    if(result.value().status == RuntimeSliceStatus::Finished && !impl_->final_return_value) {
-        impl_->final_return_value = result.value().return_value.value_or(0);
+    // Continuation completion: if the main context is blocked, check whether
+    // the wait is now satisfiable and resume it with the completion result.
+    if(impl_->session->blocked() && impl_->furi) {
+        const auto& wait = impl_->session->blocked_wait();
+        if(wait) {
+            auto satisfied = impl_->furi->try_satisfy_wait(
+                *wait,
+                impl_->session->main_context(),
+                impl_->engine->memory());
+            if(satisfied) {
+                auto woken = impl_->session->wake_blocked(*satisfied);
+                if(!woken) {
+                    return Result<RuntimeSliceResult>::failure(woken.error());
+                }
+            }
+        }
     }
-    return result;
+
+    RuntimeSliceResult result;
+    if(impl_->session->blocked()) {
+        result.status = RuntimeSliceStatus::Blocked;
+        result.wait = impl_->session->blocked_wait();
+        return Result<RuntimeSliceResult>::success(result);
+    }
+
+    auto executed = impl_->session->run_slice(max_instructions);
+    if(!executed) return executed;
+    result = executed.value();
+
+    if(result.status == RuntimeSliceStatus::Finished && !impl_->final_return_value) {
+        impl_->final_return_value = result.return_value.value_or(0);
+    }
+    return Result<RuntimeSliceResult>::success(result);
 }
 
 void RuntimeHost::advance_time(std::uint32_t milliseconds) {

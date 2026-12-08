@@ -34,6 +34,8 @@ const char* to_string(WaitReason reason) {
     switch(reason) {
     case WaitReason::MessageQueueEmpty:
         return "message-queue-empty";
+    case WaitReason::MessageQueueFull:
+        return "message-queue-full";
     case WaitReason::Delay:
         return "delay";
     case WaitReason::MutexLocked:

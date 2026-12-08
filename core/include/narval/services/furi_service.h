@@ -4,7 +4,11 @@
 #include <deque>
 #include <memory>
 #include <narval/api/api_dispatcher.h>
+#include <narval/cpu/cpu_context.h>
+#include <narval/memory/guest_memory.h>
 #include <narval/memory/handle_table.h>
+#include <narval/runtime/execution_context.h>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,6 +29,15 @@ public:
     void advance_ticks(std::uint32_t ticks);
     std::uint32_t current_tick() const;
     std::vector<FuriTimerExpiry> collect_expired_timers();
+
+    // Continuation completion: if the blocked wait can now be satisfied, performs
+    // the pending operation (consuming a message, acquiring a mutex, ...) and
+    // returns the API result code the guest should observe. Returns nullopt
+    // while the wait is still unsatisfied.
+    std::optional<std::uint32_t> try_satisfy_wait(
+        const WaitDescriptor& wait,
+        const CpuContext& captured_context,
+        GuestMemory& memory);
 
 private:
     struct MutexObject {
@@ -49,6 +62,7 @@ private:
     };
 
     static constexpr std::uint32_t status_ok = 0;
+    static constexpr std::uint32_t wait_forever = 0xFFFFFFFFu;
     static constexpr std::uint32_t status_timeout = static_cast<std::uint32_t>(-2);
     static constexpr std::uint32_t status_resource = static_cast<std::uint32_t>(-3);
     static constexpr std::uint32_t status_parameter = static_cast<std::uint32_t>(-4);
@@ -68,6 +82,9 @@ private:
     Result<void> timer_stop(ApiInvocation& invocation);
     Result<void> timer_is_running(ApiInvocation& invocation);
     Result<void> timer_set_thread_priority(ApiInvocation& invocation);
+    Result<void> delay_ms(ApiInvocation& invocation);
+    Result<void> delay_tick(ApiInvocation& invocation);
+    Result<void> kernel_get_tick(ApiInvocation& invocation);
     Result<void> record_open(ApiInvocation& invocation);
     Result<void> record_close(ApiInvocation& invocation);
     Result<void> log_print_format(ApiInvocation& invocation);

@@ -16,6 +16,7 @@
 #include <narval/runtime/runtime_session.h>
 #include <narval/services/furi_service.h>
 #include <narval/services/gui_service.h>
+#include <narval/application/runtime_host.h>
 #include <narval/services/input_hardware_service.h>
 #include <narval/runtime/guest_work_queue.h>
 #include <narval/services/libc_service.h>
@@ -343,82 +344,22 @@ void write_pbm(const narval::MonoFramebuffer& framebuffer, const std::string& pa
 int command_run(const std::string& path, bool trace) {
     try {
         const auto bytes = read_file(path);
-        auto engine_result = narval::UnicornCpuEngine::create();
-        if(!engine_result) {
-            std::cerr << "cpu error: " << engine_result.error().message << '\n';
+        auto host_result = narval::RuntimeHost::create();
+        if(!host_result) {
+            std::cerr << "cpu error: " << host_result.error().message << '\n';
             return 5;
         }
-        auto engine = std::move(engine_result.value());
+        auto host = std::move(host_result.value());
 
-        ApiCatalog catalog{ApiProfile{"empty-bootstrap", 0, 0}};
-        for(const char* gpio_name : {"gpio_button_up", "gpio_button_down", "gpio_button_right", "gpio_button_left", "gpio_button_ok", "gpio_button_back"}) {
-            narval::ApiSymbolDescription gpio;
-            gpio.name = gpio_name;
-            gpio.kind = narval::ApiSymbolKind::Variable;
-            gpio.availability = narval::ApiSymbolAvailability::Implemented;
-            gpio.backing_size = 8;
-            gpio.backing_alignment = 4;
-            (void)catalog.register_symbol(gpio);
-        }
-        narval::ApiDispatcher dispatcher;
-        dispatcher.set_fallback_handler([](narval::ApiInvocation& invocation) {
-            invocation.set_result_u32(0);
-            return narval::Result<void>::success();
-        });
-        if(trace) {
-            dispatcher.set_trace_sink([](const narval::ApiTraceEvent& event) {
-                std::cout << "api " << event.name
-                          << " r0=0x" << std::hex << event.register_args[0]
-                          << " r1=0x" << std::hex << event.register_args[1]
-                          << " r2=0x" << std::hex << event.register_args[2]
-                          << " r3=0x" << std::hex << event.register_args[3] << std::dec << '\n';
-            });
-        }
-
-        narval::FapLoadOptions load_options;
-        load_options.resolution_mode = ApiResolutionMode::Lenient;
-        auto session_result = narval::RuntimeSession::create(
+        auto loaded = host->load_fap(
             std::span<const std::byte>(bytes.data(), bytes.size()),
-            *engine,
-            engine->memory(),
-            catalog,
-            dispatcher,
-            load_options);
-        if(!session_result) {
-            std::cerr << "load error: " << session_result.error().message << '\n';
+            narval::ApiResolutionMode::Lenient);
+        if(!loaded) {
+            std::cerr << "load error: " << loaded.error().message << '\n';
             return 4;
         }
-        auto session = std::move(session_result.value());
-
-        narval::LibcService libc{session->heap()};
-        auto registered = libc.register_handlers(dispatcher);
-        if(!registered) {
-            std::cerr << "service error: " << registered.error().message << '\n';
-            return 5;
-        }
-
-        narval::HandleTable handles;
-        narval::FuriService furi{handles};
-        registered = furi.register_handlers(dispatcher);
-        if(!registered) {
-            std::cerr << "service error: " << registered.error().message << '\n';
-            return 5;
-        }
-
-        narval::GuestWorkQueue guest_work;
-        narval::GuiService gui{handles, guest_work};
-        registered = gui.register_handlers(dispatcher);
-        if(!registered) {
-            std::cerr << "service error: " << registered.error().message << '\n';
-            return 5;
-        }
-        session->set_guest_work_queue(guest_work);
-
-        narval::InputHardwareService input_hardware;
-        auto hardware_prepared = input_hardware.prepare(engine->memory(), session->image());
-        if(!hardware_prepared) {
-            std::cerr << "hardware error: " << hardware_prepared.error().message << '\n';
-            return 5;
+        if(trace) {
+            std::cout << "note: api trace is not wired through RuntimeHost yet\n";
         }
 
         std::cout << "Narval headless run: " << path << '\n';
@@ -427,19 +368,14 @@ int command_run(const std::string& path, bool trace) {
         for(int slice = 0; slice < 60; ++slice) {
             for(const auto& event : input_script) {
                 if(event.slice != slice) continue;
-                (void)input_hardware.set_button(
-                    engine->memory(),
-                    event.key,
-                    event.type == narval::InputType::Press ||
-                        event.type == narval::InputType::Long ||
-                        event.type == narval::InputType::Repeat);
-                auto injected = gui.inject_input(event.key, event.type);
+                auto injected = host->inject_input(event.key, event.type);
                 if(injected && injected.value()) {
                     std::cout << "input: slice " << slice << " key=" << static_cast<std::uint32_t>(event.key)
                               << " type=" << static_cast<std::uint32_t>(event.type) << '\n';
                 }
             }
-            auto run = session->run_slice(20000);
+
+            auto run = host->pump_once(20000);
             if(!run) {
                 std::cerr << "runtime error: " << run.error().message << '\n';
                 return 6;
@@ -451,39 +387,18 @@ int command_run(const std::string& path, bool trace) {
             if(run.value().return_value) std::cout << " return=" << *run.value().return_value;
             std::cout << '\n';
 
-            if(run.value().status == narval::RuntimeSliceStatus::Finished) {
+            host->advance_time(10);
+
+            if(host->finished()) {
                 std::cout << "finished, total instructions=" << total_instructions << '\n';
                 if(const char* framebuffer_out = std::getenv("NARVAL_FB_OUT")) {
-                    write_pbm(gui.framebuffer(), framebuffer_out);
+                    write_pbm(host->framebuffer(), framebuffer_out);
                 }
                 return 0;
-            }
-            if(run.value().status == narval::RuntimeSliceStatus::Blocked) {
-                std::cout << "blocked after total instructions=" << total_instructions << '\n';
-                return 0;
-            }
-
-            for(int work_index = 0; work_index < 8; ++work_index) {
-                auto pumped = session->pump_guest_work(50000);
-                if(!pumped) {
-                    std::cerr << "callback error: " << pumped.error().message << '\n';
-                    return 7;
-                }
-                if(!pumped.value()) break;
-            }
-
-            furi.advance_ticks(10);
-            for(const auto& expired : furi.collect_expired_timers()) {
-                narval::GuestWorkItem item;
-                item.function = narval::GuestPtr{expired.callback};
-                item.args = {expired.context, 0, 0, 0};
-                item.arg_count = 1;
-                item.debug_name = "furi-timer";
-                guest_work.push(std::move(item));
             }
         }
         if(const char* framebuffer_out = std::getenv("NARVAL_FB_OUT")) {
-            write_pbm(gui.framebuffer(), framebuffer_out);
+            write_pbm(host->framebuffer(), framebuffer_out);
             std::cout << "framebuffer written to " << framebuffer_out << '\n';
         }
         std::cout << "slice budget exhausted, total instructions=" << total_instructions << '\n';

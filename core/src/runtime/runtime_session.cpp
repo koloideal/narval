@@ -294,14 +294,23 @@ void RuntimeSession::set_guest_work_queue(GuestWorkQueue& queue) {
     work_queue_ = &queue;
 }
 
-Result<void> RuntimeSession::wake_blocked() {
+Result<void> RuntimeSession::wake_blocked(std::uint32_t result_override) {
     if(!blocked_) {
         return Result<void>::failure(runtime_error(ErrorCode::InvalidArgument, "runtime context is not blocked"));
     }
-    context_.r[0] = blocked_result_;
+    context_.r[0] = result_override;
     context_.pc = context_.lr;
     blocked_ = false;
+    blocked_wait_ = std::nullopt;
     return Result<void>::success();
+}
+
+const std::optional<WaitDescriptor>& RuntimeSession::blocked_wait() const {
+    return blocked_wait_;
+}
+
+const CpuContext& RuntimeSession::main_context() const {
+    return context_;
 }
 
 const LoadedFapImage& RuntimeSession::image() const {

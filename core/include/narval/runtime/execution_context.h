@@ -24,6 +24,7 @@ enum class ExecutionContextState {
 
 enum class WaitReason {
     MessageQueueEmpty,
+    MessageQueueFull,
     Delay,
     MutexLocked,
     SemaphoreUnavailable,
