@@ -1,0 +1,52 @@
+{
+  "buildFiles": [
+    "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a/_deps/unicorn-src/CMakeLists.txt",
+    "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/src/main/cpp/CMakeLists.txt"
+  ],
+  "cleanCommandsComponents": [
+    [
+      "/home/kolo/Android/Sdk/cmake/3.22.1/bin/ninja",
+      "-C",
+      "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a",
+      "clean"
+    ]
+  ],
+  "buildTargetsCommandComponents": [
+    "/home/kolo/Android/Sdk/cmake/3.22.1/bin/ninja",
+    "-C",
+    "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a",
+    "{LIST_OF_TARGETS_TO_BUILD}"
+  ],
+  "libraries": {
+    "narval_jni::@6890427a1f51a3e7e1df": {
+      "artifactName": "narval_jni",
+      "abi": "arm64-v8a",
+      "output": "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/build/intermediates/cxx/Debug/531mg5m3/obj/arm64-v8a/libnarval_jni.so",
+      "runtimeFiles": []
+    },
+    "narval_core::@6890427a1f51a3e7e1df": {
+      "artifactName": "narval_core",
+      "abi": "arm64-v8a",
+      "output": "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a/libnarval_core.a",
+      "runtimeFiles": []
+    },
+    "unicorn::@d074923d69941ee761ce": {
+      "artifactName": "unicorn",
+      "abi": "arm64-v8a",
+      "output": "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a/_deps/unicorn-build/libunicorn.a",
+      "runtimeFiles": []
+    },
+    "unicorn-common::@d074923d69941ee761ce": {
+      "artifactName": "unicorn-common",
+      "abi": "arm64-v8a",
+      "output": "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a/_deps/unicorn-build/libunicorn-common.a",
+      "runtimeFiles": []
+    },
+    "arm-softmmu::@d074923d69941ee761ce": {
+      "artifactName": "arm-softmmu",
+      "abi": "arm64-v8a",
+      "output": "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a/_deps/unicorn-build/libarm-softmmu.a",
+      "runtimeFiles": []
+    }
+  }
+}

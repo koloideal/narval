@@ -1,0 +1,65 @@
+{
+  "buildFiles": [
+    "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/x86_64/_deps/unicorn-src/CMakeLists.txt",
+    "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/src/main/cpp/CMakeLists.txt"
+  ],
+  "cleanCommandsComponents": [
+    [
+      "/home/kolo/Android/Sdk/cmake/3.22.1/bin/ninja",
+      "-C",
+      "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/x86_64",
+      "clean"
+    ]
+  ],
+  "buildTargetsCommandComponents": [
+    "/home/kolo/Android/Sdk/cmake/3.22.1/bin/ninja",
+    "-C",
+    "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/x86_64",
+    "{LIST_OF_TARGETS_TO_BUILD}"
+  ],
+  "libraries": {
+    "arm-softmmu::@d074923d69941ee761ce": {
+      "toolchain": "toolchain",
+      "abi": "x86_64",
+      "artifactName": "arm-softmmu",
+      "output": "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/x86_64/_deps/unicorn-build/libarm-softmmu.a"
+    },
+    "narval_core::@6890427a1f51a3e7e1df": {
+      "toolchain": "toolchain",
+      "abi": "x86_64",
+      "artifactName": "narval_core",
+      "output": "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/x86_64/libnarval_core.a"
+    },
+    "narval_jni::@6890427a1f51a3e7e1df": {
+      "toolchain": "toolchain",
+      "abi": "x86_64",
+      "artifactName": "narval_jni",
+      "output": "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/build/intermediates/cxx/Debug/531mg5m3/obj/x86_64/libnarval_jni.so",
+      "runtimeFiles": []
+    },
+    "unicorn::@d074923d69941ee761ce": {
+      "toolchain": "toolchain",
+      "abi": "x86_64",
+      "artifactName": "unicorn",
+      "output": "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/x86_64/_deps/unicorn-build/libunicorn.a"
+    },
+    "unicorn-common::@d074923d69941ee761ce": {
+      "toolchain": "toolchain",
+      "abi": "x86_64",
+      "artifactName": "unicorn-common",
+      "output": "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/x86_64/_deps/unicorn-build/libunicorn-common.a"
+    }
+  },
+  "toolchains": {
+    "toolchain": {
+      "cCompilerExecutable": "/home/kolo/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang.lld",
+      "cppCompilerExecutable": "/home/kolo/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++.lld"
+    }
+  },
+  "cFileExtensions": [
+    "c"
+  ],
+  "cppFileExtensions": [
+    "cpp"
+  ]
+}

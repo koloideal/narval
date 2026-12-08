@@ -1,0 +1,129 @@
+{
+	"configurations" : 
+	[
+		{
+			"directories" : 
+			[
+				{
+					"build" : ".",
+					"childIndexes" : 
+					[
+						1
+					],
+					"jsonFile" : "directory-.-Debug-f5ebdc15457944623624.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.10.0"
+					},
+					"projectIndex" : 0,
+					"source" : ".",
+					"targetIndexes" : 
+					[
+						1,
+						2
+					]
+				},
+				{
+					"build" : "_deps/unicorn-build",
+					"jsonFile" : "directory-_deps.unicorn-build-Debug-10bab899d98a5e20fd9c.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.5"
+					},
+					"parentIndex" : 0,
+					"projectIndex" : 1,
+					"source" : "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a/_deps/unicorn-src",
+					"targetIndexes" : 
+					[
+						0,
+						3,
+						4
+					]
+				}
+			],
+			"name" : "Debug",
+			"projects" : 
+			[
+				{
+					"childIndexes" : 
+					[
+						1
+					],
+					"directoryIndexes" : 
+					[
+						0
+					],
+					"name" : "narval_android",
+					"targetIndexes" : 
+					[
+						1,
+						2
+					]
+				},
+				{
+					"directoryIndexes" : 
+					[
+						1
+					],
+					"name" : "unicorn",
+					"parentIndex" : 0,
+					"targetIndexes" : 
+					[
+						0,
+						3,
+						4
+					]
+				}
+			],
+			"targets" : 
+			[
+				{
+					"directoryIndex" : 1,
+					"id" : "arm-softmmu::@d074923d69941ee761ce",
+					"jsonFile" : "target-arm-softmmu-Debug-e5a3f684c8c33f878374.json",
+					"name" : "arm-softmmu",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "narval_core::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-narval_core-Debug-678220bd05d952ae9b53.json",
+					"name" : "narval_core",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "narval_jni::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-narval_jni-Debug-2315ca7e51a015b30b88.json",
+					"name" : "narval_jni",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 1,
+					"id" : "unicorn::@d074923d69941ee761ce",
+					"jsonFile" : "target-unicorn-Debug-38aa95bd9ddabfcee4de.json",
+					"name" : "unicorn",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 1,
+					"id" : "unicorn-common::@d074923d69941ee761ce",
+					"jsonFile" : "target-unicorn-common-Debug-dbf05b31710a2ebacc1b.json",
+					"name" : "unicorn-common",
+					"projectIndex" : 1
+				}
+			]
+		}
+	],
+	"kind" : "codemodel",
+	"paths" : 
+	{
+		"build" : "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/.cxx/Debug/531mg5m3/arm64-v8a",
+		"source" : "/home/kolo/Programming_Projects/Component_Projects/narval/android/app/src/main/cpp"
+	},
+	"version" : 
+	{
+		"major" : 2,
+		"minor" : 3
+	}
+}

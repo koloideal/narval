@@ -1,0 +1,171 @@
+#include <jni.h>
+
+#include <atomic>
+#include <chrono>
+#include <memory>
+#include <mutex>
+#include <narval/application/runtime_host.h>
+#include <narval/services/gui_service.h>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+struct RuntimeEntry {
+    std::unique_ptr<narval::RuntimeHost> host;
+    std::mutex mutex;
+    std::thread thread;
+    std::atomic<bool> running{false};
+    std::atomic<bool> stop_requested{false};
+    std::string load_error;
+};
+
+std::mutex registry_mutex;
+std::unordered_map<jlong, std::shared_ptr<RuntimeEntry>> registry;
+jlong next_handle = 1;
+
+std::shared_ptr<RuntimeEntry> find(jlong handle) {
+    std::lock_guard lock(registry_mutex);
+    auto it = registry.find(handle);
+    return it == registry.end() ? nullptr : it->second;
+}
+
+void runtime_loop(std::shared_ptr<RuntimeEntry> entry) {
+    using clock = std::chrono::steady_clock;
+    auto last = clock::now();
+    while(!entry->stop_requested.load()) {
+        {
+            std::lock_guard lock(entry->mutex);
+            if(entry->host->finished()) break;
+            auto result = entry->host->pump_once(4000);
+            if(!result) break;
+            const auto now = clock::now();
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - last);
+            last = now;
+            entry->host->advance_time(static_cast<std::uint32_t>(elapsed.count()) + 1);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    entry->running.store(false);
+}
+
+} // namespace
+
+extern "C" {
+
+JNIEXPORT jlong JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeCreate(JNIEnv*, jobject) {
+    auto host_result = narval::RuntimeHost::create();
+    if(!host_result) return 0;
+    auto entry = std::make_shared<RuntimeEntry>();
+    entry->host = std::move(host_result.value());
+    std::lock_guard lock(registry_mutex);
+    const jlong handle = next_handle++;
+    registry[handle] = entry;
+    return handle;
+}
+
+JNIEXPORT jstring JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeLoadFap(
+    JNIEnv* env,
+    jobject,
+    jlong handle,
+    jbyteArray fap_bytes) {
+    auto entry = find(handle);
+    if(!entry) return env->NewStringUTF("invalid runtime handle");
+
+    const jsize length = env->GetArrayLength(fap_bytes);
+    std::vector<std::byte> bytes(static_cast<std::size_t>(length));
+    env->GetByteArrayRegion(fap_bytes, 0, length, reinterpret_cast<jbyte*>(bytes.data()));
+
+    std::lock_guard lock(entry->mutex);
+    auto loaded = entry->host->load_fap(bytes, narval::ApiResolutionMode::Lenient);
+    if(!loaded) {
+        return env->NewStringUTF(loaded.error().message.c_str());
+    }
+    return nullptr;
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeStart(
+    JNIEnv*,
+    jobject,
+    jlong handle) {
+    auto entry = find(handle);
+    if(!entry || !entry->host->loaded() || entry->running.load()) return JNI_FALSE;
+    entry->stop_requested.store(false);
+    entry->running.store(true);
+    entry->thread = std::thread(runtime_loop, entry);
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeStop(JNIEnv*, jobject, jlong handle) {
+    auto entry = find(handle);
+    if(!entry) return;
+    entry->stop_requested.store(true);
+    if(entry->thread.joinable()) entry->thread.join();
+}
+
+JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeDestroy(JNIEnv*, jobject, jlong handle) {
+    std::shared_ptr<RuntimeEntry> entry;
+    {
+        std::lock_guard lock(registry_mutex);
+        auto it = registry.find(handle);
+        if(it == registry.end()) return;
+        entry = it->second;
+        registry.erase(it);
+    }
+    entry->stop_requested.store(true);
+    if(entry->thread.joinable()) entry->thread.join();
+}
+
+JNIEXPORT jintArray JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeFramebuffer(
+    JNIEnv* env,
+    jobject,
+    jlong handle) {
+    auto entry = find(handle);
+    if(!entry) return nullptr;
+
+    constexpr jint width = 128;
+    constexpr jint height = 64;
+    jintArray pixels = env->NewIntArray(width * height);
+    if(pixels == nullptr) return nullptr;
+
+    std::vector<jint> buffer(static_cast<std::size_t>(width * height));
+    {
+        std::lock_guard lock(entry->mutex);
+        const auto& framebuffer = entry->host->framebuffer();
+        for(jint y = 0; y < height; ++y) {
+            for(jint x = 0; x < width; ++x) {
+                buffer[static_cast<std::size_t>(y * width + x)] =
+                    framebuffer.pixel(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y)) ? 1 : 0;
+            }
+        }
+    }
+    env->SetIntArrayRegion(pixels, 0, width * height, buffer.data());
+    return pixels;
+}
+
+JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeInjectInput(
+    JNIEnv*,
+    jobject,
+    jlong handle,
+    jint key,
+    jint type) {
+    auto entry = find(handle);
+    if(!entry) return;
+    std::lock_guard lock(entry->mutex);
+    (void)entry->host->inject_input(
+        static_cast<narval::InputKey>(key),
+        static_cast<narval::InputType>(type));
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeIsFinished(
+    JNIEnv*,
+    jobject,
+    jlong handle) {
+    auto entry = find(handle);
+    if(!entry) return JNI_TRUE;
+    std::lock_guard lock(entry->mutex);
+    return entry->host->finished() ? JNI_TRUE : JNI_FALSE;
+}
+
+} // extern "C"

@@ -1,0 +1,1 @@
+/home/kolo/Programming_Projects/Component_Projects/narval/android/app/build/intermediates/cxx/Debug/531mg5m3/obj/x86_64
