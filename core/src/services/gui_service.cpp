@@ -313,6 +313,12 @@ Result<void> GuiService::view_port_draw_callback_set(ApiInvocation& invocation) 
     if(!context) return Result<void>::failure(context.error());
     view_port.value()->draw_callback = callback.value();
     view_port.value()->draw_context = context.value();
+    // Applications frequently attach the viewport before installing the draw
+    // callback, and the firmware gui thread repaints continuously once
+    // anything requests it; without a nudge here the first frame only appears
+    // after the app's first explicit update, which timer-driven apps may
+    // defer arbitrarily long.
+    enqueue_view_port_draw(view_port.value());
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
