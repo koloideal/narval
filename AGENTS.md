@@ -421,6 +421,20 @@ ctest --test-dir build/debug --output-on-failure
 проверки. Для C++ изменений желательно держать код совместимым с ASan/UBSan отдельной debug-сборкой.
 
 
+## 12.5 Loader facts, подтверждённые валидацией
+
+- Thumb-2 BL/BLX имеют дальность ±16 МБ. API-thunks на 0x60000000 недостижимы из .text
+  напрямую: relocation applier владеет veneer pool (page-aligned сразу за loaded image).
+  Out-of-range ветвления retarget'ятся на synthesized `ldr.w pc, [pc]` + literal стабы,
+  literal хранит target с Thumb bit для interworking. Это поведение настоящих линкеров,
+  не хак.
+- R_ARM_TLS_LDO32 (type 42) встречается в ~9% корпуса (newlib TLS errno). Применяется
+  как ABS32-приближение с zero TLS base — документированная approximation до появления
+  thread pointer emulation. Приложения с TLS-dependent корректностью errno могут
+  отличаться по поведению от железа.
+- Официальный Flipper loader поддерживает только 6 типов relocations и НЕ поддерживает
+  MOVW/MOVT/veneers — Narval осознанно шире официального loader'а.
+
 ## 13. Corpus validation (2025-12)
 
 Статический анализ 1010 реальных FAP (`tools/corpus_compat.py`):
