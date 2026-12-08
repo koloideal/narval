@@ -25,10 +25,14 @@ GuestMemory& ApiInvocation::memory() {
 }
 
 Result<std::uint32_t> ApiInvocation::arg32(std::size_t index) const {
-    if(index < cpu_->r.size()) {
+    // AAPCS: only r0-r3 carry integer arguments. Arguments 5+ are always
+    // passed on the guest stack at [sp], [sp+4], ..., no matter what the
+    // remaining registers happen to contain.
+    constexpr std::size_t argument_register_count = 4;
+    if(index < argument_register_count) {
         return Result<std::uint32_t>::success(cpu_->r[index]);
     }
-    const std::size_t stack_index = index - cpu_->r.size();
+    const std::size_t stack_index = index - argument_register_count;
     if(stack_index > (0xffffffffu / 4u)) {
         return Result<std::uint32_t>::failure(Error::make(ErrorCode::OutOfBounds, "API argument index overflows guest stack"));
     }

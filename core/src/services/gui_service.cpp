@@ -280,10 +280,21 @@ Result<void> GuiService::canvas_set_font(ApiInvocation& invocation) {
 }
 
 void GuiService::set_canvas_pixel(CanvasObject& canvas, std::int32_t x, std::int32_t y) {
-    if(canvas.orientation == 2) {
+    // Mirrors u8g2 rotation used by official canvas_set_orientation:
+    //   Horizontal(0)=R0, HorizontalFlip(1)=R2, Vertical(2)=R3, VerticalFlip(3)=R1.
+    switch(canvas.orientation) {
+    case 1:
+        canvas.framebuffer->set_pixel(127 - x, 63 - y, canvas.color);
+        break;
+    case 2:
+        canvas.framebuffer->set_pixel(y, 63 - x, canvas.color);
+        break;
+    case 3:
         canvas.framebuffer->set_pixel(127 - y, x, canvas.color);
-    } else {
+        break;
+    default:
         canvas.framebuffer->set_pixel(x, y, canvas.color);
+        break;
     }
 }
 

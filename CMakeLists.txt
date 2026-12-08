@@ -89,6 +89,7 @@ if(BUILD_TESTING)
     add_executable(narval_core_tests
         tests/test_api_catalog.cpp
         tests/test_api_import_layout.cpp
+        tests/test_api_invocation.cpp
         tests/test_elf_loader.cpp
         tests/test_fast_relocations.cpp
         tests/test_guest_heap.cpp
