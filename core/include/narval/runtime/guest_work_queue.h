@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <narval/domain/guest_ptr.h>
 #include <functional>
@@ -11,6 +12,14 @@
 #include <vector>
 
 namespace narval {
+
+// Completion cell for guest callbacks whose return value matters to the
+// host runtime (input consumed flags, navigation decisions). Written by the
+// session when the callback finishes.
+struct CallbackResult {
+    bool done = false;
+    std::uint32_t r0 = 0;
+};
 
 struct GuestWorkItem {
     // Argument value substituted with the guest address of stack_payload at invocation time.
@@ -24,6 +33,7 @@ struct GuestWorkItem {
     // Host-side hook executed immediately before the guest invocation, e.g.
     // to reset per-frame rendering state at dispatch time rather than enqueue time.
     std::function<void()> prepare;
+    std::shared_ptr<CallbackResult> result;
 };
 
 class GuestWorkQueue {

@@ -79,8 +79,8 @@ const std::array<std::byte, MonoFramebuffer::byte_size>& MonoFramebuffer::bytes(
     return bytes_;
 }
 
-GuiService::GuiService(HandleTable& handles, GuestWorkQueue& work_queue)
-    : handles_(&handles), work_queue_(&work_queue) {
+GuiService::GuiService(HandleTable& handles, GuestWorkQueue& work_queue, GuestHeap& heap)
+    : handles_(&handles), work_queue_(&work_queue), heap_(&heap) {
     auto canvas = std::make_shared<CanvasObject>();
     canvas->framebuffer = &framebuffer_;
     canvas_handle_ = handles.insert(canvas);
@@ -106,6 +106,28 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"canvas_draw_line", &GuiService::canvas_draw_line},
         {"canvas_draw_str", &GuiService::canvas_draw_str},
         {"canvas_draw_str_aligned", &GuiService::canvas_draw_str_aligned},
+        {"view_alloc", &GuiService::view_alloc},
+        {"view_free", &GuiService::view_free},
+        {"view_set_draw_callback", &GuiService::view_set_draw_callback},
+        {"view_set_input_callback", &GuiService::view_set_input_callback},
+        {"view_set_context", &GuiService::view_set_context},
+        {"view_allocate_model", &GuiService::view_allocate_model},
+        {"view_get_model", &GuiService::view_get_model},
+        {"view_commit_model", &GuiService::view_commit_model},
+        {"view_set_orientation", &GuiService::view_set_orientation},
+        {"view_dispatcher_alloc", &GuiService::view_dispatcher_alloc},
+        {"view_dispatcher_free", &GuiService::view_dispatcher_free},
+        {"view_dispatcher_attach_to_gui", &GuiService::view_dispatcher_attach_to_gui},
+        {"view_dispatcher_add_view", &GuiService::view_dispatcher_add_view},
+        {"view_dispatcher_remove_view", &GuiService::view_dispatcher_remove_view},
+        {"view_dispatcher_switch_to_view", &GuiService::view_dispatcher_switch_to_view},
+        {"view_dispatcher_run", &GuiService::view_dispatcher_run},
+        {"view_dispatcher_stop", &GuiService::view_dispatcher_stop},
+        {"view_dispatcher_set_event_callback_context", &GuiService::view_dispatcher_set_event_callback_context},
+        {"view_dispatcher_set_navigation_event_callback", &GuiService::view_dispatcher_set_navigation_event_callback},
+        {"view_dispatcher_set_custom_event_callback", &GuiService::view_dispatcher_set_custom_event_callback},
+        {"view_dispatcher_set_input_event_callback", &GuiService::view_dispatcher_set_input_event_callback},
+        {"view_dispatcher_send_custom_event", &GuiService::view_dispatcher_send_custom_event},
         {"canvas_draw_icon", &GuiService::canvas_draw_icon},
         {"canvas_clear", &GuiService::canvas_clear},
         {"canvas_commit", &GuiService::canvas_commit},
@@ -203,6 +225,36 @@ Result<void> GuiService::view_port_input_callback_set(ApiInvocation& invocation)
 }
 
 Result<bool> GuiService::inject_input(InputKey key, InputType type) {
+    if(auto dispatcher = active_dispatcher()) {
+        auto view_it = dispatcher->views.find(dispatcher->current_view);
+        if(view_it != dispatcher->views.end()) {
+            auto view = handles_->get<ViewObject>(view_it->second);
+            if(view && view->input_callback != 0) {
+                std::vector<std::byte> payload(8, std::byte{0});
+                const std::uint32_t sequence = input_sequence_++;
+                for(std::size_t i = 0; i < 4; ++i) {
+                    payload[i] = static_cast<std::byte>((sequence >> (i * 8u)) & 0xffu);
+                }
+                payload[4] = static_cast<std::byte>(static_cast<std::uint32_t>(key) & 0xffu);
+                payload[5] = static_cast<std::byte>(static_cast<std::uint32_t>(type) & 0xffu);
+
+                GuestWorkItem item;
+                item.function = GuestPtr{view->input_callback};
+                item.args = {GuestWorkItem::payload_arg_marker, view->context, 0, 0};
+                item.arg_count = 2;
+                item.stack_payload = std::move(payload);
+                item.debug_name = "view-input";
+                item.result = std::make_shared<CallbackResult>();
+                // Remember which key/type this result belongs to: encode in args spare slot
+                item.args[2] = static_cast<std::uint32_t>(key);
+                item.args[3] = static_cast<std::uint32_t>(type);
+                input_result_meta_[item.result.get()] = {key, type, attached_dispatcher_};
+                pending_input_results_.push_back(item.result);
+                work_queue_->push(std::move(item));
+                return Result<bool>::success(true);
+            }
+        }
+    }
     auto view_port = handles_->get<ViewPortObject>(active_input_viewport_);
     if(view_port == nullptr || view_port->input_callback == 0 || !view_port->enabled) {
         return Result<bool>::success(false);
@@ -583,6 +635,368 @@ Result<void> GuiService::canvas_draw_xbm(ApiInvocation& invocation) {
 
 Result<void> GuiService::canvas_glyph_width(ApiInvocation& invocation) {
     invocation.set_result_u32(6);
+    return Result<void>::success();
+}
+
+
+std::shared_ptr<GuiService::ViewDispatcherObject> GuiService::active_dispatcher() {
+    if(attached_dispatcher_ == 0) return nullptr;
+    auto dispatcher = handles_->get<ViewDispatcherObject>(attached_dispatcher_);
+    if(dispatcher == nullptr || !dispatcher->attached) return nullptr;
+    return dispatcher;
+}
+
+void GuiService::push_active_view_draw() {
+    auto dispatcher = active_dispatcher();
+    if(!dispatcher) return;
+    auto view_it = dispatcher->views.find(dispatcher->current_view);
+    if(view_it == dispatcher->views.end()) return;
+    auto view = handles_->get<ViewObject>(view_it->second);
+    if(!view || view->draw_callback == 0) return;
+    if(!work_queue_->empty()) return;
+
+    const std::uint32_t orientation = view->orientation;
+    GuestWorkItem item;
+    item.function = GuestPtr{view->draw_callback};
+    item.args = {canvas_handle_, view->model_ptr, 0, 0};
+    item.arg_count = 2;
+    item.debug_name = "view-draw";
+    item.prepare = [this, orientation]() {
+        framebuffer_.clear();
+        if(auto canvas = handles_->get<CanvasObject>(canvas_handle_)) {
+            canvas->orientation = orientation;
+        }
+    };
+    work_queue_->push(std::move(item));
+}
+
+void GuiService::pump_redraw() {
+    auto dispatcher = active_dispatcher();
+    if(!dispatcher || !dispatcher->running) return;
+    if(!dispatcher->redraw_pending) return;
+    if(work_queue_->size() > 0) return;
+    push_active_view_draw();
+    dispatcher->redraw_pending = false;
+}
+
+void GuiService::process_callback_results() {
+    // Input consumed semantics: an unconsumed Back input falls through to the
+    // navigation callback; anything else is dropped.
+    for(auto it = pending_input_results_.begin(); it != pending_input_results_.end();) {
+        auto& result = *it;
+        if(!result->done) {
+            ++it;
+            continue;
+        }
+        const auto meta_it = input_result_meta_.find(result.get());
+        const bool consumed = result->r0 != 0;
+        if(meta_it != input_result_meta_.end()) {
+            const auto [key, type, dispatcher_handle] = meta_it->second;
+            auto dispatcher = handles_->get<ViewDispatcherObject>(dispatcher_handle);
+            if(dispatcher) dispatcher->redraw_pending = true;
+            if(!consumed && dispatcher &&
+               key == InputKey::Back &&
+               (type == InputType::Short || type == InputType::Press)) {
+                if(dispatcher->navigation_callback != 0) {
+                    GuestWorkItem nav;
+                    nav.function = GuestPtr{dispatcher->navigation_callback};
+                    nav.args = {dispatcher->event_context, 0, 0, 0};
+                    nav.arg_count = 1;
+                    nav.debug_name = "view-navigation";
+                    nav.result = std::make_shared<CallbackResult>();
+                    navigation_result_meta_[nav.result.get()] = dispatcher_handle;
+                    pending_navigation_results_.push_back(nav.result);
+                    work_queue_->push(std::move(nav));
+                } else {
+                    dispatcher->should_exit = true;
+                }
+            }
+            input_result_meta_.erase(meta_it);
+        }
+        it = pending_input_results_.erase(it);
+    }
+
+    for(auto it = pending_navigation_results_.begin(); it != pending_navigation_results_.end();) {
+        auto& result = *it;
+        if(!result->done) {
+            ++it;
+            continue;
+        }
+        const auto meta_it = navigation_result_meta_.find(result.get());
+        if(meta_it != navigation_result_meta_.end()) {
+            auto dispatcher = handles_->get<ViewDispatcherObject>(meta_it->second);
+            if(dispatcher) {
+                dispatcher->redraw_pending = true;
+                // Navigation callback returns bool: false means leave the app.
+                if(result->r0 == 0) dispatcher->should_exit = true;
+            }
+            navigation_result_meta_.erase(meta_it);
+        }
+        it = pending_navigation_results_.erase(it);
+    }
+}
+
+std::optional<std::uint32_t> GuiService::try_satisfy_wait(const WaitDescriptor& wait) {
+    if(wait.reason != WaitReason::ViewDispatcherRun) return std::nullopt;
+    auto dispatcher = handles_->get<ViewDispatcherObject>(wait.object_handle);
+    if(dispatcher == nullptr) return 0;
+    if(dispatcher->should_exit) return 0;
+    return std::nullopt;
+}
+
+Result<void> GuiService::view_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<ViewObject>()));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto view = handles_->get<ViewObject>(handle.value());
+    if(view && view->model_ptr != 0) (void)heap_->free(GuestPtr{view->model_ptr});
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_set_draw_callback(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto view = handles_->get<ViewObject>(handle.value());
+    if(!view) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view handle"));
+    auto callback = arg(invocation, 1);
+    if(!callback) return Result<void>::failure(callback.error());
+    view->draw_callback = callback.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_set_input_callback(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto view = handles_->get<ViewObject>(handle.value());
+    if(!view) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view handle"));
+    auto callback = arg(invocation, 1);
+    if(!callback) return Result<void>::failure(callback.error());
+    view->input_callback = callback.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_set_context(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto view = handles_->get<ViewObject>(handle.value());
+    if(!view) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view handle"));
+    auto context = arg(invocation, 1);
+    if(!context) return Result<void>::failure(context.error());
+    view->context = context.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_allocate_model(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto view = handles_->get<ViewObject>(handle.value());
+    if(!view) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view handle"));
+    auto size = arg(invocation, 2);
+    if(!size) return Result<void>::failure(size.error());
+    if(view->model_ptr != 0) (void)heap_->free(GuestPtr{view->model_ptr});
+    auto allocation = heap_->allocate(std::max<std::uint32_t>(size.value(), 1), 4);
+    if(!allocation) return Result<void>::failure(allocation.error());
+    view->model_ptr = allocation.value().value;
+    view->model_size = size.value();
+    std::vector<std::byte> zeroes(size.value(), std::byte{0});
+    (void)invocation.memory().write(allocation.value(), zeroes);
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_get_model(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto view = handles_->get<ViewObject>(handle.value());
+    if(!view) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view handle"));
+    invocation.set_result_u32(view->model_ptr);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_commit_model(ApiInvocation& invocation) {
+    if(auto dispatcher = active_dispatcher()) {
+        dispatcher->redraw_pending = true;
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_set_orientation(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto view = handles_->get<ViewObject>(handle.value());
+    if(!view) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view handle"));
+    auto orientation = arg(invocation, 1);
+    if(!orientation) return Result<void>::failure(orientation.error());
+    view->orientation = orientation.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_dispatcher_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<ViewDispatcherObject>()));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_dispatcher_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    if(attached_dispatcher_ == handle.value()) attached_dispatcher_ = 0;
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_dispatcher_attach_to_gui(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto dispatcher = handles_->get<ViewDispatcherObject>(handle.value());
+    if(!dispatcher) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view dispatcher"));
+    dispatcher->attached = true;
+    attached_dispatcher_ = handle.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_dispatcher_add_view(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto dispatcher = handles_->get<ViewDispatcherObject>(handle.value());
+    if(!dispatcher) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view dispatcher"));
+    auto view_id = arg(invocation, 1);
+    auto view_handle = arg(invocation, 2);
+    if(!view_id || !view_handle) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "add view args"));
+    dispatcher->views[view_id.value()] = view_handle.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_dispatcher_remove_view(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto dispatcher = handles_->get<ViewDispatcherObject>(handle.value());
+    if(!dispatcher) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view dispatcher"));
+    auto view_id = arg(invocation, 1);
+    if(!view_id) return Result<void>::failure(view_id.error());
+    dispatcher->views.erase(view_id.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_dispatcher_switch_to_view(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto dispatcher = handles_->get<ViewDispatcherObject>(handle.value());
+    if(!dispatcher) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view dispatcher"));
+    auto view_id = arg(invocation, 1);
+    if(!view_id) return Result<void>::failure(view_id.error());
+    dispatcher->current_view = view_id.value();
+    dispatcher->redraw_pending = true;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_dispatcher_run(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto dispatcher = handles_->get<ViewDispatcherObject>(handle.value());
+    if(!dispatcher) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view dispatcher"));
+    dispatcher->running = true;
+    dispatcher->redraw_pending = true;
+    if(dispatcher->should_exit) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    WaitDescriptor wait;
+    wait.reason = WaitReason::ViewDispatcherRun;
+    wait.object_handle = handle.value();
+    invocation.request_block(wait, 0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_dispatcher_stop(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto dispatcher = handles_->get<ViewDispatcherObject>(handle.value());
+    if(!dispatcher) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view dispatcher"));
+    dispatcher->should_exit = true;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_dispatcher_set_event_callback_context(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto dispatcher = handles_->get<ViewDispatcherObject>(handle.value());
+    if(!dispatcher) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view dispatcher"));
+    auto context = arg(invocation, 1);
+    if(!context) return Result<void>::failure(context.error());
+    dispatcher->event_context = context.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_dispatcher_set_navigation_event_callback(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto dispatcher = handles_->get<ViewDispatcherObject>(handle.value());
+    if(!dispatcher) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view dispatcher"));
+    auto callback = arg(invocation, 1);
+    if(!callback) return Result<void>::failure(callback.error());
+    dispatcher->navigation_callback = callback.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_dispatcher_set_custom_event_callback(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto dispatcher = handles_->get<ViewDispatcherObject>(handle.value());
+    if(!dispatcher) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view dispatcher"));
+    auto callback = arg(invocation, 1);
+    if(!callback) return Result<void>::failure(callback.error());
+    dispatcher->custom_callback = callback.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_dispatcher_set_input_event_callback(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto dispatcher = handles_->get<ViewDispatcherObject>(handle.value());
+    if(!dispatcher) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view dispatcher"));
+    auto callback = arg(invocation, 1);
+    if(!callback) return Result<void>::failure(callback.error());
+    dispatcher->input_callback = callback.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_dispatcher_send_custom_event(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto dispatcher = handles_->get<ViewDispatcherObject>(handle.value());
+    if(!dispatcher) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view dispatcher"));
+    auto event = arg(invocation, 1);
+    if(!event) return Result<void>::failure(event.error());
+    if(dispatcher->custom_callback != 0) {
+        GuestWorkItem item;
+        item.function = GuestPtr{dispatcher->custom_callback};
+        item.args = {event.value(), dispatcher->event_context, 0, 0};
+        item.arg_count = 2;
+        item.debug_name = "view-custom-event";
+        work_queue_->push(std::move(item));
+    }
+    invocation.set_result_u32(0);
     return Result<void>::success();
 }
 

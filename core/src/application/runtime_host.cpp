@@ -119,7 +119,7 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
     auto furi_registered = impl_->furi->register_handlers(impl_->dispatcher);
     if(!furi_registered) return furi_registered;
 
-    impl_->gui = std::make_unique<GuiService>(impl_->handles, impl_->work_queue);
+    impl_->gui = std::make_unique<GuiService>(impl_->handles, impl_->work_queue, impl_->session->heap());
     auto gui_registered = impl_->gui->register_handlers(impl_->dispatcher);
     if(!gui_registered) return gui_registered;
 
@@ -174,6 +174,12 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
         if(!pumped.value()) break;
     }
 
+    // Input/navigation callback results drive the view dispatcher state
+    // machine before any wait satisfaction is evaluated.
+    if(impl_->gui) {
+        impl_->gui->process_callback_results();
+    }
+
     // Continuation completion: if the main context is blocked, check whether
     // the wait is now satisfiable and resume it with the completion result.
     if(impl_->session->blocked() && impl_->furi) {
@@ -183,6 +189,9 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
                 *wait,
                 impl_->session->main_context(),
                 impl_->engine->memory());
+            if(!satisfied && impl_->gui) {
+                satisfied = impl_->gui->try_satisfy_wait(*wait);
+            }
             if(satisfied) {
                 auto woken = impl_->session->wake_blocked(*satisfied);
                 if(!woken) {
@@ -202,6 +211,11 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
     auto executed = impl_->session->run_slice(max_instructions);
     if(!executed) return executed;
     result = executed.value();
+
+    if(impl_->gui) {
+        impl_->gui->process_callback_results();
+        impl_->gui->pump_redraw();
+    }
 
     if(result.status == RuntimeSliceStatus::Finished && !impl_->final_return_value) {
         impl_->final_return_value = result.return_value.value_or(0);

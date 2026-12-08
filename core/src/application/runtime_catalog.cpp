@@ -55,7 +55,7 @@ Result<ApiCatalog> build_runtime_catalog() {
     registered = furi.register_handlers(dispatcher);
     if(!registered) return Result<ApiCatalog>::failure(registered.error());
 
-    GuiService gui{handles, work_queue};
+    GuiService gui{handles, work_queue, heap};
     registered = gui.register_handlers(dispatcher);
     if(!registered) return Result<ApiCatalog>::failure(registered.error());
 

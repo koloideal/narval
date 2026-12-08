@@ -287,6 +287,10 @@ Result<bool> RuntimeSession::pump_guest_work(std::uint64_t max_instructions) {
             ErrorCode::Unsupported,
             "blocking guest callback execution is not supported: " + item->debug_name));
     }
+    if(item->result) {
+        item->result->done = true;
+        item->result->r0 = callback_context.r[0];
+    }
     return Result<bool>::success(true);
 }
 

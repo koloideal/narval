@@ -29,6 +29,7 @@ enum class WaitReason {
     MutexLocked,
     SemaphoreUnavailable,
     ThreadJoin,
+    ViewDispatcherRun,
 };
 
 struct WaitDescriptor {

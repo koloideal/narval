@@ -44,6 +44,8 @@ const char* to_string(WaitReason reason) {
         return "semaphore-unavailable";
     case WaitReason::ThreadJoin:
         return "thread-join";
+    case WaitReason::ViewDispatcherRun:
+        return "view-dispatcher-run";
     }
     return "unknown";
 }

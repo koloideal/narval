@@ -3,10 +3,14 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <narval/api/api_dispatcher.h>
 #include <narval/domain/input_types.h>
+#include <narval/memory/guest_heap.h>
 #include <narval/memory/handle_table.h>
+#include <narval/runtime/execution_context.h>
 #include <narval/runtime/guest_work_queue.h>
+#include <map>
 #include <vector>
 
 namespace narval {
@@ -29,12 +33,21 @@ private:
 
 class GuiService {
 public:
-    GuiService(HandleTable& handles, GuestWorkQueue& work_queue);
+    GuiService(HandleTable& handles, GuestWorkQueue& work_queue, GuestHeap& heap);
 
     Result<void> register_handlers(ApiDispatcher& dispatcher);
     Result<bool> inject_input(InputKey key, InputType type);
     MonoFramebuffer& framebuffer();
     const MonoFramebuffer& framebuffer() const;
+
+    // Post-pump continuation processing: inspects finished input/navigation
+    // callback results and drives the navigation/exit state machine.
+    void process_callback_results();
+    // Pushes a redraw work item for the active dispatcher view when dirty.
+    void pump_redraw();
+    // Wait completion for view_dispatcher_run: satisfies once the dispatcher
+    // is asked to exit.
+    std::optional<std::uint32_t> try_satisfy_wait(const WaitDescriptor& wait);
 
 private:
     struct CanvasObject {
@@ -51,6 +64,28 @@ private:
         std::uint32_t orientation = 0;
         bool enabled = true;
     };
+    struct ViewObject {
+        std::uint32_t draw_callback = 0;
+        std::uint32_t input_callback = 0;
+        std::uint32_t context = 0;
+        std::uint32_t model_ptr = 0;
+        std::uint32_t model_size = 0;
+        std::uint32_t orientation = 0;
+    };
+    struct ViewDispatcherObject {
+        std::map<std::uint32_t, std::uint32_t> views;
+        std::uint32_t current_view = 0xffffffffu;
+        std::uint32_t navigation_callback = 0;
+        std::uint32_t custom_callback = 0;
+        std::uint32_t input_callback = 0;
+        std::uint32_t event_context = 0;
+        bool attached = false;
+        bool running = false;
+        bool should_exit = false;
+        bool redraw_pending = true;
+    };
+
+
 
     Result<void> view_port_alloc(ApiInvocation& invocation);
     Result<void> view_port_free(ApiInvocation& invocation);
@@ -71,6 +106,28 @@ private:
     Result<void> canvas_draw_str(ApiInvocation& invocation);
     Result<void> canvas_draw_str_aligned(ApiInvocation& invocation);
     Result<void> canvas_draw_icon(ApiInvocation& invocation);
+    Result<void> view_alloc(ApiInvocation& invocation);
+    Result<void> view_free(ApiInvocation& invocation);
+    Result<void> view_set_draw_callback(ApiInvocation& invocation);
+    Result<void> view_set_input_callback(ApiInvocation& invocation);
+    Result<void> view_set_context(ApiInvocation& invocation);
+    Result<void> view_allocate_model(ApiInvocation& invocation);
+    Result<void> view_get_model(ApiInvocation& invocation);
+    Result<void> view_commit_model(ApiInvocation& invocation);
+    Result<void> view_set_orientation(ApiInvocation& invocation);
+    Result<void> view_dispatcher_alloc(ApiInvocation& invocation);
+    Result<void> view_dispatcher_free(ApiInvocation& invocation);
+    Result<void> view_dispatcher_attach_to_gui(ApiInvocation& invocation);
+    Result<void> view_dispatcher_add_view(ApiInvocation& invocation);
+    Result<void> view_dispatcher_remove_view(ApiInvocation& invocation);
+    Result<void> view_dispatcher_switch_to_view(ApiInvocation& invocation);
+    Result<void> view_dispatcher_run(ApiInvocation& invocation);
+    Result<void> view_dispatcher_stop(ApiInvocation& invocation);
+    Result<void> view_dispatcher_set_event_callback_context(ApiInvocation& invocation);
+    Result<void> view_dispatcher_set_navigation_event_callback(ApiInvocation& invocation);
+    Result<void> view_dispatcher_set_custom_event_callback(ApiInvocation& invocation);
+    Result<void> view_dispatcher_set_input_event_callback(ApiInvocation& invocation);
+    Result<void> view_dispatcher_send_custom_event(ApiInvocation& invocation);
     Result<void> canvas_clear(ApiInvocation& invocation);
     Result<void> canvas_commit(ApiInvocation& invocation);
     Result<void> canvas_width(ApiInvocation& invocation);
@@ -91,8 +148,22 @@ private:
     void fill_rect(CanvasObject& canvas, std::int32_t x, std::int32_t y, std::uint32_t w, std::uint32_t h, bool fill);
     void draw_line(CanvasObject& canvas, std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2);
 
+    void push_active_view_draw();
+    std::shared_ptr<ViewDispatcherObject> active_dispatcher();
+
     HandleTable* handles_;
     GuestWorkQueue* work_queue_;
+    GuestHeap* heap_;
+    struct InputResultMeta {
+        InputKey key;
+        InputType type;
+        std::uint32_t dispatcher_handle;
+    };
+    std::map<CallbackResult*, InputResultMeta> input_result_meta_;
+    std::map<CallbackResult*, std::uint32_t> navigation_result_meta_;
+    std::vector<std::shared_ptr<CallbackResult>> pending_input_results_;
+    std::vector<std::shared_ptr<CallbackResult>> pending_navigation_results_;
+    std::uint32_t attached_dispatcher_ = 0;
     MonoFramebuffer framebuffer_;
     std::uint32_t canvas_handle_ = 0;
     std::uint32_t input_sequence_ = 0;
