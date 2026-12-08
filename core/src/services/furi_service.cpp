@@ -88,6 +88,16 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_thread_set_context", &FuriService::thread_set_context},
         {"furi_thread_set_stack_size", &FuriService::thread_set_stack_size},
         {"furi_thread_flags_wait", &FuriService::thread_flags_wait},
+        {"furi_stream_buffer_alloc", &FuriService::stream_buffer_alloc},
+        {"furi_stream_buffer_free", &FuriService::stream_buffer_free},
+        {"furi_stream_buffer_send", &FuriService::stream_buffer_send},
+        {"furi_stream_buffer_receive", &FuriService::stream_buffer_receive},
+        {"furi_stream_buffer_reset", &FuriService::stream_buffer_reset},
+        {"furi_stream_buffer_bytes_available", &FuriService::stream_buffer_bytes_available},
+        {"furi_stream_buffer_spaces_available", &FuriService::stream_buffer_spaces_available},
+        {"furi_stream_buffer_is_full", &FuriService::stream_buffer_is_full},
+        {"furi_stream_buffer_is_empty", &FuriService::stream_buffer_is_empty},
+        {"furi_stream_buffer_set_trigger_level", &FuriService::stream_buffer_set_trigger_level},
         {"furi_delay_ms", &FuriService::delay_ms},
         {"furi_delay_tick", &FuriService::delay_tick},
         {"furi_kernel_get_tick", &FuriService::kernel_get_tick},
@@ -366,6 +376,33 @@ std::optional<std::uint32_t> FuriService::try_satisfy_wait(
         auto thread = handles_->get<ThreadObject>(wait.object_handle);
         if(thread == nullptr || thread->finished) return status_ok;
         return std::nullopt;
+    }
+
+    case WaitReason::StreamReceive: {
+        auto stream = handles_->get<StreamBufferObject>(wait.object_handle);
+        if(stream == nullptr) return static_cast<std::uint32_t>(0);
+        if(stream->length < stream->trigger_level) {
+            if(timed_out) return status_timeout;
+            return std::nullopt;
+        }
+        // Re-run the receive inline using the captured argument registers:
+        // r1 holds the destination pointer, r2 the requested length.
+        const std::uint32_t data_ptr = captured_context.r[1];
+        const std::uint32_t length = captured_context.r[2];
+        const std::size_t capacity = stream->buffer.size();
+        const std::size_t to_copy = std::min<std::size_t>(stream->length, length);
+        std::vector<std::byte> out(to_copy, std::byte{0});
+        for(std::size_t i = 0; i < to_copy; ++i) {
+            out[i] = static_cast<std::byte>(stream->buffer[stream->read_pos]);
+            stream->read_pos = (stream->read_pos + 1) % capacity;
+        }
+        stream->length -= to_copy;
+        if(to_copy > 0) {
+            if(memory.write(GuestPtr{data_ptr}, std::span<const std::byte>(out.data(), out.size())).has_value() == false) {
+                return static_cast<std::uint32_t>(0);
+            }
+        }
+        return static_cast<std::uint32_t>(to_copy);
     }
 
     case WaitReason::SemaphoreUnavailable:
@@ -1024,6 +1061,140 @@ Result<void> FuriService::thread_set_stack_size(ApiInvocation& invocation) {
 Result<void> FuriService::thread_flags_wait(ApiInvocation& invocation) {
     // Threads in Narval are cooperative: flags are never signalled externally,
     // so a wait would deadlock. Return immediately with no flags.
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+Result<void> FuriService::stream_buffer_alloc(ApiInvocation& invocation) {
+    auto size = arg(invocation, 0);
+    auto trigger = arg(invocation, 1);
+    if(!size || !trigger) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "stream alloc args"));
+    auto object = std::make_shared<StreamBufferObject>();
+    object->buffer.resize(size.value() == 0 ? 1 : size.value());
+    object->trigger_level = trigger.value() == 0 ? 1 : trigger.value();
+    invocation.set_result_u32(handles_->insert(object));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::stream_buffer_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::stream_buffer_send(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto data_ptr = arg(invocation, 1);
+    auto length = arg(invocation, 2);
+    if(!handle || !data_ptr || !length) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "stream send args"));
+    auto stream = handles_->get<StreamBufferObject>(handle.value());
+    if(!stream) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid stream"));
+    const std::size_t capacity = stream->buffer.size();
+    const std::size_t space = capacity - stream->length;
+    const std::size_t to_copy = std::min<std::size_t>(space, length.value());
+    if(to_copy == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto bytes = invocation.memory().read(GuestPtr{data_ptr.value()}, static_cast<std::uint32_t>(to_copy));
+    if(!bytes) return Result<void>::failure(bytes.error());
+    for(std::size_t i = 0; i < to_copy; ++i) {
+        stream->buffer[stream->write_pos] = static_cast<std::uint8_t>(bytes.value()[i]);
+        stream->write_pos = (stream->write_pos + 1) % capacity;
+    }
+    stream->length += to_copy;
+    invocation.set_result_u32(static_cast<std::uint32_t>(to_copy));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::stream_buffer_receive(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto data_ptr = arg(invocation, 1);
+    auto length = arg(invocation, 2);
+    if(!handle || !data_ptr || !length) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "stream receive args"));
+    auto stream = handles_->get<StreamBufferObject>(handle.value());
+    if(!stream) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid stream"));
+
+    if(stream->length < stream->trigger_level) {
+        WaitDescriptor wait;
+        wait.reason = WaitReason::StreamReceive;
+        wait.object_handle = handle.value();
+        auto timeout = arg(invocation, 3);
+        if(timeout && timeout.value() != 0xffffffffu) wait.wake_tick = current_tick_ + timeout.value();
+        invocation.request_block(wait, 0);
+        return Result<void>::success();
+    }
+
+    const std::size_t capacity = stream->buffer.size();
+    const std::size_t to_copy = std::min<std::size_t>(stream->length, length.value());
+    std::vector<std::byte> out(to_copy, std::byte{0});
+    for(std::size_t i = 0; i < to_copy; ++i) {
+        out[i] = static_cast<std::byte>(stream->buffer[stream->read_pos]);
+        stream->read_pos = (stream->read_pos + 1) % capacity;
+    }
+    stream->length -= to_copy;
+    if(to_copy > 0) {
+        auto written = invocation.memory().write(GuestPtr{data_ptr.value()}, std::span<const std::byte>(out.data(), out.size()));
+        if(!written) return Result<void>::failure(written.error());
+    }
+    invocation.set_result_u32(static_cast<std::uint32_t>(to_copy));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::stream_buffer_reset(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto stream = handles_->get<StreamBufferObject>(handle.value());
+    if(stream) {
+        stream->read_pos = 0;
+        stream->write_pos = 0;
+        stream->length = 0;
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::stream_buffer_bytes_available(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto stream = handles_->get<StreamBufferObject>(handle.value());
+    invocation.set_result_u32(stream ? static_cast<std::uint32_t>(stream->length) : 0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::stream_buffer_spaces_available(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto stream = handles_->get<StreamBufferObject>(handle.value());
+    invocation.set_result_u32(stream ? static_cast<std::uint32_t>(stream->buffer.size() - stream->length) : 0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::stream_buffer_is_full(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto stream = handles_->get<StreamBufferObject>(handle.value());
+    invocation.set_result_u32(stream && stream->length >= stream->buffer.size() ? 1 : 0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::stream_buffer_is_empty(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto stream = handles_->get<StreamBufferObject>(handle.value());
+    invocation.set_result_u32(!stream || stream->length == 0 ? 1 : 0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::stream_buffer_set_trigger_level(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto level = arg(invocation, 1);
+    if(!handle || !level) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "trigger args"));
+    auto stream = handles_->get<StreamBufferObject>(handle.value());
+    if(stream) stream->trigger_level = level.value() == 0 ? 1 : level.value();
     invocation.set_result_u32(0);
     return Result<void>::success();
 }

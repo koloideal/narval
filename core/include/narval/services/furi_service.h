@@ -31,6 +31,13 @@ public:
     std::uint32_t current_tick() const;
     std::vector<FuriTimerExpiry> collect_expired_timers();
 
+    struct StreamBufferObject {
+        std::vector<std::uint8_t> buffer;
+        std::size_t read_pos = 0;
+        std::size_t write_pos = 0;
+        std::size_t length = 0;
+        std::size_t trigger_level = 1;
+    };
     struct ThreadObject {
         std::uint32_t entry = 0;
         std::uint32_t context_arg = 0;
@@ -166,6 +173,16 @@ private:
     Result<void> thread_set_context(ApiInvocation& invocation);
     Result<void> thread_set_stack_size(ApiInvocation& invocation);
     Result<void> thread_flags_wait(ApiInvocation& invocation);
+    Result<void> stream_buffer_alloc(ApiInvocation& invocation);
+    Result<void> stream_buffer_free(ApiInvocation& invocation);
+    Result<void> stream_buffer_send(ApiInvocation& invocation);
+    Result<void> stream_buffer_receive(ApiInvocation& invocation);
+    Result<void> stream_buffer_reset(ApiInvocation& invocation);
+    Result<void> stream_buffer_bytes_available(ApiInvocation& invocation);
+    Result<void> stream_buffer_spaces_available(ApiInvocation& invocation);
+    Result<void> stream_buffer_is_full(ApiInvocation& invocation);
+    Result<void> stream_buffer_is_empty(ApiInvocation& invocation);
+    Result<void> stream_buffer_set_trigger_level(ApiInvocation& invocation);
 
     HandleTable* handles_;
     GuestHeap* heap_;

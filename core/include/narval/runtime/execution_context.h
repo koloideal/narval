@@ -30,6 +30,7 @@ enum class WaitReason {
     SemaphoreUnavailable,
     ThreadJoin,
     ViewDispatcherRun,
+    StreamReceive,
 };
 
 struct WaitDescriptor {
