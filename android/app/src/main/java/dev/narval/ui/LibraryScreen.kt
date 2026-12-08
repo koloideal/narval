@@ -95,11 +95,11 @@ fun LibraryScreen(
     onLaunch: (FapEntry) -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(0) }
-    val prefs = remember {
-        androidx.compose.ui.platform.LocalContext.current
-            .getSharedPreferences("narval", android.content.Context.MODE_PRIVATE)
+    val appContext = androidx.compose.ui.platform.LocalContext.current
+    val lastPlayed = remember {
+        appContext.getSharedPreferences("narval", android.content.Context.MODE_PRIVATE)
+            .getString("last_fap", null)
     }
-    val lastPlayed = prefs.getString("last_fap", null)
     var entries by remember {
         mutableStateOf(
             library.list().sortedByDescending { it.file.name == lastPlayed },
@@ -174,6 +174,7 @@ fun LibraryScreen(
         when (tab) {
             0 -> InstalledTab(
                 entries = entries,
+                lastPlayed = lastPlayed,
                 onLaunch = onLaunch,
                 onImport = { importLauncher.launch(arrayOf("*/*")) },
                 onDeleteRequest = { pendingDelete = it },
@@ -215,6 +216,7 @@ fun LibraryScreen(
 @Composable
 private fun InstalledTab(
     entries: List<FapEntry>,
+    lastPlayed: String?,
     onLaunch: (FapEntry) -> Unit,
     onImport: () -> Unit,
     onDeleteRequest: (FapEntry) -> Unit,
