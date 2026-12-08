@@ -117,7 +117,7 @@ fun DeviceButton(
         Text(
             text = label,
             color = if (held || filled) FlipperBlack else FlipperWhite,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = PixelFont,
             fontWeight = FontWeight.Bold,
             fontSize = 16.sp,
         )
@@ -238,14 +238,14 @@ fun EmulatorScreen(
                     Text(
                         text = entry?.displayName ?: "running",
                         color = ShellShade,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = PixelFont,
                         fontSize = 11.sp,
                     )
                     Spacer(modifier = Modifier.weight(1f))
                     Text(
                         text = "eject",
                         color = FlipperOrange,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = PixelFont,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier

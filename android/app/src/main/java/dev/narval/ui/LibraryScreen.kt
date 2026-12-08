@@ -51,7 +51,7 @@ import dev.narval.library.FapLibrary
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 
-private val mono = FontFamily.Monospace
+private val mono = PixelFont
 
 /** 32x32 1bpp application icon from the fap manifest, xbm bit order. */
 @Composable
