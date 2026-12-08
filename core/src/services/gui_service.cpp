@@ -145,6 +145,18 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"scene_manager_set_scene_state", &GuiService::scene_manager_set_scene_state},
         {"scene_manager_get_scene_state", &GuiService::scene_manager_get_scene_state},
         {"scene_manager_has_previous_scene", &GuiService::scene_manager_has_previous_scene},
+        {"widget_alloc", &GuiService::widget_alloc},
+        {"widget_free", &GuiService::widget_free},
+        {"widget_reset", &GuiService::widget_reset},
+        {"widget_get_view", &GuiService::widget_get_view},
+        {"widget_add_rect_element", &GuiService::widget_add_rect_element},
+        {"widget_add_frame_element", &GuiService::widget_add_frame_element},
+        {"widget_add_string_element", &GuiService::widget_add_string_element},
+        {"widget_add_string_multiline_element", &GuiService::widget_add_string_multiline_element},
+        {"widget_add_text_box_element", &GuiService::widget_add_text_box_element},
+        {"widget_add_button_element", &GuiService::widget_add_button_element},
+        {"widget_add_text_scroll_element", &GuiService::widget_add_text_scroll_element},
+        {"widget_add_icon_element", &GuiService::widget_add_icon_element},
         {"view_dispatcher_set_tick_event_callback", &GuiService::view_dispatcher_set_tick_event_callback},
         {"canvas_draw_icon", &GuiService::canvas_draw_icon},
         {"canvas_clear", &GuiService::canvas_clear},
@@ -248,6 +260,29 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type) {
         auto view_it = dispatcher->views.find(dispatcher->current_view);
         if(view_it != dispatcher->views.end()) {
             auto view = handles_->get<ViewObject>(view_it->second);
+            if(view && view->host_widget_kind == 2) {
+                auto widget = handles_->get<WidgetObject>(view->host_widget_handle);
+                if(widget) {
+                    handle_widget_input_host(*widget, key, type);
+                    dispatcher->redraw_pending = true;
+                    if(key == InputKey::Back && (type == InputType::Short || type == InputType::Press)) {
+                        if(dispatcher->navigation_callback != 0) {
+                            GuestWorkItem nav;
+                            nav.function = GuestPtr{dispatcher->navigation_callback};
+                            nav.args = {dispatcher->event_context, 0, 0, 0};
+                            nav.arg_count = 1;
+                            nav.debug_name = "view-navigation";
+                            nav.result = std::make_shared<CallbackResult>();
+                            navigation_result_meta_[nav.result.get()] = attached_dispatcher_;
+                            pending_navigation_results_.push_back(nav.result);
+                            work_queue_->push(std::move(nav));
+                        } else {
+                            dispatcher->should_exit = true;
+                        }
+                    }
+                    return Result<bool>::success(true);
+                }
+            }
             if(view && view->host_widget_kind == 1) {
                 auto submenu = handles_->get<SubmenuObject>(view->host_widget_handle);
                 if(submenu) {
@@ -736,6 +771,14 @@ void GuiService::pump_redraw(std::uint32_t current_tick) {
     auto view_it = dispatcher->views.find(dispatcher->current_view);
     if(view_it != dispatcher->views.end()) {
         auto view = handles_->get<ViewObject>(view_it->second);
+        if(view && view->host_widget_kind == 2) {
+            auto widget = handles_->get<WidgetObject>(view->host_widget_handle);
+            if(widget) {
+                draw_widget_host(*widget);
+                dispatcher->redraw_pending = false;
+                return;
+            }
+        }
         if(view && view->host_widget_kind == 1) {
             auto submenu = handles_->get<SubmenuObject>(view->host_widget_handle);
             if(submenu) {
@@ -1454,6 +1497,279 @@ Result<void> GuiService::scene_manager_has_previous_scene(ApiInvocation& invocat
     auto manager = handles_->get<SceneManagerObjectT>(handle.value());
     if(!manager) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid scene manager"));
     invocation.set_result_u32(manager->scene_stack.empty() ? 0 : 1);
+    return Result<void>::success();
+}
+
+
+void GuiService::draw_widget_host(WidgetObject& widget) {
+    framebuffer_.clear();
+    CanvasObject canvas;
+    canvas.framebuffer = &framebuffer_;
+    canvas.color = 1;
+    canvas.orientation = 0;
+
+    for(const auto& element : widget.elements) {
+        switch(element.kind) {
+        case 1: // rect
+            if(element.aux2 != 0) {
+                fill_rect(canvas, element.x, element.y, element.w, element.h, true);
+            } else {
+                fill_rect(canvas, element.x, element.y, element.w, 1, true);
+                fill_rect(canvas, element.x, element.y + element.h - 1, element.w, 1, true);
+                fill_rect(canvas, element.x, element.y, 1, element.h, true);
+                fill_rect(canvas, element.x + element.w - 1, element.y, 1, element.h, true);
+            }
+            break;
+        case 2: // frame
+            fill_rect(canvas, element.x, element.y, element.w, 1, true);
+            fill_rect(canvas, element.x, element.y + element.h - 1, element.w, 1, true);
+            fill_rect(canvas, element.x, element.y, 1, element.h, true);
+            fill_rect(canvas, element.x + element.w - 1, element.y, 1, element.h, true);
+            break;
+        case 3: // string / string multiline
+        case 4: // text box
+        case 6: { // text scroll
+            std::string remaining = element.text;
+            std::int32_t line_y = element.y;
+            const std::int32_t max_width = element.w > 0 ? element.w : 128 - element.x;
+            while(!remaining.empty()) {
+                std::size_t chars_per_line = static_cast<std::size_t>(std::max<std::int32_t>(max_width / 6, 1));
+                std::string line = remaining.substr(0, chars_per_line);
+                remaining = remaining.size() > chars_per_line ? remaining.substr(chars_per_line) : "";
+                draw_text(canvas, element.x, line_y, line);
+                line_y += 9;
+                if(element.kind == 3 && remaining.empty()) break;
+                if(element.h > 0 && line_y >= element.y + element.h) break;
+            }
+            break;
+        }
+        case 5: { // button
+            const std::int32_t width = static_cast<std::int32_t>(element.text.size()) * 6 + 8;
+            std::int32_t x = 0;
+            if(element.aux == 0) x = 4;                     // left
+            else if(element.aux == 1) x = 128 - width - 4;  // right
+            else x = (128 - width) / 2;                     // center
+            fill_rect(canvas, x, 54, width, 10, true);
+            canvas.color = 0;
+            draw_text(canvas, x + 4, 56, element.text);
+            canvas.color = 1;
+            break;
+        }
+        case 7: // icon — placeholder box until compressed icons decode
+            fill_rect(canvas, element.x, element.y, 8, 1, true);
+            fill_rect(canvas, element.x, element.y + 7, 8, 1, true);
+            fill_rect(canvas, element.x, element.y, 1, 8, true);
+            fill_rect(canvas, element.x + 7, element.y, 1, 8, true);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+bool GuiService::handle_widget_input_host(WidgetObject& widget, InputKey key, InputType type) {
+    if(type != InputType::Short && type != InputType::Press) return false;
+    // Button elements map directly onto their named hardware key.
+    for(const auto& element : widget.elements) {
+        if(element.kind != 5 || element.callback == 0) continue;
+        const bool matches =
+            (element.aux == 0 && key == InputKey::Left) ||
+            (element.aux == 1 && key == InputKey::Right) ||
+            (element.aux == 2 && key == InputKey::Ok);
+        if(!matches) continue;
+        GuestWorkItem work;
+        work.function = GuestPtr{element.callback};
+        work.args = {element.context, 0, 0, 0};
+        work.arg_count = 1;
+        work.debug_name = "widget-button";
+        work_queue_->push(std::move(work));
+        return true;
+    }
+    return false;
+}
+
+Result<void> GuiService::widget_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<WidgetObject>()));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::widget_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::widget_reset(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto widget = handles_->get<WidgetObject>(handle.value());
+    if(!widget) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid widget"));
+    widget->elements.clear();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::widget_get_view(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto widget = handles_->get<WidgetObject>(handle.value());
+    if(!widget) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid widget"));
+    auto view = std::make_shared<ViewObject>();
+    view->host_widget_handle = handle.value();
+    view->host_widget_kind = 2;
+    invocation.set_result_u32(handles_->insert(view));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::widget_add_rect_element(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto widget = handles_->get<WidgetObject>(handle.value());
+    if(!widget) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid widget"));
+    WidgetElement element;
+    element.kind = 1;
+    auto x = arg(invocation, 1); auto y = arg(invocation, 2);
+    auto w = arg(invocation, 3); auto h = arg(invocation, 4);
+    auto radius = arg(invocation, 5); auto fill = arg(invocation, 6);
+    if(x) element.x = static_cast<std::int32_t>(x.value());
+    if(y) element.y = static_cast<std::int32_t>(y.value());
+    if(w) element.w = static_cast<std::int32_t>(w.value());
+    if(h) element.h = static_cast<std::int32_t>(h.value());
+    if(radius) element.aux = radius.value();
+    if(fill) element.aux2 = fill.value();
+    widget->elements.push_back(std::move(element));
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::widget_add_frame_element(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto widget = handles_->get<WidgetObject>(handle.value());
+    if(!widget) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid widget"));
+    WidgetElement element;
+    element.kind = 2;
+    auto x = arg(invocation, 1); auto y = arg(invocation, 2);
+    auto w = arg(invocation, 3); auto h = arg(invocation, 4);
+    if(x) element.x = static_cast<std::int32_t>(x.value());
+    if(y) element.y = static_cast<std::int32_t>(y.value());
+    if(w) element.w = static_cast<std::int32_t>(w.value());
+    if(h) element.h = static_cast<std::int32_t>(h.value());
+    widget->elements.push_back(std::move(element));
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::widget_add_string_element(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto widget = handles_->get<WidgetObject>(handle.value());
+    if(!widget) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid widget"));
+    WidgetElement element;
+    element.kind = 3;
+    auto x = arg(invocation, 1); auto y = arg(invocation, 2);
+    if(x) element.x = static_cast<std::int32_t>(x.value());
+    if(y) element.y = static_cast<std::int32_t>(y.value());
+    // args 3,4 alignment; arg 5 font; text at arg 6
+    auto text_ptr = arg(invocation, 6);
+    if(text_ptr && text_ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{text_ptr.value()});
+        if(text) element.text = std::move(text.value());
+    }
+    widget->elements.push_back(std::move(element));
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::widget_add_string_multiline_element(ApiInvocation& invocation) {
+    return widget_add_string_element(invocation);
+}
+
+Result<void> GuiService::widget_add_text_box_element(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto widget = handles_->get<WidgetObject>(handle.value());
+    if(!widget) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid widget"));
+    WidgetElement element;
+    element.kind = 4;
+    auto x = arg(invocation, 1); auto y = arg(invocation, 2);
+    auto w = arg(invocation, 3); auto h = arg(invocation, 4);
+    if(x) element.x = static_cast<std::int32_t>(x.value());
+    if(y) element.y = static_cast<std::int32_t>(y.value());
+    if(w) element.w = static_cast<std::int32_t>(w.value());
+    if(h) element.h = static_cast<std::int32_t>(h.value());
+    auto text_ptr = arg(invocation, 7);
+    if(text_ptr && text_ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{text_ptr.value()});
+        if(text) element.text = std::move(text.value());
+    }
+    widget->elements.push_back(std::move(element));
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::widget_add_button_element(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto widget = handles_->get<WidgetObject>(handle.value());
+    if(!widget) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid widget"));
+    WidgetElement element;
+    element.kind = 5;
+    auto type = arg(invocation, 1);
+    auto text_ptr = arg(invocation, 2);
+    auto callback = arg(invocation, 3);
+    auto context = arg(invocation, 4);
+    if(type) element.aux = type.value();
+    if(callback) element.callback = callback.value();
+    if(context) element.context = context.value();
+    if(text_ptr && text_ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{text_ptr.value()});
+        if(text) element.text = std::move(text.value());
+    }
+    widget->elements.push_back(std::move(element));
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::widget_add_text_scroll_element(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto widget = handles_->get<WidgetObject>(handle.value());
+    if(!widget) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid widget"));
+    WidgetElement element;
+    element.kind = 6;
+    auto x = arg(invocation, 1); auto y = arg(invocation, 2);
+    auto w = arg(invocation, 3); auto h = arg(invocation, 4);
+    if(x) element.x = static_cast<std::int32_t>(x.value());
+    if(y) element.y = static_cast<std::int32_t>(y.value());
+    if(w) element.w = static_cast<std::int32_t>(w.value());
+    if(h) element.h = static_cast<std::int32_t>(h.value());
+    auto text_ptr = arg(invocation, 5);
+    if(text_ptr && text_ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{text_ptr.value()});
+        if(text) element.text = std::move(text.value());
+    }
+    widget->elements.push_back(std::move(element));
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::widget_add_icon_element(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto widget = handles_->get<WidgetObject>(handle.value());
+    if(!widget) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid widget"));
+    WidgetElement element;
+    element.kind = 7;
+    auto x = arg(invocation, 1); auto y = arg(invocation, 2);
+    auto icon = arg(invocation, 3);
+    if(x) element.x = static_cast<std::int32_t>(x.value());
+    if(y) element.y = static_cast<std::int32_t>(y.value());
+    if(icon) element.icon_ptr = icon.value();
+    widget->elements.push_back(std::move(element));
+    invocation.set_result_u32(0);
     return Result<void>::success();
 }
 

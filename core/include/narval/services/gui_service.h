@@ -89,6 +89,19 @@ private:
         std::string header;
         std::uint32_t selected = 0;
     };
+    struct WidgetElement {
+        std::uint32_t kind = 0; // 1 rect, 2 frame, 3 string, 4 text_box, 5 button, 6 text_scroll, 7 icon
+        std::int32_t x = 0, y = 0, w = 0, h = 0;
+        std::uint32_t aux = 0; // radius/fill/button_type/alignment
+        std::uint32_t aux2 = 0;
+        std::string text;
+        std::uint32_t callback = 0;
+        std::uint32_t context = 0;
+        std::uint32_t icon_ptr = 0;
+    };
+    struct WidgetObject {
+        std::vector<WidgetElement> elements;
+    };
     struct SceneManagerObjectT {
         std::vector<std::uint32_t> on_enter;
         std::vector<std::uint32_t> on_event;
@@ -174,6 +187,20 @@ private:
     Result<void> scene_manager_set_scene_state(ApiInvocation& invocation);
     Result<void> scene_manager_get_scene_state(ApiInvocation& invocation);
     Result<void> scene_manager_has_previous_scene(ApiInvocation& invocation);
+    Result<void> widget_alloc(ApiInvocation& invocation);
+    Result<void> widget_free(ApiInvocation& invocation);
+    Result<void> widget_reset(ApiInvocation& invocation);
+    Result<void> widget_get_view(ApiInvocation& invocation);
+    Result<void> widget_add_rect_element(ApiInvocation& invocation);
+    Result<void> widget_add_frame_element(ApiInvocation& invocation);
+    Result<void> widget_add_string_element(ApiInvocation& invocation);
+    Result<void> widget_add_string_multiline_element(ApiInvocation& invocation);
+    Result<void> widget_add_text_box_element(ApiInvocation& invocation);
+    Result<void> widget_add_button_element(ApiInvocation& invocation);
+    Result<void> widget_add_text_scroll_element(ApiInvocation& invocation);
+    Result<void> widget_add_icon_element(ApiInvocation& invocation);
+    void draw_widget_host(WidgetObject& widget);
+    bool handle_widget_input_host(WidgetObject& widget, InputKey key, InputType type);
     std::optional<bool> invoke_scene_event(std::shared_ptr<struct SceneManagerObjectT>& manager, std::uint32_t event_type, std::uint32_t event_data);
     Result<void> view_dispatcher_set_tick_event_callback(ApiInvocation& invocation);
     Result<void> canvas_clear(ApiInvocation& invocation);
