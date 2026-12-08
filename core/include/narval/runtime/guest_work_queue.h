@@ -5,6 +5,7 @@
 #include <deque>
 #include <mutex>
 #include <narval/domain/guest_ptr.h>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -20,6 +21,9 @@ struct GuestWorkItem {
     std::uint8_t arg_count = 0;
     std::vector<std::byte> stack_payload;
     std::string debug_name;
+    // Host-side hook executed immediately before the guest invocation, e.g.
+    // to reset per-frame rendering state at dispatch time rather than enqueue time.
+    std::function<void()> prepare;
 };
 
 class GuestWorkQueue {

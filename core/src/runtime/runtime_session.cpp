@@ -242,6 +242,7 @@ Result<bool> RuntimeSession::pump_guest_work(std::uint64_t max_instructions) {
     if(work_queue_ == nullptr) return Result<bool>::success(false);
     auto item = work_queue_->pop();
     if(!item) return Result<bool>::success(false);
+    if(item->prepare) item->prepare();
 
     CpuContext callback_context;
     callback_context.pc = item->function.value;
