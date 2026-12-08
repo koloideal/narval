@@ -8,17 +8,6 @@
 
 ---
 
-## 📱 Screenshots
-
-Real guest applications rendering inside the runtime — framebuffer output, unretouched:
-
-<p>
-  <img src="assets/shot_tetris.png" width="240">
-  <img src="assets/shot_simon_says.png" width="240">
-  <img src="assets/shot_flipperpose.png" width="240">
-  <img src="assets/shot_flipjump.png" width="240">
-</p>
-
 ## ✨ Features
 
 - **Runs unmodified `.fap` binaries** — no recompilation, no source needed. ELF loading with full relocation support, including Flipper's compressed `.fast.rel` sections

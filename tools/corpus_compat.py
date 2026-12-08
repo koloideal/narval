@@ -1,13 +1,11 @@
-from __future__ import annotations
-
 import json
 import subprocess
 import sys
 from abc import ABC, abstractmethod
 from collections import Counter
-from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
 
 
 @dataclass(frozen=True)
@@ -59,6 +57,7 @@ class NarvalCliReportSource(ReportSource):
         try:
             completed: subprocess.CompletedProcess[str] = subprocess.run(
                 [str(self._binary), "info", str(fap), "--json"],
+                check=False,
                 capture_output=True,
                 text=True,
                 timeout=self._timeout,
@@ -78,19 +77,27 @@ class NarvalCliReportSource(ReportSource):
             implemented=int(payload.get("implemented", 0)),
             stubbed=int(payload.get("stubbed", 0)),
             missing=int(payload.get("missing", 0)),
-            missing_symbols=tuple(str(item) for item in symbols) if isinstance(symbols, list) else (),
+            missing_symbols=(
+                tuple(str(item) for item in symbols)
+                if isinstance(symbols, list)
+                else ()
+            ),
             total_imports=int(payload.get("total_imports", 0)),
         )
 
 
 class StatisticsAggregator(ABC):
     @abstractmethod
-    def aggregate(self, reports: Iterable[CompatibilityReport], failures: int) -> CorpusStatistics:
+    def aggregate(
+        self, reports: Iterable[CompatibilityReport], failures: int
+    ) -> CorpusStatistics:
         ...
 
 
 class HistogramAggregator(StatisticsAggregator):
-    def aggregate(self, reports: Iterable[CompatibilityReport], failures: int) -> CorpusStatistics:
+    def aggregate(
+        self, reports: Iterable[CompatibilityReport], failures: int
+    ) -> CorpusStatistics:
         levels: Counter[str] = Counter()
         histogram: Counter[str] = Counter()
         loadable: list[Path] = []
@@ -123,19 +130,25 @@ class MarkdownStatisticsRenderer(StatisticsRenderer):
 
     def render(self, statistics: CorpusStatistics) -> str:
         lines: list[str] = []
-        lines.append(f"## corpus compatibility: {statistics.analyzed} analyzed, {statistics.failed} failed to parse")
+        lines.append(
+            f"## corpus compatibility: {statistics.analyzed} analyzed,"
+            f" {statistics.failed} failed to parse"
+        )
         lines.append("")
         lines.append("### levels")
         for level, count in statistics.levels.most_common():
             share: float = count / max(statistics.analyzed, 1) * 100.0
             lines.append(f"  {level:24s} {count:5d}  ({share:.1f}%)")
         lines.append("")
-        lines.append(f"### fully loadable (no missing imports): {len(statistics.loadable_paths)}")
-        for path in statistics.loadable_paths:
-            lines.append(f"  {path.name}")
+        lines.append(
+            f"### fully loadable (no missing imports): {len(statistics.loadable_paths)}"
+        )
+        lines.extend(f"  {path.name}" for path in statistics.loadable_paths)
         lines.append("")
         lines.append("### missing symbol histogram (all)")
-        for symbol, count in statistics.missing_histogram.most_common(self._histogram_limit):
+        for symbol, count in statistics.missing_histogram.most_common(
+            self._histogram_limit
+        ):
             lines.append(f"  {count:6d}  {symbol}")
         return "\n".join(lines) + "\n"
 

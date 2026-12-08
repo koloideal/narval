@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import os
 import subprocess
 import sys
@@ -40,6 +38,7 @@ class SubprocessInvocationRunner(InvocationRunner):
         completed: subprocess.CompletedProcess[str] = subprocess.run(
             [str(invocation.cli), "run", str(invocation.fap)],
             env=env,
+            check=False,
             capture_output=True,
             text=True,
             timeout=invocation.timeout_seconds,
@@ -104,7 +103,8 @@ class ConsoleVerdict:
             print("--- output ---")
             print(outcome.output[-2000:])
             return 1
-        print("tetris integration OK: input processed, clean exit, non-blank framebuffer")
+        print("tetris integration OK: input processed, clean exit,"
+              " non-blank framebuffer")
         return 0
 
 
@@ -130,7 +130,9 @@ def build_scenario() -> IntegrationScenario:
         runner=SubprocessInvocationRunner(),
         expectations=[
             ExitCodeExpectation(),
-            OutputContainsExpectation("input: slice 5", "input injection was not logged"),
+            OutputContainsExpectation(
+                "input: slice 5", "input injection was not logged"
+            ),
             OutputContainsExpectation("finished", "runtime did not finish"),
             OutputContainsExpectation("return=0", "entrypoint did not return 0"),
             FramebufferExpectation(),

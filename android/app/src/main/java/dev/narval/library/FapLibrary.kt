@@ -2,7 +2,6 @@ package dev.narval.library
 
 import android.content.Context
 import java.io.File
-import java.io.ByteArrayOutputStream
 
 /**
  * Installed-application library backed by app-private storage. Applications

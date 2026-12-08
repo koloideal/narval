@@ -5,7 +5,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
-import java.net.URL
+import java.net.URI
 
 /**
  * Official Flipper application catalog client. The catalog API is a public
@@ -122,7 +122,7 @@ object CatalogClient {
 
     private fun httpGetBytes(url: String): ByteArray? {
         return try {
-            val connection = URL(url).openConnection() as HttpURLConnection
+            val connection = URI(url).toURL().openConnection() as HttpURLConnection
             connection.connectTimeout = 10000
             connection.readTimeout = 20000
             connection.instanceFollowRedirects = true
