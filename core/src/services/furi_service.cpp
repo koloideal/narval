@@ -71,6 +71,17 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_string_mid", &FuriService::string_mid},
         {"furi_string_right", &FuriService::string_right},
         {"furi_string_trim", &FuriService::string_trim},
+        {"furi_thread_alloc", &FuriService::thread_alloc},
+        {"furi_thread_alloc_ex", &FuriService::thread_alloc_ex},
+        {"furi_thread_free", &FuriService::thread_free},
+        {"furi_thread_start", &FuriService::thread_start},
+        {"furi_thread_join", &FuriService::thread_join},
+        {"furi_thread_get_id", &FuriService::thread_get_id},
+        {"furi_thread_set_name", &FuriService::thread_set_name},
+        {"furi_thread_get_state", &FuriService::thread_get_state},
+        {"furi_thread_flags_set", &FuriService::thread_flags_set},
+        {"furi_thread_flags_get", &FuriService::thread_flags_get},
+        {"furi_thread_yield", &FuriService::thread_yield},
         {"furi_delay_ms", &FuriService::delay_ms},
         {"furi_delay_tick", &FuriService::delay_tick},
         {"furi_kernel_get_tick", &FuriService::kernel_get_tick},
@@ -345,8 +356,14 @@ std::optional<std::uint32_t> FuriService::try_satisfy_wait(
         return std::nullopt;
     }
 
+    case WaitReason::ThreadJoin: {
+        auto thread = handles_->get<ThreadObject>(wait.object_handle);
+        if(thread == nullptr || thread->finished) return status_ok;
+        return std::nullopt;
+    }
+
     case WaitReason::SemaphoreUnavailable:
-    case WaitReason::ThreadJoin:
+    case WaitReason::ViewDispatcherRun:
         if(timed_out) return status_timeout;
         return std::nullopt;
     }
@@ -820,6 +837,140 @@ Result<void> FuriService::string_trim(ApiInvocation& invocation) {
         ? std::string{}
         : text.value().substr(first, last - first + 1);
     return write_string_object(arg(invocation, 0).value(), trimmed, invocation.memory());
+}
+
+
+std::vector<std::pair<std::uint32_t, std::shared_ptr<FuriService::ThreadObject>>> FuriService::live_threads() {
+    std::vector<std::pair<std::uint32_t, std::shared_ptr<ThreadObject>>> live;
+    handles_->for_each<ThreadObject>([&](std::uint32_t handle, std::shared_ptr<ThreadObject> thread) {
+        if(thread->started && !thread->finished) {
+            live.emplace_back(handle, thread);
+        }
+    });
+    return live;
+}
+
+void FuriService::mark_thread_blocked(std::shared_ptr<ThreadObject> thread, WaitDescriptor wait) {
+    thread->blocked = true;
+    thread->wait = wait;
+}
+
+void FuriService::wake_thread(std::shared_ptr<ThreadObject> thread, std::uint32_t result) {
+    thread->context.r[0] = result;
+    thread->context.pc = thread->context.lr;
+    thread->blocked = false;
+    thread->wait = std::nullopt;
+}
+
+Result<void> FuriService::thread_alloc(ApiInvocation& invocation) {
+    auto object = std::make_shared<ThreadObject>();
+    object->stack_size = 2048;
+    invocation.set_result_u32(handles_->insert(object));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::thread_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto thread = handles_->get<ThreadObject>(handle.value());
+    if(thread && thread->stack_ptr != 0) (void)heap_->free(GuestPtr{thread->stack_ptr});
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::thread_start(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto thread = handles_->get<ThreadObject>(handle.value());
+    if(!thread) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    // Entry/context are configured through furi_thread_alloc_ex style fields
+    // captured at alloc time in firmware; simple furi_thread_alloc apps use
+    // furi_thread_set_*. For alloc_ex the entry arrives as ctor arguments and
+    // is stored by the dedicated handlers below.
+    thread->started = true;
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::thread_join(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto thread = handles_->get<ThreadObject>(handle.value());
+    if(!thread || thread->finished) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    WaitDescriptor wait;
+    wait.reason = WaitReason::ThreadJoin;
+    wait.object_handle = handle.value();
+    invocation.request_block(wait, 0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::thread_get_id(ApiInvocation& invocation) {
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::thread_set_name(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto thread = handles_->get<ThreadObject>(handle.value());
+    if(thread) {
+        auto ptr = arg(invocation, 1);
+        if(ptr && ptr.value() != 0) {
+            auto name = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+            if(name) thread->name = std::move(name.value());
+        }
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::thread_get_state(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::thread_flags_set(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::thread_flags_get(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::thread_yield(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+Result<void> FuriService::thread_alloc_ex(ApiInvocation& invocation) {
+    // furi_thread_alloc_ex(FuriThreadBody body, uint32 stack_size, void* context, const char* name)
+    auto entry = arg(invocation, 0);
+    auto stack_size = arg(invocation, 1);
+    auto context = arg(invocation, 2);
+    if(!entry || !stack_size || !context) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "thread alloc_ex args"));
+    }
+    auto object = std::make_shared<ThreadObject>();
+    object->entry = entry.value();
+    object->stack_size = stack_size.value();
+    object->context_arg = context.value();
+    auto name_ptr = arg(invocation, 3);
+    if(name_ptr && name_ptr.value() != 0) {
+        auto name = read_guest_cstring(invocation.memory(), GuestPtr{name_ptr.value()});
+        if(name) object->name = std::move(name.value());
+    }
+    invocation.set_result_u32(handles_->insert(object));
+    return Result<void>::success();
 }
 
 } // namespace narval

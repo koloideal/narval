@@ -294,6 +294,14 @@ Result<bool> RuntimeSession::pump_guest_work(std::uint64_t max_instructions) {
     return Result<bool>::success(true);
 }
 
+Result<RuntimeSliceResult> RuntimeSession::run_context_slice(CpuContext& context, std::uint64_t max_instructions) {
+    return execute_context(context, max_instructions);
+}
+
+std::uint32_t RuntimeSession::magic_return_pc() const {
+    return memory_options_.magic_return_pc;
+}
+
 void RuntimeSession::set_guest_work_queue(GuestWorkQueue& queue) {
     work_queue_ = &queue;
 }

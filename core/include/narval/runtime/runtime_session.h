@@ -58,6 +58,11 @@ public:
     RuntimeSession& operator=(const RuntimeSession&) = delete;
 
     Result<RuntimeSliceResult> run_slice(std::uint64_t max_instructions);
+    // Executes an arbitrary guest context (thread body) through the same API
+    // dispatch machinery as the main context. The context object is mutated
+    // in place and can be resumed later.
+    Result<RuntimeSliceResult> run_context_slice(CpuContext& context, std::uint64_t max_instructions);
+    std::uint32_t magic_return_pc() const;
     Result<bool> pump_guest_work(std::uint64_t max_instructions);
     void set_guest_work_queue(GuestWorkQueue& queue);
     Result<void> wake_blocked(std::uint32_t result_override);

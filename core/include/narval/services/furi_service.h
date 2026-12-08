@@ -31,6 +31,26 @@ public:
     std::uint32_t current_tick() const;
     std::vector<FuriTimerExpiry> collect_expired_timers();
 
+    struct ThreadObject {
+        std::uint32_t entry = 0;
+        std::uint32_t context_arg = 0;
+        std::uint32_t stack_size = 0;
+        std::string name;
+        CpuContext context;
+        std::uint32_t stack_ptr = 0;
+        bool started = false;
+        bool finished = false;
+        bool blocked = false;
+        std::optional<WaitDescriptor> wait;
+        std::int32_t return_value = 0;
+    };
+
+    // Threads that are started and not finished; the runtime host executes
+    // them cooperatively through RuntimeSession::run_context_slice.
+    std::vector<std::pair<std::uint32_t, std::shared_ptr<ThreadObject>>> live_threads();
+    void mark_thread_blocked(std::shared_ptr<ThreadObject> thread, WaitDescriptor wait);
+    void wake_thread(std::shared_ptr<ThreadObject> thread, std::uint32_t result);
+
     // Continuation completion: if the blocked wait can now be satisfied, performs
     // the pending operation (consuming a message, acquiring a mutex, ...) and
     // returns the API result code the guest should observe. Returns nullopt
@@ -66,6 +86,8 @@ private:
         std::uint32_t size = 0;
         std::uint32_t capacity = 0;
     };
+
+
 
     Result<std::string> read_string_object(std::uint32_t handle, GuestMemory& memory);
     Result<void> write_string_object(std::uint32_t handle, const std::string& value, GuestMemory& memory);
@@ -127,6 +149,17 @@ private:
     Result<void> log_print_format(ApiInvocation& invocation);
     Result<void> dolphin_deed(ApiInvocation& invocation);
     Result<void> crash_implementation(ApiInvocation& invocation);
+    Result<void> thread_alloc(ApiInvocation& invocation);
+    Result<void> thread_alloc_ex(ApiInvocation& invocation);
+    Result<void> thread_free(ApiInvocation& invocation);
+    Result<void> thread_start(ApiInvocation& invocation);
+    Result<void> thread_join(ApiInvocation& invocation);
+    Result<void> thread_get_id(ApiInvocation& invocation);
+    Result<void> thread_set_name(ApiInvocation& invocation);
+    Result<void> thread_get_state(ApiInvocation& invocation);
+    Result<void> thread_flags_set(ApiInvocation& invocation);
+    Result<void> thread_flags_get(ApiInvocation& invocation);
+    Result<void> thread_yield(ApiInvocation& invocation);
 
     HandleTable* handles_;
     GuestHeap* heap_;

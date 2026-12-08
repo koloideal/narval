@@ -180,6 +180,49 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
         impl_->gui->process_callback_results();
     }
 
+    // Cooperative thread scheduling: every started thread gets a bounded
+    // slice per pump. Blocked threads are woken when their wait completes.
+    if(impl_->furi && impl_->session) {
+        for(auto& [thread_handle, thread] : impl_->furi->live_threads()) {
+            if(thread->finished) continue;
+            if(thread->blocked) {
+                if(thread->wait) {
+                    auto satisfied = impl_->furi->try_satisfy_wait(
+                        *thread->wait,
+                        thread->context,
+                        impl_->engine->memory());
+                    if(satisfied) {
+                        impl_->furi->wake_thread(thread, *satisfied);
+                    }
+                }
+                if(thread->blocked) continue;
+            }
+            if(!thread->started || thread->context.pc == 0) {
+                // Initialize the thread context on first execution.
+                if(thread->stack_ptr == 0) {
+                    auto allocation = impl_->session->heap().allocate(
+                        std::max<std::uint32_t>(thread->stack_size, 1024), 8);
+                    if(!allocation) continue;
+                    thread->stack_ptr = allocation.value().value;
+                }
+                thread->context.pc = thread->entry;
+                thread->context.lr = impl_->session->magic_return_pc() | 1u;
+                thread->context.sp = (thread->stack_ptr +
+                    static_cast<std::uint32_t>(std::max<std::uint32_t>(thread->stack_size, 1024))) & ~7u;
+                thread->context.r[0] = thread->context_arg;
+                thread->started = true;
+            }
+            auto sliced = impl_->session->run_context_slice(thread->context, 1500);
+            if(!sliced) continue;
+            if(sliced.value().status == RuntimeSliceStatus::Finished) {
+                thread->finished = true;
+                thread->return_value = static_cast<std::int32_t>(sliced.value().return_value.value_or(0));
+            } else if(sliced.value().status == RuntimeSliceStatus::Blocked && sliced.value().wait) {
+                impl_->furi->mark_thread_blocked(thread, *sliced.value().wait);
+            }
+        }
+    }
+
     // Continuation completion: if the main context is blocked, check whether
     // the wait is now satisfiable and resume it with the completion result.
     if(impl_->session->blocked() && impl_->furi) {
