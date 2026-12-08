@@ -41,6 +41,7 @@ Result<void> LibcService::register_handlers(ApiDispatcher& dispatcher) {
         {"strtol", &LibcService::strtol_impl},
         {"strtoul", &LibcService::strtol_impl},
         {"sscanf", &LibcService::sscanf_impl},
+        {"__wrap_vsnprintf", &LibcService::snprintf},
         {"abort", &LibcService::abort_impl},
         {"strlcat", &LibcService::strlcat},
         {"strncpy", &LibcService::strncpy},

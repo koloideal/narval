@@ -203,6 +203,11 @@ private:
     Result<void> hal_speaker_is_mine(ApiInvocation& invocation);
     Result<void> hal_version_get_name_ptr(ApiInvocation& invocation);
     Result<void> memmgr_get_free_heap(ApiInvocation& invocation);
+    Result<void> hal_random_fill_buf(ApiInvocation& invocation);
+    Result<void> path_extract_filename(ApiInvocation& invocation);
+    Result<void> path_extract_dirname(ApiInvocation& invocation);
+    Result<void> path_extract_basename(ApiInvocation& invocation);
+    Result<void> path_extract_extension(ApiInvocation& invocation);
     Result<void> hal_usb_get_config(ApiInvocation& invocation);
     Result<void> nfc_alloc(ApiInvocation& invocation);
     Result<void> nfc_free(ApiInvocation& invocation);

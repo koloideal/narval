@@ -158,6 +158,91 @@ void register_extra_firmware_variables(ApiCatalog& catalog) {
     }
 }
 
+
+void register_note_variables(ApiCatalog& catalog) {
+    for(const char* variable_name : {
+            "message_note_c2",
+            "message_note_cs2",
+            "message_note_d2",
+            "message_note_ds2",
+            "message_note_e2",
+            "message_note_f2",
+            "message_note_fs2",
+            "message_note_g2",
+            "message_note_gs2",
+            "message_note_a2",
+            "message_note_as2",
+            "message_note_b2",
+            "message_note_c3",
+            "message_note_cs3",
+            "message_note_d3",
+            "message_note_ds3",
+            "message_note_e3",
+            "message_note_f3",
+            "message_note_fs3",
+            "message_note_g3",
+            "message_note_gs3",
+            "message_note_a3",
+            "message_note_as3",
+            "message_note_b3",
+            "message_note_c4",
+            "message_note_cs4",
+            "message_note_d4",
+            "message_note_ds4",
+            "message_note_e4",
+            "message_note_f4",
+            "message_note_fs4",
+            "message_note_g4",
+            "message_note_gs4",
+            "message_note_a4",
+            "message_note_as4",
+            "message_note_b4",
+            "message_note_c5",
+            "message_note_cs5",
+            "message_note_d5",
+            "message_note_ds5",
+            "message_note_e5",
+            "message_note_f5",
+            "message_note_fs5",
+            "message_note_g5",
+            "message_note_gs5",
+            "message_note_a5",
+            "message_note_as5",
+            "message_note_b5",
+            "message_note_c6",
+            "message_note_cs6",
+            "message_note_d6",
+            "message_note_ds6",
+            "message_note_e6",
+            "message_note_f6",
+            "message_note_fs6",
+            "message_note_g6",
+            "message_note_gs6",
+            "message_note_a6",
+            "message_note_as6",
+            "message_note_b6",
+            "message_note_c7",
+            "message_note_cs7",
+            "message_note_d7",
+            "message_note_ds7",
+            "message_note_e7",
+            "message_note_f7",
+            "message_note_fs7",
+            "message_note_g7",
+            "message_note_gs7",
+            "message_note_a7",
+            "message_note_as7",
+            "message_note_b7"}) {
+        ApiSymbolDescription variable;
+        variable.name = variable_name;
+        variable.kind = ApiSymbolKind::Variable;
+        variable.availability = ApiSymbolAvailability::Implemented;
+        variable.backing_size = 8;
+        variable.backing_alignment = 4;
+        (void)catalog.register_symbol(variable);
+    }
+}
+
 } // namespace
 
 struct RuntimeHost::Impl {
@@ -250,6 +335,7 @@ Result<std::unique_ptr<RuntimeHost>> RuntimeHost::create(RuntimeHostOptions opti
     register_misc_variables(host->impl_->catalog);
     register_gpio_ext_pins(host->impl_->catalog);
     register_extra_firmware_variables(host->impl_->catalog);
+    register_note_variables(host->impl_->catalog);
     host->impl_->dispatcher.set_fallback_handler([](ApiInvocation& invocation) {
         invocation.set_result_u32(0);
         return Result<void>::success();

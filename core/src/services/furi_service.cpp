@@ -48,6 +48,10 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_string_set", &FuriService::string_set},
         {"furi_string_set_str", &FuriService::string_set_str},
         {"furi_string_push_back", &FuriService::string_push_back},
+        {"path_extract_filename", &FuriService::path_extract_filename},
+        {"path_extract_dirname", &FuriService::path_extract_dirname},
+        {"path_extract_basename", &FuriService::path_extract_basename},
+        {"path_extract_extension", &FuriService::path_extract_extension},
         {"furi_string_cat", &FuriService::string_cat},
         {"furi_string_cat_str", &FuriService::string_cat_str},
         {"furi_string_cat_char", &FuriService::string_cat_char},
@@ -128,6 +132,21 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"nfc_listener_alloc", &FuriService::nfc_alloc},
         {"nfc_listener_free", &FuriService::nfc_free},
         {"subghz_devices_init", &FuriService::hal_usb_set_config},
+        {"subghz_devices_begin", &FuriService::hal_usb_set_config},
+        {"subghz_devices_end", &FuriService::hal_usb_set_config},
+        {"subghz_devices_reset", &FuriService::hal_usb_set_config},
+        {"subghz_devices_get_by_name", &FuriService::hal_version_get_name_ptr},
+        {"furi_hal_spi_acquire", &FuriService::hal_speaker_acquire},
+        {"furi_hal_spi_release", &FuriService::hal_usb_set_config},
+        {"bt_profile_restore_default", &FuriService::hal_usb_set_config},
+        {"bt_profile_start", &FuriService::hal_usb_set_config},
+        {"bt_disconnect", &FuriService::hal_usb_set_config},
+        {"furi_hal_power_suppress_charge_enter", &FuriService::hal_usb_set_config},
+        {"furi_hal_power_suppress_charge_exit", &FuriService::hal_usb_set_config},
+        {"furi_hal_random_fill_buf", &FuriService::hal_random_fill_buf},
+        {"nfc_poller_start", &FuriService::hal_speaker_acquire},
+        {"nfc_device_alloc", &FuriService::nfc_alloc},
+        {"nfc_device_free", &FuriService::nfc_free},
         {"subghz_devices_deinit", &FuriService::hal_usb_set_config},
         {"furi_hal_usb_get_config", &FuriService::hal_usb_get_config},
         {"furi_hal_usb_enable", &FuriService::hal_usb_set_config},
@@ -1475,6 +1494,61 @@ Result<void> FuriService::string_push_back(ApiInvocation& invocation) {
     if(!base) return Result<void>::failure(base.error());
     base.value().push_back(static_cast<char>(character.value() & 0xff));
     return write_string_object(handle, base.value(), invocation.memory());
+}
+
+
+Result<void> FuriService::hal_random_fill_buf(ApiInvocation& invocation) {
+    auto ptr = arg(invocation, 0);
+    auto size = arg(invocation, 1);
+    if(!ptr || !size) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "random fill args"));
+    std::vector<std::byte> bytes(size.value(), std::byte{0});
+    for(auto& byte : bytes) byte = static_cast<std::byte>(std::rand() & 0xff);
+    auto written = invocation.memory().write(GuestPtr{ptr.value()}, std::span<const std::byte>(bytes.data(), bytes.size()));
+    if(!written) return Result<void>::failure(written.error());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+Result<void> FuriService::path_extract_filename(ApiInvocation& invocation) {
+    auto path_handle = arg(invocation, 0);
+    if(!path_handle) return Result<void>::failure(path_handle.error());
+    auto path = read_string_object(path_handle.value(), invocation.memory());
+    if(!path) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const auto slash = path.value().rfind('/');
+    const std::string filename = slash == std::string::npos ? path.value() : path.value().substr(slash + 1);
+    auto out_handle = arg(invocation, 1);
+    if(out_handle && out_handle.value() != 0) {
+        return write_string_object(out_handle.value(), filename, invocation.memory());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::path_extract_dirname(ApiInvocation& invocation) {
+    auto path_ptr = arg(invocation, 0);
+    auto out_handle = arg(invocation, 1);
+    if(!path_ptr || !out_handle) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "dirname args"));
+    auto path = read_guest_cstring(invocation.memory(), GuestPtr{path_ptr.value()});
+    if(!path) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const auto slash = path.value().rfind('/');
+    const std::string dirname = slash == std::string::npos ? "" : path.value().substr(0, slash);
+    return write_string_object(out_handle.value(), dirname, invocation.memory());
+}
+
+Result<void> FuriService::path_extract_basename(ApiInvocation& invocation) {
+    return path_extract_filename(invocation);
+}
+
+Result<void> FuriService::path_extract_extension(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
 }
 
 } // namespace narval

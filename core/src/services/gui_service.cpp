@@ -222,6 +222,15 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"dialog_message_set_text", &GuiService::dialog_message_set_text},
         {"dialog_message_set_buttons", &GuiService::dialog_message_set_buttons},
         {"dialog_message_show", &GuiService::dialog_message_show},
+        {"loading_alloc", &GuiService::loading_alloc},
+        {"loading_free", &GuiService::loading_free},
+        {"loading_get_view", &GuiService::loading_get_view},
+        {"text_box_set_focus", &GuiService::text_box_set_focus},
+        {"canvas_invert_color", &GuiService::canvas_invert_color},
+        {"canvas_draw_glyph", &GuiService::canvas_draw_glyph},
+        {"elements_multiline_text_aligned", &GuiService::elements_multiline_text_aligned},
+        {"elements_slightly_rounded_box", &GuiService::elements_slightly_rounded_box},
+        {"elements_scrollbar_pos", &GuiService::elements_scrollbar_pos},
         {"view_dispatcher_set_tick_event_callback", &GuiService::view_dispatcher_set_tick_event_callback},
         {"canvas_draw_icon", &GuiService::canvas_draw_icon},
         {"canvas_clear", &GuiService::canvas_clear},
@@ -908,6 +917,11 @@ void GuiService::pump_redraw(std::uint32_t current_tick) {
     auto view_it = dispatcher->views.find(dispatcher->current_view);
     if(view_it != dispatcher->views.end()) {
         auto view = handles_->get<ViewObject>(view_it->second);
+        if(view && view->host_widget_kind == 9) {
+            draw_loading_host();
+            dispatcher->redraw_pending = false;
+            return;
+        }
         if(view && view->host_widget_kind == 8) {
             auto dialog = handles_->get<DialogExObject>(view->host_widget_handle);
             if(dialog) {
@@ -3223,6 +3237,72 @@ Result<void> GuiService::dialog_message_show(ApiInvocation& invocation) {
     // continuation semantics land with the dialogs service; meanwhile the
     // dialog is shown through the dispatcher when the app provides one and
     // the back result is returned immediately otherwise.
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+void GuiService::draw_loading_host() {
+    framebuffer_.clear();
+    CanvasObject canvas;
+    canvas.framebuffer = &framebuffer_;
+    canvas.color = 1;
+    canvas.orientation = 0;
+    static const char* frames[] = {"|", "/", "-", "\\"};
+    static std::uint32_t frame = 0;
+    frame = (frame + 1) % 4;
+    draw_text(canvas, 60, 28, frames[frame]);
+}
+
+Result<void> GuiService::loading_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<LoadingObject>()));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::loading_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::loading_get_view(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto view = std::make_shared<ViewObject>();
+    view->host_widget_handle = handle.value();
+    view->host_widget_kind = 9;
+    invocation.set_result_u32(handles_->insert(view));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::text_box_set_focus(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::canvas_invert_color(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::canvas_draw_glyph(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::elements_multiline_text_aligned(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::elements_slightly_rounded_box(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::elements_scrollbar_pos(ApiInvocation& invocation) {
     invocation.set_result_u32(0);
     return Result<void>::success();
 }

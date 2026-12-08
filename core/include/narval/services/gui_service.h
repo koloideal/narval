@@ -338,6 +338,19 @@ private:
     Result<void> dialog_message_set_text(ApiInvocation& invocation);
     Result<void> dialog_message_set_buttons(ApiInvocation& invocation);
     Result<void> dialog_message_show(ApiInvocation& invocation);
+    Result<void> loading_alloc(ApiInvocation& invocation);
+    Result<void> loading_free(ApiInvocation& invocation);
+    Result<void> loading_get_view(ApiInvocation& invocation);
+    Result<void> text_box_set_focus(ApiInvocation& invocation);
+    Result<void> canvas_invert_color(ApiInvocation& invocation);
+    Result<void> canvas_draw_glyph(ApiInvocation& invocation);
+    Result<void> elements_multiline_text_aligned(ApiInvocation& invocation);
+    Result<void> elements_slightly_rounded_box(ApiInvocation& invocation);
+    Result<void> elements_scrollbar_pos(ApiInvocation& invocation);
+    void draw_loading_host();
+    struct LoadingObject {
+        std::uint32_t unused = 0;
+    };
     void draw_dialog_ex_host(DialogExObject& dialog);
     bool handle_dialog_ex_key(DialogExObject& dialog, InputKey key);
     void draw_text_box_host(struct TextBoxObjectT& box);
