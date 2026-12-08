@@ -1,3 +1,4 @@
+#include <ctime>
 #include <narval/services/furi_service.h>
 
 #include <narval/memory/guest_string.h>
@@ -83,6 +84,7 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_thread_flags_get", &FuriService::thread_flags_get},
         {"furi_thread_yield", &FuriService::thread_yield},
         {"furi_ms_to_ticks", &FuriService::ms_to_ticks},
+        {"furi_hal_rtc_get_datetime", &FuriService::rtc_get_datetime},
         {"furi_kernel_get_tick_frequency", &FuriService::kernel_tick_frequency},
         {"furi_thread_set_callback", &FuriService::thread_set_callback},
         {"furi_thread_set_context", &FuriService::thread_set_context},
@@ -1195,6 +1197,33 @@ Result<void> FuriService::stream_buffer_set_trigger_level(ApiInvocation& invocat
     if(!handle || !level) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "trigger args"));
     auto stream = handles_->get<StreamBufferObject>(handle.value());
     if(stream) stream->trigger_level = level.value() == 0 ? 1 : level.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+Result<void> FuriService::rtc_get_datetime(ApiInvocation& invocation) {
+    auto ptr = arg(invocation, 0);
+    if(!ptr) return Result<void>::failure(ptr.error());
+    const std::time_t now = std::time(nullptr);
+    std::tm tm_value{};
+    localtime_r(&now, &tm_value);
+    // FuriHalRtcDateTime packed little-endian u16 fields:
+    // hour, minute, second, weekday, day, month, year.
+    std::vector<std::byte> bytes(14, std::byte{0});
+    auto put16 = [&](std::size_t offset, std::uint16_t value) {
+        bytes[offset] = static_cast<std::byte>(value & 0xff);
+        bytes[offset + 1] = static_cast<std::byte>((value >> 8) & 0xff);
+    };
+    put16(0, static_cast<std::uint16_t>(tm_value.tm_hour));
+    put16(2, static_cast<std::uint16_t>(tm_value.tm_min));
+    put16(4, static_cast<std::uint16_t>(tm_value.tm_sec));
+    put16(6, static_cast<std::uint16_t>(tm_value.tm_wday == 0 ? 7 : tm_value.tm_wday));
+    put16(8, static_cast<std::uint16_t>(tm_value.tm_mday));
+    put16(10, static_cast<std::uint16_t>(tm_value.tm_mon + 1));
+    put16(12, static_cast<std::uint16_t>(tm_value.tm_year + 1900));
+    auto written = invocation.memory().write(GuestPtr{ptr.value()}, std::span<const std::byte>(bytes.data(), bytes.size()));
+    if(!written) return Result<void>::failure(written.error());
     invocation.set_result_u32(0);
     return Result<void>::success();
 }

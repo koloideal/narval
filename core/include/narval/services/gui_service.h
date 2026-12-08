@@ -214,6 +214,9 @@ private:
     Result<void> scene_manager_set_scene_state(ApiInvocation& invocation);
     Result<void> scene_manager_get_scene_state(ApiInvocation& invocation);
     Result<void> scene_manager_has_previous_scene(ApiInvocation& invocation);
+    Result<void> scene_manager_search_and_switch_to_previous_scene(ApiInvocation& invocation);
+    Result<void> scene_manager_stop(ApiInvocation& invocation);
+    Result<void> view_set_previous_callback(ApiInvocation& invocation);
     Result<void> widget_alloc(ApiInvocation& invocation);
     Result<void> widget_free(ApiInvocation& invocation);
     Result<void> widget_reset(ApiInvocation& invocation);

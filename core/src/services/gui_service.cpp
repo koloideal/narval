@@ -129,6 +129,7 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"view_dispatcher_set_custom_event_callback", &GuiService::view_dispatcher_set_custom_event_callback},
         {"view_dispatcher_set_input_event_callback", &GuiService::view_dispatcher_set_input_event_callback},
         {"view_dispatcher_send_custom_event", &GuiService::view_dispatcher_send_custom_event},
+        {"view_set_previous_callback", &GuiService::view_set_previous_callback},
         {"submenu_alloc", &GuiService::submenu_alloc},
         {"submenu_free", &GuiService::submenu_free},
         {"submenu_add_item", &GuiService::submenu_add_item},
@@ -146,6 +147,9 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"scene_manager_set_scene_state", &GuiService::scene_manager_set_scene_state},
         {"scene_manager_get_scene_state", &GuiService::scene_manager_get_scene_state},
         {"scene_manager_has_previous_scene", &GuiService::scene_manager_has_previous_scene},
+        {"scene_manager_search_and_switch_to_previous_scene", &GuiService::scene_manager_search_and_switch_to_previous_scene},
+        {"scene_manager_search_and_switch_to_another_scene", &GuiService::scene_manager_search_and_switch_to_previous_scene},
+        {"scene_manager_stop", &GuiService::scene_manager_stop},
         {"widget_alloc", &GuiService::widget_alloc},
         {"widget_free", &GuiService::widget_free},
         {"widget_reset", &GuiService::widget_reset},
@@ -2223,6 +2227,49 @@ Result<void> GuiService::text_input_set_result_callback(ApiInvocation& invocatio
 }
 
 Result<void> GuiService::text_input_set_minimum_length(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+Result<void> GuiService::scene_manager_search_and_switch_to_previous_scene(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto scene = arg(invocation, 1);
+    if(!handle || !scene) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "search args"));
+    auto manager = handles_->get<SceneManagerObjectT>(handle.value());
+    if(!manager) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid scene manager"));
+
+    auto position = std::find(manager->scene_stack.begin(), manager->scene_stack.end(), scene.value());
+    if(position == manager->scene_stack.end()) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    if(manager->current_scene < manager->on_exit.size() && invoker_ && manager->on_exit[manager->current_scene] != 0) {
+        (void)invoker_->invoke_sync(manager->on_exit[manager->current_scene], {manager->context, 0, 0, 0}, 1);
+    }
+    while(!manager->scene_stack.empty() && manager->scene_stack.back() != scene.value()) {
+        const std::uint32_t dropped = manager->scene_stack.back();
+        manager->scene_stack.pop_back();
+        if(dropped < manager->on_exit.size() && invoker_ && manager->on_exit[dropped] != 0) {
+            (void)invoker_->invoke_sync(manager->on_exit[dropped], {manager->context, 0, 0, 0}, 1);
+        }
+    }
+    if(!manager->scene_stack.empty()) manager->scene_stack.pop_back();
+    manager->current_scene = scene.value();
+    if(invoker_ && scene.value() < manager->on_enter.size() && manager->on_enter[scene.value()] != 0) {
+        (void)invoker_->invoke_sync(manager->on_enter[scene.value()], {manager->context, 0, 0, 0}, 1);
+    }
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::scene_manager_stop(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+Result<void> GuiService::view_set_previous_callback(ApiInvocation& invocation) {
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
