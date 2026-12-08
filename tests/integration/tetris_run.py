@@ -25,8 +25,7 @@ class RuntimeInvocation:
 
 class InvocationRunner(ABC):
     @abstractmethod
-    def run(self, invocation: RuntimeInvocation, workdir: Path) -> RunOutcome:
-        ...
+    def run(self, invocation: RuntimeInvocation, workdir: Path) -> RunOutcome: ...
 
 
 class SubprocessInvocationRunner(InvocationRunner):
@@ -52,8 +51,7 @@ class SubprocessInvocationRunner(InvocationRunner):
 
 class Expectation(ABC):
     @abstractmethod
-    def check(self, outcome: RunOutcome) -> str | None:
-        ...
+    def check(self, outcome: RunOutcome) -> str | None: ...
 
 
 class ExitCodeExpectation(Expectation):
@@ -89,8 +87,7 @@ class FramebufferExpectation(Expectation):
 
 
 class Verdict(Protocol):
-    def report(self, failures: list[str], outcome: RunOutcome) -> int:
-        ...
+    def report(self, failures: list[str], outcome: RunOutcome) -> int: ...
 
 
 @dataclass
@@ -103,8 +100,9 @@ class ConsoleVerdict:
             print("--- output ---")
             print(outcome.output[-2000:])
             return 1
-        print("tetris integration OK: input processed, clean exit,"
-              " non-blank framebuffer")
+        print(
+            "tetris integration OK: input processed, clean exit, non-blank framebuffer"
+        )
         return 0
 
 
