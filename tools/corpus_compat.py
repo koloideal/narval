@@ -1,67 +1,184 @@
-#!/usr/bin/env python3
-"""Batch compatibility analysis of a FAP corpus against the runtime catalog.
+from __future__ import annotations
 
-Runs `narval info --json` for every .fap in the corpus and aggregates:
-- compatibility level distribution
-- histogram of missing symbols across the corpus (implementation priority)
-- per-category breakdown
-"""
 import json
 import subprocess
 import sys
+from abc import ABC, abstractmethod
 from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Iterable
 
-def main():
-    narval = sys.argv[1] if len(sys.argv) > 1 else "build/unicorn/narval"
-    corpus = Path(sys.argv[2] if len(sys.argv) > 2 else
-                  "/home/kolo/.cache/narval-fap-corpus/resources/apps")
-    faps = sorted(corpus.rglob("*.fap"))
-    print(f"corpus: {len(faps)} fap files", file=sys.stderr)
 
-    levels = Counter()
-    missing_histogram = Counter()
-    per_category = {}
-    loadable = []
-    errors = 0
+@dataclass(frozen=True)
+class CompatibilityReport:
+    path: Path
+    level: str
+    implemented: int
+    stubbed: int
+    missing: int
+    missing_symbols: tuple[str, ...]
+    total_imports: int
 
-    for index, fap in enumerate(faps):
-        if index % 100 == 0:
-            print(f"progress: {index}/{len(faps)}", file=sys.stderr)
+
+@dataclass(frozen=True)
+class CorpusStatistics:
+    analyzed: int
+    failed: int
+    levels: Counter[str]
+    missing_histogram: Counter[str]
+    loadable_paths: tuple[Path, ...]
+
+
+class CorpusScanner(ABC):
+    @abstractmethod
+    def scan(self) -> list[Path]:
+        ...
+
+
+class RecursiveFapScanner(CorpusScanner):
+    def __init__(self, root: Path) -> None:
+        self._root: Path = root
+
+    def scan(self) -> list[Path]:
+        return sorted(self._root.rglob("*.fap"))
+
+
+class ReportSource(ABC):
+    @abstractmethod
+    def analyze(self, fap: Path) -> CompatibilityReport | None:
+        ...
+
+
+class NarvalCliReportSource(ReportSource):
+    def __init__(self, binary: Path, timeout_seconds: float = 20.0) -> None:
+        self._binary: Path = binary
+        self._timeout: float = timeout_seconds
+
+    def analyze(self, fap: Path) -> CompatibilityReport | None:
         try:
-            out = subprocess.run(
-                [narval, "info", str(fap), "--json"],
-                capture_output=True, text=True, timeout=20)
-            if out.returncode != 0 or not out.stdout.startswith("{"):
-                errors += 1
-                continue
-            report = json.loads(out.stdout)
-        except (subprocess.TimeoutExpired, json.JSONDecodeError):
-            errors += 1
-            continue
+            completed: subprocess.CompletedProcess[str] = subprocess.run(
+                [str(self._binary), "info", str(fap), "--json"],
+                capture_output=True,
+                text=True,
+                timeout=self._timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return None
+        if completed.returncode != 0 or not completed.stdout.startswith("{"):
+            return None
+        try:
+            payload: dict[str, object] = json.loads(completed.stdout)
+        except json.JSONDecodeError:
+            return None
+        symbols: object = payload.get("missing_symbols", [])
+        return CompatibilityReport(
+            path=fap,
+            level=str(payload.get("level", "unknown")),
+            implemented=int(payload.get("implemented", 0)),
+            stubbed=int(payload.get("stubbed", 0)),
+            missing=int(payload.get("missing", 0)),
+            missing_symbols=tuple(str(item) for item in symbols) if isinstance(symbols, list) else (),
+            total_imports=int(payload.get("total_imports", 0)),
+        )
 
-        category = fap.relative_to(corpus).parts[0]
-        levels[report["level"]] += 1
-        cat = per_category.setdefault(category, Counter())
-        cat[report["level"]] += 1
-        for symbol in report["missing_symbols"]:
-            missing_histogram[symbol] += 1
-        if report["missing"] == 0:
-            loadable.append(str(fap.relative_to(corpus)))
 
-    total = sum(levels.values())
-    print(f"\n## corpus compatibility: {total} analyzed, {errors} failed to parse\n")
-    print("### levels")
-    for level, count in levels.most_common():
-        print(f"  {level:22s} {count:5d}  ({100.0*count/max(total,1):.1f}%)")
-    print("\n### fully loadable (no missing imports):", len(loadable))
-    print("\n### missing symbol histogram (all)")
-    for symbol, count in missing_histogram.most_common():
-        print(f"  {count:5d}  {symbol}")
-    print("\n### per-category levels")
-    for category in sorted(per_category):
-        parts = ", ".join(f"{lvl}={n}" for lvl, n in per_category[category].most_common())
-        print(f"  {category:15s} {parts}")
+class StatisticsAggregator(ABC):
+    @abstractmethod
+    def aggregate(self, reports: Iterable[CompatibilityReport], failures: int) -> CorpusStatistics:
+        ...
+
+
+class HistogramAggregator(StatisticsAggregator):
+    def aggregate(self, reports: Iterable[CompatibilityReport], failures: int) -> CorpusStatistics:
+        levels: Counter[str] = Counter()
+        histogram: Counter[str] = Counter()
+        loadable: list[Path] = []
+        analyzed: int = 0
+        for report in reports:
+            analyzed += 1
+            levels[report.level] += 1
+            for symbol in report.missing_symbols:
+                histogram[symbol] += 1
+            if report.missing == 0:
+                loadable.append(report.path)
+        return CorpusStatistics(
+            analyzed=analyzed,
+            failed=failures,
+            levels=levels,
+            missing_histogram=histogram,
+            loadable_paths=tuple(loadable),
+        )
+
+
+class StatisticsRenderer(ABC):
+    @abstractmethod
+    def render(self, statistics: CorpusStatistics) -> str:
+        ...
+
+
+class MarkdownStatisticsRenderer(StatisticsRenderer):
+    def __init__(self, histogram_limit: int = 40) -> None:
+        self._histogram_limit: int = histogram_limit
+
+    def render(self, statistics: CorpusStatistics) -> str:
+        lines: list[str] = []
+        lines.append(f"## corpus compatibility: {statistics.analyzed} analyzed, {statistics.failed} failed to parse")
+        lines.append("")
+        lines.append("### levels")
+        for level, count in statistics.levels.most_common():
+            share: float = count / max(statistics.analyzed, 1) * 100.0
+            lines.append(f"  {level:24s} {count:5d}  ({share:.1f}%)")
+        lines.append("")
+        lines.append(f"### fully loadable (no missing imports): {len(statistics.loadable_paths)}")
+        for path in statistics.loadable_paths:
+            lines.append(f"  {path.name}")
+        lines.append("")
+        lines.append("### missing symbol histogram (all)")
+        for symbol, count in statistics.missing_histogram.most_common(self._histogram_limit):
+            lines.append(f"  {count:6d}  {symbol}")
+        return "\n".join(lines) + "\n"
+
+
+@dataclass
+class CorpusAnalysis:
+    scanner: CorpusScanner
+    source: ReportSource
+    aggregator: StatisticsAggregator
+    renderer: StatisticsRenderer
+    progress_every: int = 100
+
+    def run(self) -> str:
+        faps: list[Path] = self.scanner.scan()
+        print(f"corpus: {len(faps)} fap files", file=sys.stderr)
+        reports: list[CompatibilityReport] = []
+        failures: int = 0
+        for index, fap in enumerate(faps):
+            if index % self.progress_every == 0:
+                print(f"progress: {index}/{len(faps)}", file=sys.stderr)
+            report: CompatibilityReport | None = self.source.analyze(fap)
+            if report is None:
+                failures += 1
+            else:
+                reports.append(report)
+        statistics: CorpusStatistics = self.aggregator.aggregate(reports, failures)
+        return self.renderer.render(statistics)
+
+
+def main(argv: list[str]) -> int:
+    binary: Path = Path(argv[1]) if len(argv) > 1 else Path("build/unicorn/narval")
+    corpus_root: Path = Path(argv[2]) if len(argv) > 2 else Path(
+        "/home/kolo/.cache/narval-fap-corpus/resources/apps"
+    )
+    analysis: CorpusAnalysis = CorpusAnalysis(
+        scanner=RecursiveFapScanner(corpus_root),
+        source=NarvalCliReportSource(binary),
+        aggregator=HistogramAggregator(),
+        renderer=MarkdownStatisticsRenderer(),
+    )
+    sys.stdout.write(analysis.run())
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main(sys.argv))

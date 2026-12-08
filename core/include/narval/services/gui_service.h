@@ -207,7 +207,6 @@ private:
     Result<void> widget_reset(ApiInvocation& invocation);
     Result<void> widget_get_view(ApiInvocation& invocation);
     Result<void> widget_add_rect_element(ApiInvocation& invocation);
-    Result<void> widget_add_frame_element(ApiInvocation& invocation);
     Result<void> widget_add_string_element(ApiInvocation& invocation);
     Result<void> widget_add_string_multiline_element(ApiInvocation& invocation);
     Result<void> widget_add_text_box_element(ApiInvocation& invocation);

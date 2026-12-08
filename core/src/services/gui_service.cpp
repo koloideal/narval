@@ -150,7 +150,6 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"widget_reset", &GuiService::widget_reset},
         {"widget_get_view", &GuiService::widget_get_view},
         {"widget_add_rect_element", &GuiService::widget_add_rect_element},
-        {"widget_add_frame_element", &GuiService::widget_add_frame_element},
         {"widget_add_string_element", &GuiService::widget_add_string_element},
         {"widget_add_string_multiline_element", &GuiService::widget_add_string_multiline_element},
         {"widget_add_text_box_element", &GuiService::widget_add_text_box_element},
@@ -1561,12 +1560,6 @@ void GuiService::draw_widget_host(WidgetObject& widget) {
                 fill_rect(canvas, element.x + element.w - 1, element.y, 1, element.h, true);
             }
             break;
-        case 2: // frame
-            fill_rect(canvas, element.x, element.y, element.w, 1, true);
-            fill_rect(canvas, element.x, element.y + element.h - 1, element.w, 1, true);
-            fill_rect(canvas, element.x, element.y, 1, element.h, true);
-            fill_rect(canvas, element.x + element.w - 1, element.y, 1, element.h, true);
-            break;
         case 3: // string / string multiline
         case 4: // text box
         case 6: { // text scroll
@@ -1680,24 +1673,6 @@ Result<void> GuiService::widget_add_rect_element(ApiInvocation& invocation) {
     if(h) element.h = static_cast<std::int32_t>(h.value());
     if(radius) element.aux = radius.value();
     if(fill) element.aux2 = fill.value();
-    widget->elements.push_back(std::move(element));
-    invocation.set_result_u32(0);
-    return Result<void>::success();
-}
-
-Result<void> GuiService::widget_add_frame_element(ApiInvocation& invocation) {
-    auto handle = arg(invocation, 0);
-    if(!handle) return Result<void>::failure(handle.error());
-    auto widget = handles_->get<WidgetObject>(handle.value());
-    if(!widget) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid widget"));
-    WidgetElement element;
-    element.kind = 2;
-    auto x = arg(invocation, 1); auto y = arg(invocation, 2);
-    auto w = arg(invocation, 3); auto h = arg(invocation, 4);
-    if(x) element.x = static_cast<std::int32_t>(x.value());
-    if(y) element.y = static_cast<std::int32_t>(y.value());
-    if(w) element.w = static_cast<std::int32_t>(w.value());
-    if(h) element.h = static_cast<std::int32_t>(h.value());
     widget->elements.push_back(std::move(element));
     invocation.set_result_u32(0);
     return Result<void>::success();
