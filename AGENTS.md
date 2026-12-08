@@ -202,6 +202,13 @@ Loader pipeline
     `view_port_update`. Narval воспроизводит это поведение, а не только explicit-update путь.
 14. libc-функции с out-параметрами (`strtoul` endptr и т.п.) обязаны писать результат в guest
 15. Heatshrink-декодер обязан воспроизводить каноничную семантику окна: backreference индексирует
+16. Порядок аргументов guest callbacks обязан совпадать с firmware-сигнатурами точь-в-точь —
+    сверять с исходником прошивки, не с интуицией. Инверсия (event, context) вместо (context, event)
+    не падает на месте вызова: маленький integer (index/event id) уходит в r0 как «указатель»,
+    и краш происходит глубоко внутри guest-кода коллбэка при первом чтении члена структуры.
+    Диагностическая сигнатура — memory fault read по крошечному адресу (0x4, 0x8, индекс+offset).
+    Обнаружены и исправлены две инверсии: submenu item callback и dispatcher custom event.
+    При добавлении новых callback-типов — audit против firmware .h/.c обязателен.
     циркулярное окно 2^window_sz2 байт, изначально заполненное нулями, а не produced output.
     Поток валидно начинается с backref'а — именно так сжимаются sparse bitmaps. Формат icon frame:
     флаг сжатия (1 байт), reserved, u16 LE размер потока, heatshrink window=8 lookahead=4 MSB-first;
