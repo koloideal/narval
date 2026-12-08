@@ -5,17 +5,9 @@
 #include <narval/application/fap_image_loader.h>
 #include <narval/domain/error.h>
 #include <narval/memory/guest_memory.h>
+#include <narval/domain/input_types.h>
 
 namespace narval {
-
-enum class InputKey : std::uint32_t {
-    Up = 0,
-    Down = 1,
-    Right = 2,
-    Left = 3,
-    Ok = 4,
-    Back = 5,
-};
 
 class InputHardwareService {
 public:

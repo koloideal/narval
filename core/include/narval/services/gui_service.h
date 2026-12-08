@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <narval/api/api_dispatcher.h>
+#include <narval/domain/input_types.h>
 #include <narval/memory/handle_table.h>
 #include <narval/runtime/guest_work_queue.h>
 #include <vector>
@@ -31,6 +32,7 @@ public:
     GuiService(HandleTable& handles, GuestWorkQueue& work_queue);
 
     Result<void> register_handlers(ApiDispatcher& dispatcher);
+    Result<bool> inject_input(InputKey key, InputType type);
     MonoFramebuffer& framebuffer();
     const MonoFramebuffer& framebuffer() const;
 
@@ -82,6 +84,8 @@ private:
     GuestWorkQueue* work_queue_;
     MonoFramebuffer framebuffer_;
     std::uint32_t canvas_handle_ = 0;
+    std::uint32_t input_sequence_ = 0;
+    std::uint32_t active_input_viewport_ = 0;
 };
 
 } // namespace narval

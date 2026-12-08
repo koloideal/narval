@@ -246,10 +246,28 @@ Result<bool> RuntimeSession::pump_guest_work(std::uint64_t max_instructions) {
     CpuContext callback_context;
     callback_context.pc = item->function.value;
     callback_context.lr = memory_options_.magic_return_pc | 1u;
-    callback_context.sp = (memory_options_.callback_stack_base.value +
+    std::uint32_t sp = (memory_options_.callback_stack_base.value +
         static_cast<std::uint32_t>(memory_options_.callback_stack_size)) & ~7u;
+
+    GuestPtr payload_ptr{0};
+    if(!item->stack_payload.empty()) {
+        const std::uint32_t payload_size = static_cast<std::uint32_t>(item->stack_payload.size());
+        const std::uint32_t aligned_size = (payload_size + 7u) & ~7u;
+        sp -= aligned_size;
+        payload_ptr = GuestPtr{sp};
+        auto written = memory_->write(payload_ptr, item->stack_payload);
+        if(!written) {
+            return Result<bool>::failure(runtime_error(
+                ErrorCode::IoFailure,
+                "failed to write callback payload to guest stack: " + written.error().message));
+        }
+    }
+
+    callback_context.sp = sp;
     for(std::size_t i = 0; i < item->arg_count && i < 4; ++i) {
-        callback_context.r[i] = item->args[i];
+        callback_context.r[i] = item->args[i] == GuestWorkItem::payload_arg_marker
+            ? payload_ptr.value
+            : item->args[i];
     }
 
     auto executed = execute_context(callback_context, max_instructions);

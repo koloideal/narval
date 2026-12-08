@@ -1,6 +1,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
+#include <map>
+#include <sstream>
 #include <iomanip>
 #include <iostream>
 #include <iterator>
@@ -287,6 +289,41 @@ int command_load(const std::string& path, ApiResolutionMode mode) {
 
 
 
+struct ScriptedInput {
+    int slice = 0;
+    narval::InputKey key = narval::InputKey::Ok;
+    narval::InputType type = narval::InputType::Press;
+};
+
+std::vector<ScriptedInput> parse_input_script(const char* script) {
+    std::vector<ScriptedInput> events;
+    if(script == nullptr) return events;
+    const std::map<std::string, narval::InputKey> keys = {
+        {"up", narval::InputKey::Up}, {"down", narval::InputKey::Down},
+        {"right", narval::InputKey::Right}, {"left", narval::InputKey::Left},
+        {"ok", narval::InputKey::Ok}, {"back", narval::InputKey::Back},
+    };
+    const std::map<std::string, narval::InputType> types = {
+        {"press", narval::InputType::Press}, {"release", narval::InputType::Release},
+        {"short", narval::InputType::Short}, {"long", narval::InputType::Long},
+        {"repeat", narval::InputType::Repeat},
+    };
+    std::istringstream tokens(script);
+    std::string token;
+    while(std::getline(tokens, token, ',')) {
+        std::istringstream parts(token);
+        std::string slice_text, key_text, type_text;
+        if(!std::getline(parts, slice_text, ':')) continue;
+        if(!std::getline(parts, key_text, ':')) continue;
+        if(!std::getline(parts, type_text, ':')) continue;
+        auto key = keys.find(key_text);
+        auto type = types.find(type_text);
+        if(key == keys.end() || type == types.end()) continue;
+        events.push_back(ScriptedInput{std::stoi(slice_text), key->second, type->second});
+    }
+    return events;
+}
+
 void write_pbm(const narval::MonoFramebuffer& framebuffer, const std::string& path) {
     std::ofstream out(path, std::ios::binary);
     out << "P4\n128 64\n";
@@ -385,8 +422,23 @@ int command_run(const std::string& path, bool trace) {
         }
 
         std::cout << "Narval headless run: " << path << '\n';
+        const auto input_script = parse_input_script(std::getenv("NARVAL_INPUT_SCRIPT"));
         std::uint64_t total_instructions = 0;
         for(int slice = 0; slice < 60; ++slice) {
+            for(const auto& event : input_script) {
+                if(event.slice != slice) continue;
+                (void)input_hardware.set_button(
+                    engine->memory(),
+                    event.key,
+                    event.type == narval::InputType::Press ||
+                        event.type == narval::InputType::Long ||
+                        event.type == narval::InputType::Repeat);
+                auto injected = gui.inject_input(event.key, event.type);
+                if(injected && injected.value()) {
+                    std::cout << "input: slice " << slice << " key=" << static_cast<std::uint32_t>(event.key)
+                              << " type=" << static_cast<std::uint32_t>(event.type) << '\n';
+                }
+            }
             auto run = session->run_slice(20000);
             if(!run) {
                 std::cerr << "runtime error: " << run.error().message << '\n';

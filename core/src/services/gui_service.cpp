@@ -185,8 +185,36 @@ Result<void> GuiService::view_port_input_callback_set(ApiInvocation& invocation)
     if(!context) return Result<void>::failure(context.error());
     view_port.value()->input_callback = callback.value();
     view_port.value()->input_context = context.value();
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    active_input_viewport_ = handle.value();
     invocation.set_result_u32(0);
     return Result<void>::success();
+}
+
+Result<bool> GuiService::inject_input(InputKey key, InputType type) {
+    auto view_port = handles_->get<ViewPortObject>(active_input_viewport_);
+    if(view_port == nullptr || view_port->input_callback == 0 || !view_port->enabled) {
+        return Result<bool>::success(false);
+    }
+
+    // InputEvent layout with -fshort-enums: u32 sequence @0, u8 key @4, u8 type @5, padded to 8.
+    std::vector<std::byte> payload(8, std::byte{0});
+    const std::uint32_t sequence = input_sequence_++;
+    for(std::size_t i = 0; i < 4; ++i) {
+        payload[i] = static_cast<std::byte>((sequence >> (i * 8u)) & 0xffu);
+    }
+    payload[4] = static_cast<std::byte>(static_cast<std::uint32_t>(key) & 0xffu);
+    payload[5] = static_cast<std::byte>(static_cast<std::uint32_t>(type) & 0xffu);
+
+    GuestWorkItem item;
+    item.function = GuestPtr{view_port->input_callback};
+    item.args = {GuestWorkItem::payload_arg_marker, view_port->input_context, 0, 0};
+    item.arg_count = 2;
+    item.stack_payload = std::move(payload);
+    item.debug_name = "view-port-input";
+    work_queue_->push(std::move(item));
+    return Result<bool>::success(true);
 }
 
 Result<void> GuiService::view_port_enabled_set(ApiInvocation& invocation) {
