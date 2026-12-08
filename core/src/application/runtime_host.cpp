@@ -214,7 +214,7 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
 
     if(impl_->gui) {
         impl_->gui->process_callback_results();
-        impl_->gui->pump_redraw();
+        impl_->gui->pump_redraw(impl_->time_ms);
     }
 
     if(result.status == RuntimeSliceStatus::Finished && !impl_->final_return_value) {

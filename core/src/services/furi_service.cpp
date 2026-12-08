@@ -56,6 +56,7 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_string_size", &FuriService::string_size},
         {"furi_string_empty", &FuriService::string_empty},
         {"furi_string_clear", &FuriService::string_clear},
+        {"furi_string_reset", &FuriService::string_clear},
         {"furi_string_cmp", &FuriService::string_cmp},
         {"furi_string_cmp_str", &FuriService::string_cmp_str},
         {"furi_string_cmpi", &FuriService::string_cmp},

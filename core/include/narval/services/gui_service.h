@@ -44,7 +44,7 @@ public:
     // callback results and drives the navigation/exit state machine.
     void process_callback_results();
     // Pushes a redraw work item for the active dispatcher view when dirty.
-    void pump_redraw();
+    void pump_redraw(std::uint32_t current_tick = 0);
     // Wait completion for view_dispatcher_run: satisfies once the dispatcher
     // is asked to exit.
     std::optional<std::uint32_t> try_satisfy_wait(const WaitDescriptor& wait);
@@ -71,6 +71,21 @@ private:
         std::uint32_t model_ptr = 0;
         std::uint32_t model_size = 0;
         std::uint32_t orientation = 0;
+        // Host-rendered widget attached to this view (submenu and friends).
+        // When set, drawing and input run host-side instead of guest callbacks.
+        std::uint32_t host_widget_handle = 0;
+        std::uint32_t host_widget_kind = 0; // 1 = submenu
+    };
+    struct SubmenuItem {
+        std::string label;
+        std::uint32_t index = 0;
+        std::uint32_t callback = 0;
+        std::uint32_t context = 0;
+    };
+    struct SubmenuObject {
+        std::vector<SubmenuItem> items;
+        std::string header;
+        std::uint32_t selected = 0;
     };
     struct ViewDispatcherObject {
         std::map<std::uint32_t, std::uint32_t> views;
@@ -83,6 +98,9 @@ private:
         bool running = false;
         bool should_exit = false;
         bool redraw_pending = true;
+        std::uint32_t tick_callback = 0;
+        std::uint32_t tick_period = 0;
+        std::uint32_t next_tick = 0;
     };
 
 
@@ -128,6 +146,14 @@ private:
     Result<void> view_dispatcher_set_custom_event_callback(ApiInvocation& invocation);
     Result<void> view_dispatcher_set_input_event_callback(ApiInvocation& invocation);
     Result<void> view_dispatcher_send_custom_event(ApiInvocation& invocation);
+    Result<void> submenu_alloc(ApiInvocation& invocation);
+    Result<void> submenu_free(ApiInvocation& invocation);
+    Result<void> submenu_add_item(ApiInvocation& invocation);
+    Result<void> submenu_get_view(ApiInvocation& invocation);
+    Result<void> submenu_reset(ApiInvocation& invocation);
+    Result<void> submenu_set_header(ApiInvocation& invocation);
+    Result<void> submenu_set_selected_item(ApiInvocation& invocation);
+    Result<void> view_dispatcher_set_tick_event_callback(ApiInvocation& invocation);
     Result<void> canvas_clear(ApiInvocation& invocation);
     Result<void> canvas_commit(ApiInvocation& invocation);
     Result<void> canvas_width(ApiInvocation& invocation);
@@ -138,6 +164,7 @@ private:
     Result<void> canvas_draw_rbox(ApiInvocation& invocation);
     Result<void> canvas_draw_xbm(ApiInvocation& invocation);
     Result<void> canvas_glyph_width(ApiInvocation& invocation);
+    Result<void> canvas_string_width(ApiInvocation& invocation);
     void draw_circle_impl(CanvasObject& canvas, std::int32_t cx, std::int32_t cy, std::int32_t r, bool fill);
 
     Result<std::shared_ptr<CanvasObject>> canvas_from(ApiInvocation& invocation);
@@ -149,6 +176,8 @@ private:
     void draw_line(CanvasObject& canvas, std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2);
 
     void push_active_view_draw();
+    void draw_submenu_host(SubmenuObject& submenu);
+    bool handle_submenu_input_host(SubmenuObject& submenu, InputKey key, InputType type);
     std::shared_ptr<ViewDispatcherObject> active_dispatcher();
 
     HandleTable* handles_;

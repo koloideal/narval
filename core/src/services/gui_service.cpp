@@ -128,6 +128,14 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"view_dispatcher_set_custom_event_callback", &GuiService::view_dispatcher_set_custom_event_callback},
         {"view_dispatcher_set_input_event_callback", &GuiService::view_dispatcher_set_input_event_callback},
         {"view_dispatcher_send_custom_event", &GuiService::view_dispatcher_send_custom_event},
+        {"submenu_alloc", &GuiService::submenu_alloc},
+        {"submenu_free", &GuiService::submenu_free},
+        {"submenu_add_item", &GuiService::submenu_add_item},
+        {"submenu_get_view", &GuiService::submenu_get_view},
+        {"submenu_reset", &GuiService::submenu_reset},
+        {"submenu_set_header", &GuiService::submenu_set_header},
+        {"submenu_set_selected_item", &GuiService::submenu_set_selected_item},
+        {"view_dispatcher_set_tick_event_callback", &GuiService::view_dispatcher_set_tick_event_callback},
         {"canvas_draw_icon", &GuiService::canvas_draw_icon},
         {"canvas_clear", &GuiService::canvas_clear},
         {"canvas_commit", &GuiService::canvas_commit},
@@ -139,6 +147,7 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"canvas_draw_rbox", &GuiService::canvas_draw_rbox},
         {"canvas_draw_xbm", &GuiService::canvas_draw_xbm},
         {"canvas_glyph_width", &GuiService::canvas_glyph_width},
+        {"canvas_string_width", &GuiService::canvas_string_width},
     };
     for(const auto& [name, method] : handlers) {
         auto registered = dispatcher.register_handler(name, [this, method](ApiInvocation& invocation) {
@@ -229,6 +238,29 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type) {
         auto view_it = dispatcher->views.find(dispatcher->current_view);
         if(view_it != dispatcher->views.end()) {
             auto view = handles_->get<ViewObject>(view_it->second);
+            if(view && view->host_widget_kind == 1) {
+                auto submenu = handles_->get<SubmenuObject>(view->host_widget_handle);
+                if(submenu) {
+                    handle_submenu_input_host(*submenu, key, type);
+                    dispatcher->redraw_pending = true;
+                    if(key == InputKey::Back && (type == InputType::Short || type == InputType::Press)) {
+                        if(dispatcher->navigation_callback != 0) {
+                            GuestWorkItem nav;
+                            nav.function = GuestPtr{dispatcher->navigation_callback};
+                            nav.args = {dispatcher->event_context, 0, 0, 0};
+                            nav.arg_count = 1;
+                            nav.debug_name = "view-navigation";
+                            nav.result = std::make_shared<CallbackResult>();
+                            navigation_result_meta_[nav.result.get()] = attached_dispatcher_;
+                            pending_navigation_results_.push_back(nav.result);
+                            work_queue_->push(std::move(nav));
+                        } else {
+                            dispatcher->should_exit = true;
+                        }
+                    }
+                    return Result<bool>::success(true);
+                }
+            }
             if(view && view->input_callback != 0) {
                 std::vector<std::byte> payload(8, std::byte{0});
                 const std::uint32_t sequence = input_sequence_++;
@@ -670,11 +702,40 @@ void GuiService::push_active_view_draw() {
     work_queue_->push(std::move(item));
 }
 
-void GuiService::pump_redraw() {
+void GuiService::pump_redraw(std::uint32_t current_tick) {
     auto dispatcher = active_dispatcher();
     if(!dispatcher || !dispatcher->running) return;
+
+    if(dispatcher->tick_callback != 0 && dispatcher->tick_period != 0) {
+        if(dispatcher->next_tick == 0) dispatcher->next_tick = current_tick + dispatcher->tick_period;
+        if(static_cast<std::int32_t>(current_tick - dispatcher->next_tick) >= 0) {
+            dispatcher->next_tick = current_tick + dispatcher->tick_period;
+            GuestWorkItem item;
+            item.function = GuestPtr{dispatcher->tick_callback};
+            item.args = {dispatcher->event_context, 0, 0, 0};
+            item.arg_count = 1;
+            item.debug_name = "view-tick-event";
+            work_queue_->push(std::move(item));
+            dispatcher->redraw_pending = true;
+        }
+    }
+
     if(!dispatcher->redraw_pending) return;
     if(work_queue_->size() > 0) return;
+
+    auto view_it = dispatcher->views.find(dispatcher->current_view);
+    if(view_it != dispatcher->views.end()) {
+        auto view = handles_->get<ViewObject>(view_it->second);
+        if(view && view->host_widget_kind == 1) {
+            auto submenu = handles_->get<SubmenuObject>(view->host_widget_handle);
+            if(submenu) {
+                draw_submenu_host(*submenu);
+                dispatcher->redraw_pending = false;
+                return;
+            }
+        }
+    }
+
     push_active_view_draw();
     dispatcher->redraw_pending = false;
 }
@@ -995,6 +1056,195 @@ Result<void> GuiService::view_dispatcher_send_custom_event(ApiInvocation& invoca
         item.arg_count = 2;
         item.debug_name = "view-custom-event";
         work_queue_->push(std::move(item));
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+Result<void> GuiService::canvas_string_width(ApiInvocation& invocation) {
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto ptr = arg(invocation, 1);
+    if(!ptr) return Result<void>::failure(ptr.error());
+    std::size_t length = 0;
+    if(ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+        if(!text) return Result<void>::failure(text.error());
+        length = text.value().size();
+    }
+    invocation.set_result_u32(static_cast<std::uint32_t>(length) * 6);
+    return Result<void>::success();
+}
+
+
+Result<void> GuiService::view_dispatcher_set_tick_event_callback(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto dispatcher = handles_->get<ViewDispatcherObject>(handle.value());
+    if(!dispatcher) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view dispatcher"));
+    auto period = arg(invocation, 1);
+    auto callback = arg(invocation, 2);
+    if(!period || !callback) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "tick args"));
+    dispatcher->tick_period = period.value();
+    dispatcher->tick_callback = callback.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+void GuiService::draw_submenu_host(SubmenuObject& submenu) {
+    framebuffer_.clear();
+    CanvasObject canvas;
+    canvas.framebuffer = &framebuffer_;
+    canvas.color = 1;
+    canvas.orientation = 0;
+
+    std::int32_t y = 2;
+    if(!submenu.header.empty()) {
+        draw_text(canvas, 2, y, submenu.header);
+        y += 12;
+    }
+    const std::int32_t line_height = 10;
+    std::size_t visible = static_cast<std::size_t>((64 - y) / line_height);
+    if(visible == 0) visible = 1;
+    std::size_t first = 0;
+    if(submenu.selected >= visible) first = submenu.selected - visible + 1;
+
+    for(std::size_t row = first; row < submenu.items.size() && row < first + visible; ++row) {
+        if(row == submenu.selected) {
+            fill_rect(canvas, 0, y, 128, line_height, true);
+            canvas.color = 0;
+            draw_text(canvas, 4, y + 1, submenu.items[row].label);
+            canvas.color = 1;
+        } else {
+            draw_text(canvas, 4, y + 1, submenu.items[row].label);
+        }
+        y += line_height;
+    }
+}
+
+bool GuiService::handle_submenu_input_host(SubmenuObject& submenu, InputKey key, InputType type) {
+    if(type != InputType::Short && type != InputType::Press) return false;
+    if(submenu.items.empty()) return false;
+
+    if(key == InputKey::Up) {
+        submenu.selected = submenu.selected == 0
+            ? static_cast<std::uint32_t>(submenu.items.size()) - 1
+            : submenu.selected - 1;
+        return true;
+    }
+    if(key == InputKey::Down) {
+        submenu.selected = (submenu.selected + 1) % static_cast<std::uint32_t>(submenu.items.size());
+        return true;
+    }
+    if(key == InputKey::Ok) {
+        const auto& item = submenu.items[submenu.selected];
+        if(item.callback != 0) {
+            GuestWorkItem work;
+            work.function = GuestPtr{item.callback};
+            work.args = {item.index, item.context, 0, 0};
+            work.arg_count = 2;
+            work.debug_name = "submenu-select";
+            work_queue_->push(std::move(work));
+        }
+        return true;
+    }
+    return false;
+}
+
+Result<void> GuiService::submenu_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<SubmenuObject>()));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::submenu_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::submenu_add_item(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto submenu = handles_->get<SubmenuObject>(handle.value());
+    if(!submenu) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid submenu handle"));
+    auto label_ptr = arg(invocation, 1);
+    auto index = arg(invocation, 2);
+    auto callback = arg(invocation, 3);
+    auto context = arg(invocation, 4);
+    if(!label_ptr || !index || !callback || !context) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "submenu add item args"));
+    }
+    SubmenuItem item;
+    if(label_ptr.value() != 0) {
+        auto label = read_guest_cstring(invocation.memory(), GuestPtr{label_ptr.value()});
+        if(!label) return Result<void>::failure(label.error());
+        item.label = std::move(label.value());
+    }
+    item.index = index.value();
+    item.callback = callback.value();
+    item.context = context.value();
+    submenu->items.push_back(std::move(item));
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::submenu_get_view(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto submenu = handles_->get<SubmenuObject>(handle.value());
+    if(!submenu) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid submenu handle"));
+
+    auto view = std::make_shared<ViewObject>();
+    view->host_widget_handle = handle.value();
+    view->host_widget_kind = 1;
+    invocation.set_result_u32(handles_->insert(view));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::submenu_reset(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto submenu = handles_->get<SubmenuObject>(handle.value());
+    if(!submenu) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid submenu handle"));
+    submenu->items.clear();
+    submenu->selected = 0;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::submenu_set_header(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto submenu = handles_->get<SubmenuObject>(handle.value());
+    if(!submenu) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid submenu handle"));
+    auto ptr = arg(invocation, 1);
+    if(!ptr) return Result<void>::failure(ptr.error());
+    submenu->header.clear();
+    if(ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+        if(!text) return Result<void>::failure(text.error());
+        submenu->header = std::move(text.value());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::submenu_set_selected_item(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto submenu = handles_->get<SubmenuObject>(handle.value());
+    if(!submenu) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid submenu handle"));
+    auto index = arg(invocation, 1);
+    if(!index) return Result<void>::failure(index.error());
+    for(std::size_t i = 0; i < submenu->items.size(); ++i) {
+        if(submenu->items[i].index == index.value()) {
+            submenu->selected = static_cast<std::uint32_t>(i);
+            break;
+        }
     }
     invocation.set_result_u32(0);
     return Result<void>::success();
