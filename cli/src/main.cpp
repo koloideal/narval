@@ -340,11 +340,16 @@ std::vector<ScriptedInput> parse_input_script(const char* script) {
         std::string slice_text, key_text, type_text;
         if(!std::getline(parts, slice_text, ':')) continue;
         if(!std::getline(parts, key_text, ':')) continue;
-        if(!std::getline(parts, type_text, ':')) continue;
+        const bool has_type = static_cast<bool>(std::getline(parts, type_text, ':'));
         auto key = keys.find(key_text);
-        auto type = types.find(type_text);
-        if(key == keys.end() || type == types.end()) continue;
-        events.push_back(ScriptedInput{std::stoi(slice_text), key->second, type->second});
+        if(key == keys.end()) continue;
+        narval::InputType resolved_type = narval::InputType::Press;
+        if(has_type) {
+            auto type = types.find(type_text);
+            if(type == types.end()) continue;
+            resolved_type = type->second;
+        }
+        events.push_back(ScriptedInput{std::stoi(slice_text), key->second, resolved_type});
     }
     return events;
 }
