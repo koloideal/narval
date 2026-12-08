@@ -435,6 +435,26 @@ ctest --test-dir build/debug --output-on-failure
 - Официальный Flipper loader поддерживает только 6 типов relocations и НЕ поддерживает
   MOVW/MOVT/veneers — Narval осознанно шире официального loader'а.
 
+## 12.6 Rendering facts, подтверждённые валидацией
+
+- `canvas_draw_icon` реализован полностью: Icon struct `{u16 width, u16 height, u8 frame_count,
+  u8 frame_rate, pad, const uint8_t** frames}` — frames pointer на offset 8. Формат кадра:
+  байт is_compressed, reserved, u16 LE compressed_size, далее heatshrink-поток (window 8,
+  lookahead 4, MSB-first, backref index+count biased +1). Несжатые кадры: bitmap сразу после
+  флага (offset 1). Декодер проверен на unit-test векторах прошивки байт в байт.
+- XBM bitmap: row-major, LSB-first внутри байта, row stride = ceil(width/8).
+- `elements_multiline_text_aligned` реализован по firmware семантике: split по \n, width-wrap,
+  vertical block adjust (bottom/center), Align enum: Left=0 Right=1 Top=2 Bottom=3 Center=4.
+- Экспорт framebuffer в CLI — настоящий PBM P4: row-major, байт = 8 горизонтальных пикселей
+  MSB-first. Не путать с внутренним page-форматом Flipper при визуальной проверке.
+- Внешние GPIO-пины (`gpio_ext_p*`) инициализируются в InputHardwareService: inline-код прошивки
+  дереференсит GpioPin backing напрямую и пишет в MMIO — backing обязан содержать валидный
+  virtual port pointer и pin mask, иначе write-through-null.
+- Локальная копия прошивки-референса: ~/.cache/flipperzero-firmware ( shallow clone ).
+  НЕ ходить в интернет за исходниками прошивки — смотреть локально.
+- Диагностика: NARVAL_TRACE_API=1 трейсит каждый API-вызов с аргументами; memory faults
+  сообщают точный адрес/направление/размер доступа.
+
 ## 13. Corpus validation (2025-12)
 
 Статический анализ 1010 реальных FAP (`tools/corpus_compat.py`):
