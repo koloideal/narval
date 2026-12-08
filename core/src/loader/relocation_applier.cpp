@@ -301,6 +301,7 @@ Result<void> RelocationApplier::apply(
             break;
         case 2: // R_ARM_ABS32
         case 38: // R_ARM_TARGET1
+        case 42: // R_ARM_TLS_LDO32 — zero TLS base approximation
             applied = apply_abs32(memory, place, symbol_address.value());
             break;
         case 3: // R_ARM_REL32

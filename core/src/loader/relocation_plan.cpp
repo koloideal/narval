@@ -256,6 +256,7 @@ bool is_supported_arm_relocation(std::uint32_t type) {
     case 28: // R_ARM_CALL
     case 30: // R_ARM_THM_JUMP24
     case 38: // R_ARM_TARGET1
+    case 42: // R_ARM_TLS_LDO32 — approximated as static offset; see applier
     case 47: // R_ARM_THM_MOVW_ABS_NC
     case 48: // R_ARM_THM_MOVT_ABS
         return true;
@@ -280,6 +281,8 @@ const char* arm_relocation_name(std::uint32_t type) {
         return "R_ARM_THM_JUMP24";
     case 38:
         return "R_ARM_TARGET1";
+    case 42:
+        return "R_ARM_TLS_LDO32";
     case 47:
         return "R_ARM_THM_MOVW_ABS_NC";
     case 48:
