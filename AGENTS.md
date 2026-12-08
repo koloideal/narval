@@ -564,3 +564,11 @@ text_input/dialogs — следующие по весу кластеры в miss
    молча теряет новые сервисы. Каталог приложений: api catalog.flipperzero.one/api/v0/0, билды
    существуют только под sdk target/api конкретной версии (лежат в json current_build.sdk),
    payload — сырой fap ELF, при неверных координатах приходит json error вместо бинаря.
+17. Input у Flipper имеет ДВА независимых механизма доставки, и оба обязаны работать:
+    (a) gui routing — viewport input callbacks / view dispatcher, (b) pubsub-рассылка
+    через record "input_events" — игры с собственным event loop подписываются через
+    furi_pubsub_subscribe и получают InputEvent напрямую. В прошивке input service
+    публикует в pubsub, а GUI сам является одним из подписчиков. Инъекция клавиши
+    обязана публиковать в оба пути независимо от того, кто consumed. Признак дыры:
+    приложение не вызывает view_port_input_callback_set, но импортирует
+    furi_pubsub_subscribe и поллит furi_message_queue_get.

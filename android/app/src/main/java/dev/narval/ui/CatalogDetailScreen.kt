@@ -1,0 +1,246 @@
+package dev.narval.ui
+
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.narval.library.CatalogApp
+import dev.narval.library.CatalogClient
+import dev.narval.library.CatalogDetail
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+
+private val ScreenshotAmber = Color(0xFFFFB521)
+private val BezelBlack = Color(0xFF17130F)
+
+private suspend fun decodeAsset(url: String): ImageBitmap? {
+    val bytes = CatalogClient.downloadAsset(url) ?: return null
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+}
+
+/** The store-style page for one catalog application: icon, author metadata,
+ *  lcd-framed screenshot strip, long description, changelog and the install
+ *  action — mirroring what the official catalog shows for the same entry. */
+@Composable
+fun CatalogDetailScreen(
+    app: CatalogApp,
+    installing: Boolean,
+    installed: Boolean,
+    onInstall: () -> Unit,
+    onBack: () -> Unit,
+) {
+    var detail by remember(app.uid) { mutableStateOf<CatalogDetail?>(null) }
+    var failed by remember(app.uid) { mutableStateOf(false) }
+    var shots by remember(app.uid) { mutableStateOf<List<ImageBitmap>>(emptyList()) }
+    var icon by remember(app.uid) { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(app.uid) {
+        val loaded = CatalogClient.fetchDetail(app)
+        if (loaded == null) {
+            failed = true
+        } else {
+            detail = loaded
+            coroutineScope {
+                val images = loaded.screenshots.map { url -> async(Dispatchers.IO) { decodeAsset(url) } }
+                shots = images.awaitAll().filterNotNull()
+            }
+            if (loaded.iconUri.isNotBlank()) {
+                icon = decodeAsset(loaded.iconUri)
+            }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Header row: back affordance plus the application name.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "< back",
+                color = FlipperOrange,
+                fontFamily = PixelFont,
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable { onBack() }
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (icon != null) {
+                    Image(
+                        bitmap = icon!!,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(RoundedCornerShape(8.dp)),
+                        contentScale = ContentScale.Fit,
+                        filterQuality = FilterQuality.None,
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                }
+                Column {
+                    Text(
+                        text = app.name,
+                        color = FlipperWhite,
+                        fontFamily = PixelFont,
+                        fontSize = 15.sp,
+                    )
+                    Text(
+                        text = listOf("v${app.versionName}", app.author).filter { it.isNotBlank() }.joinToString("  ·  "),
+                        color = FlipperGray,
+                        fontFamily = PixelFont,
+                        fontSize = 9.sp,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            if (shots.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    for (shot in shots) {
+                        // Every screenshot is framed like the physical panel:
+                        // black bezel, amber backlight, chunky unfiltered pixels.
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(BezelBlack)
+                                .padding(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(220.dp)
+                                    .aspectRatio(2f)
+                                    .background(ScreenshotAmber),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Image(
+                                    bitmap = shot,
+                                    contentDescription = null,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Fit,
+                                    filterQuality = FilterQuality.None,
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+
+            when {
+                detail == null && !failed -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(color = FlipperOrange, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("loading details…", color = FlipperGray, fontFamily = PixelFont, fontSize = 9.sp)
+                }
+                detail != null -> {
+                    if (detail!!.description.isNotBlank()) {
+                        Text(
+                            text = detail!!.description.trim(),
+                            color = FlipperWhite,
+                            fontFamily = PixelFont,
+                            fontSize = 9.sp,
+                            lineHeight = 14.sp,
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+                    if (detail!!.changelog.isNotBlank()) {
+                        Text(
+                            text = "changelog",
+                            color = FlipperOrange,
+                            fontFamily = PixelFont,
+                            fontSize = 9.sp,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = detail!!.changelog.trim(),
+                            color = FlipperGray,
+                            fontFamily = PixelFont,
+                            fontSize = 8.sp,
+                            lineHeight = 13.sp,
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (installed) FlipperDarkGray else FlipperOrange)
+                    .clickable(enabled = !installing && !installed) { onInstall() }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (installing) {
+                    CircularProgressIndicator(color = FlipperBlack, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    Text(
+                        text = if (installed) "installed" else "install",
+                        color = if (installed) FlipperGray else FlipperBlack,
+                        fontFamily = PixelFont,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(18.dp))
+        }
+    }
+}

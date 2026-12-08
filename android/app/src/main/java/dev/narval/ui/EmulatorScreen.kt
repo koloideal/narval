@@ -1,132 +1,147 @@
 package dev.narval.ui
 
+import android.app.Activity
+import android.content.pm.ActivityInfo
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
-import android.app.Activity
-import android.content.pm.ActivityInfo
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import dev.narval.library.FapEntry
 import dev.narval.runtime.NarvalRuntime
 import kotlinx.coroutines.delay
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
 
-// Device body palette: flipper zero shell is off-white with orange accents,
-// the lcd bezel is deep black, the panel itself black-on-light monochrome.
-private val ShellWhite = Color(0xFFF2F0EB)
-private val ShellShade = Color(0xFFD8D5CE)
-private val BezelBlack = Color(0xFF171513)
-private val LcdBacklight = Color(0xFFFFFBEF)
-private val ButtonDark = Color(0xFF3A3733)
+// Palette measured against the physical unit: the shell is warm off-white,
+// the control cluster is saturated flipper orange, and the lcd glows amber
+// with near-black pixels — not a neutral white.
+private val ShellTop = Color(0xFFF7F4EE)
+private val ShellBottom = Color(0xFFDBD6CC)
+private val ShellEdge = Color(0xFFC9C3B7)
+private val BezelBlack = Color(0xFF17130F)
+private val LcdAmber = Color(0xFFFFB521)
+private val LcdAmberDim = Color(0xFFF99500)
+private val LcdPixel = Color(0xFF3A2200)
+private val PadOrange = Color(0xFFFF8C1A)
+private val PadOrangeDark = Color(0xFFE06E00)
+private val PadOrangeLight = Color(0xFFFFA94D)
+private val EmbossDark = Color(0xFFC55E00)
+private val EmbossLight = Color(0xFFFFC98C)
 
-@Composable
-fun FlipperDisplay(
-    pixels: IntArray?,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(
-        modifier = modifier
-            .fillMaxWidth()
-            .aspectRatio(2f)
-            .background(LcdBacklight),
-    ) {
-        if (pixels == null) return@Canvas
-        val cellWidth = size.width / 128f
-        val cellHeight = size.height / 64f
-        for (y in 0 until 64) {
-            for (x in 0 until 128) {
-                if (pixels[y * 128 + x] != 0) {
-                    drawRect(
-                        color = BezelBlack,
-                        topLeft = Offset(x * cellWidth, y * cellHeight),
-                        size = Size(cellWidth + 0.5f, cellHeight + 0.5f),
-                    )
-                }
-            }
+private class DeviceLayout(val size: Size) {
+    // The shell keeps its true 2.5:1 aspect (100.3 x 40.1 mm) and letterboxes
+    // inside the canvas instead of stretching, so proportions never distort.
+    val bodyAspect = 2.5f
+    val bodyW: Float
+    val bodyH: Float
+    val bodyLeft: Float
+    val bodyTop: Float
+
+    init {
+        val availW = size.width * 0.96f
+        val availH = size.height * 0.92f
+        if (availW / availH > bodyAspect) {
+            bodyH = availH
+            bodyW = bodyH * bodyAspect
+        } else {
+            bodyW = availW
+            bodyH = bodyW / bodyAspect
         }
+        bodyLeft = (size.width - bodyW) / 2f
+        bodyTop = (size.height - bodyH) / 2f
+    }
+    val bodyRight = bodyLeft + bodyW
+    val bodyBottom = bodyTop + bodyH
+    val cx = (bodyLeft + bodyRight) / 2f
+    val cy = (bodyTop + bodyBottom) / 2f
+
+    // Proportions measured off the physical front face: bezel left-of-center,
+    // rocker disc right of it, small back disc further down-right.
+    val bezelW = bodyW * 0.37f
+    val bezelH = bodyH * 0.66f
+    val bezelLeft = bodyLeft + bodyW * 0.11f
+    val bezelTop = cy - bezelH * 0.58f
+    val lcdW = bezelW * 0.88f
+    val lcdH = lcdW / 2f
+    val lcdLeft = bezelLeft + (bezelW - lcdW) / 2f
+    val lcdTop = bezelTop + (bezelH - lcdH) / 2f
+
+    val padR = bodyH * 0.31f
+    val padCx = bodyLeft + bodyW * 0.72f
+    val padCy = cy - bodyH * 0.06f
+    val okR = padR * 0.42f
+    val backR = padR * 0.36f
+    val backCx = padCx + padR * 1.5f
+    val backCy = padCy + padR * 1.1f
+    val ledCx = bezelLeft + bezelW + bodyW * 0.03f
+    val ledCy = cy + bezelH * 0.26f
+}
+
+private fun DrawScope.deviceBodyPath(l: DeviceLayout): Path {
+    // The real shell is not a plain rounded rect: the long edges bow slightly
+    // and both short ends taper in angular chamfers toward the face.
+    val chamfer = l.bodyW * 0.055f
+    val endChamfer = l.bodyW * 0.03f
+    return Path().apply {
+        moveTo(l.bodyLeft + endChamfer, l.bodyTop + l.bodyH * 0.14f)
+        lineTo(l.bodyLeft + chamfer, l.bodyTop)
+        lineTo(l.bodyRight - chamfer * 1.3f, l.bodyTop)
+        lineTo(l.bodyRight - endChamfer * 0.5f, l.bodyTop + l.bodyH * 0.16f)
+        lineTo(l.bodyRight, l.bodyTop + l.bodyH * 0.34f)
+        lineTo(l.bodyRight - endChamfer * 0.4f, l.bodyBottom - l.bodyH * 0.16f)
+        lineTo(l.bodyRight - chamfer * 1.2f, l.bodyBottom)
+        lineTo(l.bodyLeft + chamfer, l.bodyBottom)
+        lineTo(l.bodyLeft, l.bodyBottom - l.bodyH * 0.3f)
+        lineTo(l.bodyLeft + endChamfer * 0.4f, l.bodyTop + l.bodyH * 0.3f)
+        close()
     }
 }
 
-/** A press/release touch zone that emits proper key-down and key-up events
- *  and visually presses in while held. */
-@Composable
-fun DeviceButton(
-    label: String,
-    onKey: (NarvalRuntime.InputKey, NarvalRuntime.InputType) -> Unit,
-    key: NarvalRuntime.InputKey,
-    modifier: Modifier = Modifier,
-    filled: Boolean = false,
-    round: Boolean = true,
-) {
-    var held by remember { mutableStateOf(false) }
-    Box(
-        modifier = modifier
-            .clip(if (round) CircleShape else RoundedCornerShape(8.dp))
-            .background(
-                when {
-                    held -> FlipperOrange
-                    filled -> FlipperOrange
-                    else -> ButtonDark
-                },
-            )
-            .pointerInput(key) {
-                detectTapGestures(
-                    onPress = {
-                        held = true
-                        onKey(key, NarvalRuntime.InputType.Press)
-                        tryAwaitRelease()
-                        onKey(key, NarvalRuntime.InputType.Release)
-                        held = false
-                    },
-                )
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = if (held || filled) FlipperBlack else FlipperWhite,
-            fontFamily = PixelFont,
-            fontWeight = FontWeight.Bold,
-            fontSize = 16.sp,
-        )
+private fun DrawScope.arrowTriangle(centerX: Float, centerY: Float, size: Float, angleDeg: Float, color: Color) {
+    val rad = Math.toRadians(angleDeg.toDouble())
+    val path = Path()
+    val pts = listOf(
+        0f to -size,
+        -size * 0.7f to size * 0.55f,
+        size * 0.7f to size * 0.55f,
+    )
+    val rotated = pts.map { (x, y) ->
+        val rx = (x * cos(rad) - y * sin(rad)).toFloat()
+        val ry = (x * sin(rad) + y * cos(rad)).toFloat()
+        centerX + rx to centerY + ry
     }
+    path.moveTo(rotated[0].first, rotated[0].second)
+    path.lineTo(rotated[1].first, rotated[1].second)
+    path.lineTo(rotated[2].first, rotated[2].second)
+    path.close()
+    drawPath(path, color)
 }
 
-/** The device shell: flipper body rendered around the lcd, controls laid out
- *  like the physical unit — d-pad cross on the left, ok in its center, back
- *  on the right. */
+private enum class PadZone { None, Up, Down, Left, Right, Ok, Back }
+
 @Composable
 fun EmulatorScreen(
     runtime: NarvalRuntime,
@@ -134,12 +149,13 @@ fun EmulatorScreen(
     onExit: () -> Unit,
 ) {
     var pixels by remember { mutableStateOf<IntArray?>(null) }
+    var pressedKey by remember { mutableStateOf<NarvalRuntime.InputKey?>(null) }
 
     LaunchedEffect(runtime) {
         while (true) {
             pixels = runtime.framebuffer()
             if (runtime.isFinished()) {
-                kotlinx.coroutines.delay(120)
+                delay(120)
                 pixels = runtime.framebuffer()
                 break
             }
@@ -147,12 +163,6 @@ fun EmulatorScreen(
         }
     }
 
-    fun inject(key: NarvalRuntime.InputKey, type: NarvalRuntime.InputType) {
-        runtime.injectInput(key, type)
-    }
-
-    // The device is a horizontal handheld; the shell only reads true in
-    // landscape, so the activity is rotated for the lifetime of the run.
     val activity = LocalContext.current as? Activity
     DisposableEffect(Unit) {
         val previous = activity?.requestedOrientation
@@ -162,119 +172,274 @@ fun EmulatorScreen(
         }
     }
 
-    Row(
+    BackHandler(onBack = onExit)
+
+    fun zoneAt(l: DeviceLayout, x: Float, y: Float): PadZone {
+        fun dist(ax: Float, ay: Float, bx: Float, by: Float): Float {
+            val dx = ax - bx
+            val dy = ay - by
+            return kotlin.math.sqrt(dx * dx + dy * dy)
+        }
+        if (dist(x, y, l.backCx, l.backCy) <= l.backR * 1.25f) return PadZone.Back
+        if (dist(x, y, l.padCx, l.padCy) <= l.okR) return PadZone.Ok
+        if (dist(x, y, l.padCx, l.padCy) <= l.padR) {
+            val dx = x - l.padCx
+            val dy = y - l.padCy
+            return if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                if (dx > 0) PadZone.Right else PadZone.Left
+            } else {
+                if (dy > 0) PadZone.Down else PadZone.Up
+            }
+        }
+        return PadZone.None
+    }
+
+    fun keyOf(zone: PadZone): NarvalRuntime.InputKey? = when (zone) {
+        PadZone.Up -> NarvalRuntime.InputKey.Up
+        PadZone.Down -> NarvalRuntime.InputKey.Down
+        PadZone.Left -> NarvalRuntime.InputKey.Left
+        PadZone.Right -> NarvalRuntime.InputKey.Right
+        PadZone.Ok -> NarvalRuntime.InputKey.Ok
+        PadZone.Back -> NarvalRuntime.InputKey.Back
+        PadZone.None -> null
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(FlipperBlack)
-            .padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .background(Color(0xFF111110)),
     ) {
-        // Device body fills the screen edge to edge like the real shell.
-        Row(
+        var layout by remember { mutableStateOf<DeviceLayout?>(null) }
+        // Multi-touch: every finger owns the pad zone it grabbed, so chords
+        // like right+ok behave exactly like physical simultaneous presses.
+        val heldByPointer = remember { mutableMapOf<androidx.compose.ui.input.pointer.PointerId, NarvalRuntime.InputKey>() }
+        Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .clip(RoundedCornerShape(28.dp))
-                .background(ShellWhite)
-                .padding(horizontal = 18.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // Left cluster: d-pad cross with center cap.
-            Box(modifier = Modifier.size(150.dp)) {
-                DeviceButton(
-                    label = "^", key = NarvalRuntime.InputKey.Up, onKey = ::inject,
-                    modifier = Modifier
-                        .size(50.dp)
-                        .align(Alignment.TopCenter), round = false,
-                )
-                DeviceButton(
-                    label = "<", key = NarvalRuntime.InputKey.Left, onKey = ::inject,
-                    modifier = Modifier
-                        .size(50.dp)
-                        .align(Alignment.CenterStart), round = false,
-                )
-                DeviceButton(
-                    label = ">", key = NarvalRuntime.InputKey.Right, onKey = ::inject,
-                    modifier = Modifier
-                        .size(50.dp)
-                        .align(Alignment.CenterEnd), round = false,
-                )
-                DeviceButton(
-                    label = "v", key = NarvalRuntime.InputKey.Down, onKey = ::inject,
-                    modifier = Modifier
-                        .size(50.dp)
-                        .align(Alignment.BottomCenter), round = false,
-                )
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .align(Alignment.Center)
-                        .clip(CircleShape)
-                        .background(ShellShade),
-                )
-            }
-
-            Spacer(modifier = Modifier.width(14.dp))
-
-            // Center: bezel + lcd take all remaining width.
-            Column(modifier = Modifier.weight(1f)) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(BezelBlack)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                    FlipperDisplay(
-                        pixels = pixels,
-                        modifier = Modifier.clip(RoundedCornerShape(2.dp)),
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = entry?.displayName ?: "running",
-                        color = ShellShade,
-                        fontFamily = PixelFont,
-                        fontSize = 11.sp,
-                    )
-                    Spacer(modifier = Modifier.weight(1f))
-                    Text(
-                        text = "eject",
-                        color = FlipperOrange,
-                        fontFamily = PixelFont,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .pointerInput(Unit) {
-                                detectTapGestures(onPress = { onExit() })
+                .pointerInput(runtime) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val l = layout ?: continue
+                            for (change in event.changes) {
+                                if (change.pressed && !change.previousPressed) {
+                                    val key = keyOf(zoneAt(l, change.position.x, change.position.y))
+                                    if (key != null) {
+                                        heldByPointer[change.id] = key
+                                        pressedKey = key
+                                        runtime.injectInput(key, NarvalRuntime.InputType.Press)
+                                    }
+                                } else if (!change.pressed && change.previousPressed) {
+                                    heldByPointer.remove(change.id)?.let { key ->
+                                        runtime.injectInput(key, NarvalRuntime.InputType.Release)
+                                        if (pressedKey == key) pressedKey = null
+                                    }
+                                }
+                                if (change.pressed != change.previousPressed) change.consume()
                             }
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        }
+                    }
+                },
+        ) {
+            val l = DeviceLayout(size)
+            layout = l
+            drawDevice(l, pixels, pressedKey)
+        }
+    }
+}
+
+private fun DrawScope.drawFlipperMark(x: Float, y: Float, h: Float) {
+    // Seven slanted glyphs spelling FLIPPER in the geometric style of the
+    // shell print; kept abstract enough to be decoration, not a logo asset.
+    val w = h * 0.52f
+    val gap = h * 0.16f
+    val slant = h * 0.18f
+    val stroke = h * 0.16f
+    val orange = Color(0xFFE8710A)
+    fun bar(x0: Float, y0: Float, x1: Float, y1: Float) {
+        drawLine(orange, Offset(x0, y0), Offset(x1, y1), strokeWidth = stroke)
+    }
+    var cx = x
+    // F
+    bar(cx, y + h, cx + slant, y); bar(cx + slant, y, cx + slant + w, y); bar(cx + slant * 0.5f, y + h * 0.5f, cx + slant * 0.5f + w * 0.8f, y + h * 0.5f)
+    cx += w + gap
+    // L
+    bar(cx, y + h, cx + slant, y); bar(cx, y + h, cx + w, y + h)
+    cx += w + gap
+    // I
+    bar(cx, y + h, cx + slant, y)
+    cx += w * 0.5f + gap
+    // P
+    bar(cx, y + h, cx + slant, y); bar(cx + slant, y, cx + slant + w, y); bar(cx + slant + w, y, cx + slant * 0.5f + w, y + h * 0.5f); bar(cx + slant * 0.5f + w, y + h * 0.5f, cx + slant * 0.5f, y + h * 0.5f)
+    cx += w + gap
+    // P
+    bar(cx, y + h, cx + slant, y); bar(cx + slant, y, cx + slant + w, y); bar(cx + slant + w, y, cx + slant * 0.5f + w, y + h * 0.5f); bar(cx + slant * 0.5f + w, y + h * 0.5f, cx + slant * 0.5f, y + h * 0.5f)
+    cx += w + gap
+    // E
+    bar(cx, y + h, cx + slant, y); bar(cx + slant, y, cx + slant + w, y); bar(cx + slant * 0.5f, y + h * 0.5f, cx + slant * 0.5f + w * 0.7f, y + h * 0.5f); bar(cx, y + h, cx + w, y + h)
+    cx += w + gap
+    // R
+    bar(cx, y + h, cx + slant, y); bar(cx + slant, y, cx + slant + w, y); bar(cx + slant + w, y, cx + slant * 0.5f + w, y + h * 0.5f); bar(cx + slant * 0.5f + w, y + h * 0.5f, cx + slant * 0.5f, y + h * 0.5f); bar(cx + slant * 0.4f, y + h * 0.55f, cx + w, y + h)
+}
+
+private fun DrawScope.drawDevice(l: DeviceLayout, pixels: IntArray?, pressedKey: NarvalRuntime.InputKey?) {
+    // Soft shadow beneath the shell, then the sculpted body with a vertical
+    // plastic gradient and a thin darker seam along the bottom edge.
+    drawRoundRect(
+        color = Color(0x55000000),
+        topLeft = Offset(l.bodyLeft + l.bodyW * 0.02f, l.bodyBottom - l.bodyH * 0.06f),
+        size = Size(l.bodyW * 0.96f, l.bodyH * 0.1f),
+        cornerRadius = CornerRadius(l.bodyH * 0.05f),
+    )
+    val bodyPath = deviceBodyPath(l)
+    drawPath(
+        path = bodyPath,
+        brush = Brush.verticalGradient(
+            colors = listOf(ShellTop, ShellBottom),
+            startY = l.bodyTop,
+            endY = l.bodyBottom,
+        ),
+    )
+    drawPath(path = bodyPath, color = ShellEdge, style = Stroke(width = l.bodyH * 0.012f))
+
+    // Wordmark below the screen: blocky slanted letterforms echoing the
+    // device branding, drawn from primitives rather than embedded artwork.
+    val logoY = l.bezelTop + l.bezelH + l.bodyH * 0.09f
+    val logoH = l.bodyH * 0.09f
+    val logoX = l.bezelLeft + l.bezelW * 0.5f - logoH * 2.6f
+    drawFlipperMark(logoX, logoY, logoH)
+
+    // Recessed black bezel around the lcd glass.
+    drawRoundRect(
+        color = BezelBlack,
+        topLeft = Offset(l.bezelLeft, l.bezelTop),
+        size = Size(l.bezelW, l.bezelH),
+        cornerRadius = CornerRadius(l.bezelH * 0.09f),
+    )
+    // Amber glowing panel: the backlight bleeds slightly toward the bottom,
+    // exactly like the real st7567 behind the acrylic window.
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            colors = listOf(LcdAmber, LcdAmberDim),
+            startY = l.lcdTop,
+            endY = l.lcdTop + l.lcdH,
+        ),
+        topLeft = Offset(l.lcdLeft, l.lcdTop),
+        size = Size(l.lcdW, l.lcdH),
+        cornerRadius = CornerRadius(2f),
+    )
+    if (pixels != null) {
+        val cw = l.lcdW / 128f
+        val ch = l.lcdH / 64f
+        for (y in 0 until 64) {
+            for (x in 0 until 128) {
+                if (pixels[y * 128 + x] != 0) {
+                    drawRect(
+                        color = LcdPixel,
+                        topLeft = Offset(l.lcdLeft + x * cw, l.lcdTop + y * ch),
+                        size = Size(cw + 0.4f, ch + 0.4f),
                     )
                 }
-            }
-
-            Spacer(modifier = Modifier.width(14.dp))
-
-            // Right cluster: big orange ok above round back.
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                DeviceButton(
-                    label = "OK", key = NarvalRuntime.InputKey.Ok, onKey = ::inject,
-                    modifier = Modifier.size(72.dp), filled = true,
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-                DeviceButton(
-                    label = "<-", key = NarvalRuntime.InputKey.Back, onKey = ::inject,
-                    modifier = Modifier.size(54.dp),
-                )
             }
         }
     }
+
+    // Tiny rgb led window between screen and controls.
+    drawCircle(
+        color = Color(0xFF2E2A26),
+        radius = l.bodyH * 0.028f,
+        center = Offset(l.ledCx, l.ledCy),
+    )
+
+    // Directional rocker: single orange disc, with the rim shading of the
+    // physical rubberized part. Pressing tilts the shading toward the edge
+    // that is held, like the real rocker pivoting on its center.
+    val padPressed = pressedKey in listOf(
+        NarvalRuntime.InputKey.Up, NarvalRuntime.InputKey.Down,
+        NarvalRuntime.InputKey.Left, NarvalRuntime.InputKey.Right,
+    )
+    drawCircle(
+        color = EmbossDark,
+        radius = l.padR * 1.04f,
+        center = Offset(l.padCx, l.padCy + l.padR * 0.05f),
+    )
+    val tiltX = when (pressedKey) {
+        NarvalRuntime.InputKey.Left -> -l.padR * 0.10f
+        NarvalRuntime.InputKey.Right -> l.padR * 0.10f
+        else -> 0f
+    }
+    val tiltY = when (pressedKey) {
+        NarvalRuntime.InputKey.Up -> -l.padR * 0.10f
+        NarvalRuntime.InputKey.Down -> l.padR * 0.10f
+        else -> 0f
+    }
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = if (padPressed) listOf(PadOrangeDark, PadOrange) else listOf(PadOrangeLight, PadOrange),
+            center = Offset(l.padCx - l.padR * 0.3f + tiltX, l.padCy - l.padR * 0.3f + tiltY),
+            radius = l.padR * 1.5f,
+        ),
+        radius = l.padR,
+        center = Offset(l.padCx, l.padCy),
+    )
+
+    // Embossed direction triangles with light-shadow relief.
+    val arrowR = l.padR * 0.62f
+    val arrowSize = l.padR * 0.13f
+    val directions = listOf(
+        Triple(0f, -arrowR, 0f),
+        Triple(0f, arrowR, 180f),
+        Triple(-arrowR, 0f, -90f),
+        Triple(arrowR, 0f, 90f),
+    )
+    for ((dx, dy, angle) in directions) {
+        arrowTriangle(l.padCx + dx, l.padCy + dy + arrowSize * 0.12f, arrowSize, angle, EmbossDark)
+        arrowTriangle(l.padCx + dx, l.padCy + dy, arrowSize, angle, EmbossLight)
+    }
+
+    // Center ok cap.
+    val okPressed = pressedKey == NarvalRuntime.InputKey.Ok
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = if (okPressed) listOf(PadOrangeDark, PadOrangeDark) else listOf(PadOrangeLight, PadOrangeDark),
+            center = Offset(l.padCx - l.okR * 0.3f, l.padCy - l.okR * 0.3f),
+            radius = l.okR * 1.6f,
+        ),
+        radius = if (okPressed) l.okR * 0.94f else l.okR,
+        center = Offset(l.padCx, l.padCy),
+    )
+    drawCircle(
+        color = EmbossDark.copy(alpha = 0.5f),
+        radius = if (okPressed) l.okR * 0.94f else l.okR,
+        center = Offset(l.padCx, l.padCy),
+        style = Stroke(width = l.okR * 0.07f),
+    )
+
+    // Back button: smaller orange disc with the return arrow glyph.
+    val backPressed = pressedKey == NarvalRuntime.InputKey.Back
+    drawCircle(
+        color = EmbossDark,
+        radius = l.backR * 1.05f,
+        center = Offset(l.backCx, l.backCy + l.backR * 0.05f),
+    )
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = if (backPressed) listOf(PadOrangeDark, PadOrangeDark) else listOf(PadOrangeLight, PadOrange),
+            center = Offset(l.backCx - l.backR * 0.3f, l.backCy - l.backR * 0.3f),
+            radius = l.backR * 1.7f,
+        ),
+        radius = if (backPressed) l.backR * 0.93f else l.backR,
+        center = Offset(l.backCx, l.backCy),
+    )
+    // Return-arrow glyph: hooked arrow pointing back, drawn as a small path.
+    val gs = l.backR * 0.45f
+    val glyph = Path().apply {
+        moveTo(l.backCx + gs * 0.5f, l.backCy - gs * 0.55f)
+        lineTo(l.backCx - gs * 0.15f, l.backCy - gs * 0.55f)
+        lineTo(l.backCx - gs * 0.55f, l.backCy)
+        lineTo(l.backCx - gs * 0.15f, l.backCy + gs * 0.55f)
+        lineTo(l.backCx + gs * 0.5f, l.backCy + gs * 0.55f)
+    }
+    drawPath(glyph, color = EmbossLight.copy(alpha = 0.9f), style = Stroke(width = gs * 0.22f))
+    arrowTriangle(l.backCx - gs * 0.55f, l.backCy, gs * 0.34f, -90f, EmbossLight.copy(alpha = 0.9f))
 }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -124,7 +125,11 @@ fun LibraryScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+    ) {
         // Header — flipper-style brandline.
         Row(
             modifier = Modifier
@@ -327,6 +332,7 @@ private fun CatalogTab(
     var installing by remember { mutableStateOf<String?>(null) }
     var statusLine by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf<CatalogApp?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
@@ -343,6 +349,35 @@ private fun CatalogTab(
         query.isBlank() ||
             it.name.contains(query, ignoreCase = true) ||
             it.alias.contains(query, ignoreCase = true)
+    }
+
+    val picked = selected
+    if (picked != null) {
+        CatalogDetailScreen(
+            app = picked,
+            installing = installing == picked.versionUid,
+            installed = library.list().any { it.file.nameWithoutExtension == picked.alias || it.displayName == picked.name },
+            onInstall = {
+                installing = picked.versionUid
+                scope.launch {
+                    val bytes = CatalogClient.downloadFap(picked)
+                    if (bytes != null) {
+                        val entry = library.import(bytes, picked.alias)
+                        if (entry != null) {
+                            statusLine = "installed: ${entry.displayName}"
+                            onInstalled()
+                        } else {
+                            statusLine = "install failed: cannot write file"
+                        }
+                    } else {
+                        statusLine = "install failed: no compatible build"
+                    }
+                    installing = null
+                }
+            },
+            onBack = { selected = null },
+        )
+        return
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -399,6 +434,7 @@ private fun CatalogTab(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clickable { selected = app }
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

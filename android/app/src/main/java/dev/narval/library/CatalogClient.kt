@@ -12,6 +12,14 @@ import java.net.URL
  * json service; builds are downloaded per target/api pair and we pick the
  * closest compatible one rather than demanding an exact match.
  */
+data class CatalogDetail(
+    val description: String,
+    val changelog: String,
+    val iconUri: String,
+    val screenshots: List<String>,
+    val downloads: Long,
+)
+
 data class CatalogApp(
     val uid: String,
     val alias: String,
@@ -66,6 +74,32 @@ object CatalogClient {
             if (array.length() < pageSize) break
         }
         apps
+    }
+
+    /** Full store-page information for one application: long description,
+     *  changelog, screenshots and icon, everything the official catalog page
+     *  shows. Fetched lazily when the user opens the detail view. */
+    suspend fun fetchDetail(app: CatalogApp): CatalogDetail? = withContext(Dispatchers.IO) {
+        val json = httpGet("$BASE/application/${app.uid}") ?: return@withContext null
+        val obj = JSONObject(json)
+        val version = obj.optJSONObject("current_version") ?: return@withContext null
+        val screenshots = mutableListOf<String>()
+        val array = version.optJSONArray("screenshots")
+        if (array != null) {
+            for (i in 0 until array.length()) screenshots.add(array.optString(i))
+        }
+        CatalogDetail(
+            description = version.optString("description"),
+            changelog = version.optString("changelog"),
+            iconUri = version.optString("icon_uri"),
+            screenshots = screenshots.filter { it.isNotBlank() },
+            downloads = obj.optLong("downloads", 0),
+        )
+    }
+
+    /** Raw bytes of a catalog asset (screenshot or icon); null on failure. */
+    suspend fun downloadAsset(url: String): ByteArray? = withContext(Dispatchers.IO) {
+        httpGetBytes(url)
     }
 
     /** Downloads the fap bytes for a catalog version. Returns null on failure
