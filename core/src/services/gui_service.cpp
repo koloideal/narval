@@ -178,6 +178,8 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"text_input_set_header_text", &GuiService::text_input_set_header_text},
         {"text_input_set_result_callback", &GuiService::text_input_set_result_callback},
         {"text_input_set_minimum_length", &GuiService::text_input_set_minimum_length},
+        {"dialog_file_browser_show", &GuiService::dialog_file_browser_show},
+        {"dialog_file_browser_set_basic_options", &GuiService::dialog_file_browser_set_basic_options},
         {"view_dispatcher_set_tick_event_callback", &GuiService::view_dispatcher_set_tick_event_callback},
         {"canvas_draw_icon", &GuiService::canvas_draw_icon},
         {"canvas_clear", &GuiService::canvas_clear},
@@ -281,6 +283,14 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory&
         auto view_it = dispatcher->views.find(dispatcher->current_view);
         if(view_it != dispatcher->views.end()) {
             auto view = handles_->get<ViewObject>(view_it->second);
+            if(view && view->host_widget_kind == 5) {
+                auto browser = handles_->get<FileBrowserObject>(view->host_widget_handle);
+                if(browser) {
+                    handle_file_browser_key(*browser, key, type, memory);
+                    dispatcher->redraw_pending = true;
+                    return Result<bool>::success(true);
+                }
+            }
             if(view && view->host_widget_kind == 4) {
                 auto input = handles_->get<TextInputObject>(view->host_widget_handle);
                 if(input) {
@@ -823,6 +833,14 @@ void GuiService::pump_redraw(std::uint32_t current_tick) {
     auto view_it = dispatcher->views.find(dispatcher->current_view);
     if(view_it != dispatcher->views.end()) {
         auto view = handles_->get<ViewObject>(view_it->second);
+        if(view && view->host_widget_kind == 5) {
+            auto browser = handles_->get<FileBrowserObject>(view->host_widget_handle);
+            if(browser) {
+                draw_file_browser_host(*browser);
+                dispatcher->redraw_pending = false;
+                return;
+            }
+        }
         if(view && view->host_widget_kind == 4) {
             auto input = handles_->get<TextInputObject>(view->host_widget_handle);
             if(input) {
@@ -2270,6 +2288,236 @@ Result<void> GuiService::scene_manager_stop(ApiInvocation& invocation) {
 
 
 Result<void> GuiService::view_set_previous_callback(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+void GuiService::set_directory_lister(DirectoryLister lister) {
+    directory_lister_ = std::move(lister);
+}
+
+void GuiService::set_string_writer(StringWriter writer) {
+    string_writer_ = std::move(writer);
+}
+
+void GuiService::refresh_file_browser_entries(FileBrowserObject& browser) {
+    browser.entries.clear();
+    if(directory_lister_) {
+        browser.entries = directory_lister_(browser.current_path);
+    }
+    if(!browser.extension_filter.empty()) {
+        std::vector<FileBrowserEntry> filtered;
+        for(const auto& entry : browser.entries) {
+            if(entry.is_directory) {
+                filtered.push_back(entry);
+                continue;
+            }
+            if(entry.name.size() >= browser.extension_filter.size() &&
+               entry.name.compare(entry.name.size() - browser.extension_filter.size(),
+                                  browser.extension_filter.size(), browser.extension_filter) == 0) {
+                filtered.push_back(entry);
+            }
+        }
+        browser.entries = std::move(filtered);
+    }
+    if(browser.hide_dot_files) {
+        browser.entries.erase(
+            std::remove_if(browser.entries.begin(), browser.entries.end(),
+                [](const FileBrowserEntry& entry) { return !entry.name.empty() && entry.name.front() == '.'; }),
+            browser.entries.end());
+    }
+    if(browser.selected >= browser.entries.size() && !browser.entries.empty()) {
+        browser.selected = static_cast<std::uint32_t>(browser.entries.size()) - 1;
+    }
+}
+
+void GuiService::draw_file_browser_host(FileBrowserObject& browser) {
+    framebuffer_.clear();
+    CanvasObject canvas;
+    canvas.framebuffer = &framebuffer_;
+    canvas.color = 1;
+    canvas.orientation = 0;
+
+    draw_text(canvas, 2, 0, browser.current_path);
+    const std::int32_t line_height = 10;
+    const std::int32_t visible = 5;
+    std::size_t first = 0;
+    if(browser.selected >= static_cast<std::uint32_t>(visible)) {
+        first = browser.selected - visible + 1;
+    }
+    std::int32_t y = 12;
+    for(std::size_t row = first; row < browser.entries.size() && row < first + visible; ++row) {
+        const auto& entry = browser.entries[row];
+        if(row == browser.selected) {
+            fill_rect(canvas, 0, y, 128, line_height, true);
+            canvas.color = 0;
+        }
+        std::string label = entry.is_directory ? "[" + entry.name + "]" : entry.name;
+        if(!entry.is_directory && browser.hide_ext) {
+            const auto dot = label.rfind('.');
+            if(dot != std::string::npos) label = label.substr(0, dot);
+        }
+        if(label.size() > 20) label = label.substr(0, 20);
+        draw_text(canvas, 4, y + 1, label);
+        canvas.color = 1;
+        y += line_height;
+    }
+    if(browser.entries.empty()) {
+        draw_text(canvas, 4, 24, "(empty)");
+    }
+}
+
+bool GuiService::handle_file_browser_key(FileBrowserObject& browser, InputKey key, InputType type, GuestMemory& memory) {
+    if(type != InputType::Short && type != InputType::Press) return false;
+
+    if(key == InputKey::Up && !browser.entries.empty()) {
+        browser.selected = browser.selected == 0
+            ? static_cast<std::uint32_t>(browser.entries.size()) - 1
+            : browser.selected - 1;
+        return true;
+    }
+    if(key == InputKey::Down && !browser.entries.empty()) {
+        browser.selected = (browser.selected + 1) % static_cast<std::uint32_t>(browser.entries.size());
+        return true;
+    }
+    if(key == InputKey::Ok && !browser.entries.empty() && browser.selected < browser.entries.size()) {
+        const auto& entry = browser.entries[browser.selected];
+        if(entry.name == "..") {
+            const auto slash = browser.current_path.rfind('/');
+            if(slash != std::string::npos && slash > 0) {
+                browser.current_path = browser.current_path.substr(0, slash);
+            } else {
+                browser.current_path = "/ext";
+            }
+            browser.selected = 0;
+            refresh_file_browser_entries(browser);
+            return true;
+        }
+        if(entry.is_directory) {
+            browser.current_path += "/" + entry.name;
+            browser.selected = 0;
+            refresh_file_browser_entries(browser);
+            return true;
+        }
+        const std::string full_path = browser.current_path + "/" + entry.name;
+        if(string_writer_ && browser.result_string_handle != 0) {
+            (void)string_writer_(browser.result_string_handle, full_path, memory);
+        }
+        browser.completed = true;
+        browser.picked = true;
+        return true;
+    }
+    if(key == InputKey::Back) {
+        if(browser.current_path != browser.base_path && browser.current_path.size() > browser.base_path.size()) {
+            const auto slash = browser.current_path.rfind('/');
+            if(slash != std::string::npos && slash > 0) {
+                browser.current_path = browser.current_path.substr(0, slash);
+            } else {
+                browser.current_path = browser.base_path;
+            }
+            browser.selected = 0;
+            refresh_file_browser_entries(browser);
+            return true;
+        }
+        browser.completed = true;
+        browser.picked = false;
+        return true;
+    }
+    return false;
+}
+
+std::optional<std::uint32_t> GuiService::try_satisfy_file_browser(const WaitDescriptor& wait) {
+    auto browser = handles_->get<FileBrowserObject>(wait.object_handle);
+    if(browser == nullptr) return 0;
+    if(!browser->completed) return std::nullopt;
+    return browser->picked ? 1u : 0u;
+}
+
+Result<void> GuiService::dialog_file_browser_show(ApiInvocation& invocation) {
+    auto result_string = arg(invocation, 1);
+    auto path_string = arg(invocation, 2);
+    if(!result_string || !path_string) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "file browser args"));
+    }
+
+    auto browser = std::make_shared<FileBrowserObject>();
+    browser->result_string_handle = result_string.value();
+    browser->current_path = "/ext";
+    browser->base_path = "/ext";
+
+    auto options_ptr = arg(invocation, 3);
+    if(options_ptr && options_ptr.value() != 0) {
+        auto options = invocation.memory().read(GuestPtr{options_ptr.value()}, 28);
+        if(options) {
+            const auto& raw = options.value();
+            auto read32 = [&](std::size_t offset) {
+                std::uint32_t value = 0;
+                for(int b = 0; b < 4; ++b) {
+                    value |= static_cast<std::uint32_t>(static_cast<std::uint8_t>(raw[offset + b])) << (b * 8);
+                }
+                return value;
+            };
+            const std::uint32_t ext_ptr = read32(0);
+            const std::uint32_t base_ptr = read32(4);
+            browser->hide_dot_files = static_cast<std::uint8_t>(raw[9]) != 0;
+            browser->hide_ext = static_cast<std::uint8_t>(raw[16]) != 0;
+            if(ext_ptr != 0) {
+                auto extension = read_guest_cstring(invocation.memory(), GuestPtr{ext_ptr});
+                if(extension) browser->extension_filter = std::move(extension.value());
+            }
+            if(base_ptr != 0) {
+                auto base = read_guest_cstring(invocation.memory(), GuestPtr{base_ptr});
+                if(base && !base.value().empty()) {
+                    browser->base_path = base.value();
+                    browser->current_path = base.value();
+                }
+            }
+        }
+    }
+
+    const std::uint32_t browser_handle = handles_->insert(browser);
+
+    auto view = std::make_shared<ViewObject>();
+    view->host_widget_handle = browser_handle;
+    view->host_widget_kind = 5;
+    const std::uint32_t view_handle = handles_->insert(view);
+
+    if(auto dispatcher = active_dispatcher()) {
+        dispatcher->views[view_handle] = view_handle;
+        dispatcher->current_view = view_handle;
+        dispatcher->redraw_pending = true;
+    }
+
+    auto obj = handles_->get<FileBrowserObject>(browser_handle);
+    if(obj) refresh_file_browser_entries(*obj);
+
+    WaitDescriptor wait;
+    wait.reason = WaitReason::FileBrowserPick;
+    wait.object_handle = browser_handle;
+    invocation.request_block(wait, 0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::dialog_file_browser_set_basic_options(ApiInvocation& invocation) {
+    auto options_ptr = arg(invocation, 0);
+    auto extension_ptr = arg(invocation, 1);
+    if(!options_ptr || !extension_ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "options args"));
+    std::vector<std::byte> bytes(28, std::byte{0});
+    auto put32 = [&](std::size_t offset, std::uint32_t value) {
+        bytes[offset] = static_cast<std::byte>(value & 0xff);
+        bytes[offset + 1] = static_cast<std::byte>((value >> 8) & 0xff);
+        bytes[offset + 2] = static_cast<std::byte>((value >> 16) & 0xff);
+        bytes[offset + 3] = static_cast<std::byte>((value >> 24) & 0xff);
+    };
+    put32(0, extension_ptr.value());
+    if(extension_ptr.value() != 0) {
+        auto base = read_guest_cstring(invocation.memory(), GuestPtr{extension_ptr.value()});
+        (void)base;
+    }
+    // base_path defaults to the sd root in firmware semantics.
+    auto written = invocation.memory().write(GuestPtr{options_ptr.value()}, std::span<const std::byte>(bytes.data(), bytes.size()));
+    if(!written) return Result<void>::failure(written.error());
     invocation.set_result_u32(0);
     return Result<void>::success();
 }

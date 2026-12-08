@@ -18,6 +18,7 @@ public:
     StorageService(HandleTable& handles, VirtualFilesystem& vfs);
 
     Result<void> register_handlers(ApiDispatcher& dispatcher);
+    VirtualFilesystem& vfs();
 
 private:
     struct FileObject {

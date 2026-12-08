@@ -25,6 +25,11 @@ constexpr std::uint32_t fsam_write = 2;
 StorageService::StorageService(HandleTable& handles, VirtualFilesystem& vfs)
     : handles_(&handles), vfs_(&vfs) {}
 
+
+VirtualFilesystem& StorageService::vfs() {
+    return *vfs_;
+}
+
 Result<void> StorageService::register_handlers(ApiDispatcher& dispatcher) {
     const std::pair<const char*, Result<void> (StorageService::*)(ApiInvocation&)> handlers[] = {
         {"storage_file_alloc", &StorageService::file_alloc},

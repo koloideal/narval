@@ -11,6 +11,7 @@
 #include <narval/runtime/execution_context.h>
 #include <narval/runtime/guest_invoker.h>
 #include <narval/memory/guest_memory.h>
+#include <functional>
 #include <narval/runtime/guest_work_queue.h>
 #include <map>
 #include <vector>
@@ -33,6 +34,11 @@ private:
     std::array<std::byte, byte_size> bytes_{};
 };
 
+struct FileBrowserEntry {
+    std::string name;
+    bool is_directory = false;
+};
+
 class GuiService {
 public:
     GuiService(HandleTable& handles, GuestWorkQueue& work_queue, GuestHeap& heap);
@@ -51,6 +57,11 @@ public:
     // is asked to exit.
     std::optional<std::uint32_t> try_satisfy_wait(const WaitDescriptor& wait);
     void set_guest_invoker(GuestInvoker* invoker);
+    using DirectoryLister = std::function<std::vector<FileBrowserEntry>(const std::string&)>;
+    using StringWriter = std::function<bool(std::uint32_t, const std::string&, GuestMemory&)>;
+    void set_directory_lister(DirectoryLister lister);
+    void set_string_writer(StringWriter writer);
+    std::optional<std::uint32_t> try_satisfy_file_browser(const WaitDescriptor& wait);
 
 private:
     struct CanvasObject {
@@ -117,6 +128,18 @@ private:
         std::uint32_t selected = 0;
         std::uint32_t enter_callback = 0;
         std::uint32_t context = 0;
+    };
+    struct FileBrowserObject {
+        std::string current_path;
+        std::string base_path;
+        std::string extension_filter;
+        bool hide_dot_files = false;
+        bool hide_ext = false;
+        std::vector<FileBrowserEntry> entries;
+        std::uint32_t selected = 0;
+        std::uint32_t result_string_handle = 0;
+        bool completed = false;
+        bool picked = false;
     };
     struct TextInputObject {
         std::string header;
@@ -246,6 +269,11 @@ private:
     Result<void> text_input_set_header_text(ApiInvocation& invocation);
     Result<void> text_input_set_result_callback(ApiInvocation& invocation);
     Result<void> text_input_set_minimum_length(ApiInvocation& invocation);
+    Result<void> dialog_file_browser_show(ApiInvocation& invocation);
+    Result<void> dialog_file_browser_set_basic_options(ApiInvocation& invocation);
+    void draw_file_browser_host(FileBrowserObject& browser);
+    bool handle_file_browser_key(FileBrowserObject& browser, InputKey key, InputType type, GuestMemory& memory);
+    void refresh_file_browser_entries(FileBrowserObject& browser);
     void draw_text_input_host(TextInputObject& input);
     bool handle_text_input_key(TextInputObject& input, InputKey key, InputType type, GuestMemory& memory);
     void draw_variable_item_list_host(VariableItemListObject& list);
@@ -283,6 +311,8 @@ private:
     GuestWorkQueue* work_queue_;
     GuestHeap* heap_;
     GuestInvoker* invoker_ = nullptr;
+    DirectoryLister directory_lister_;
+    StringWriter string_writer_;
     struct InputResultMeta {
         InputKey key;
         InputType type;

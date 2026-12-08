@@ -31,6 +31,7 @@ enum class WaitReason {
     ThreadJoin,
     ViewDispatcherRun,
     StreamReceive,
+    FileBrowserPick,
 };
 
 struct WaitDescriptor {

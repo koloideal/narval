@@ -1228,4 +1228,9 @@ Result<void> FuriService::rtc_get_datetime(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+
+Result<void> FuriService::set_string_content(std::uint32_t handle, const std::string& text, GuestMemory& memory) {
+    return write_string_object(handle, text, memory);
+}
+
 } // namespace narval

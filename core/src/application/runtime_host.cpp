@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <narval/application/runtime_host.h>
 
 #include <narval/memory/guest_heap.h>
@@ -189,6 +190,41 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
         static_cast<HostSyncInvoker*>(impl_->sync_invoker.get())->session = impl_->session.get();
     }
     impl_->gui->set_guest_invoker(impl_->sync_invoker.get());
+    if(impl_->storage) {
+        auto* vfs_ptr = &impl_->storage->vfs();
+        impl_->gui->set_directory_lister([vfs_ptr](const std::string& path) {
+            std::vector<FileBrowserEntry> entries;
+            entries.push_back(FileBrowserEntry{"..", true});
+            auto resolved = vfs_ptr->resolve(path);
+            if(!resolved) return entries;
+            std::error_code error;
+            if(!std::filesystem::is_directory(resolved.value(), error)) return entries;
+            std::vector<FileBrowserEntry> directories;
+            std::vector<FileBrowserEntry> files;
+            for(const auto& item : std::filesystem::directory_iterator(resolved.value(), error)) {
+                FileBrowserEntry entry;
+                entry.name = item.path().filename().string();
+                entry.is_directory = item.is_directory(error);
+                if(entry.is_directory) directories.push_back(entry);
+                else files.push_back(entry);
+            }
+            auto by_name = [](const FileBrowserEntry& lhs, const FileBrowserEntry& rhs) {
+                return lhs.name < rhs.name;
+            };
+            std::sort(directories.begin(), directories.end(), by_name);
+            std::sort(files.begin(), files.end(), by_name);
+            entries.insert(entries.end(), directories.begin(), directories.end());
+            entries.insert(entries.end(), files.begin(), files.end());
+            return entries;
+        });
+    }
+    if(impl_->furi) {
+        auto* furi_ptr = impl_->furi.get();
+        impl_->gui->set_string_writer(
+            [furi_ptr](std::uint32_t handle, const std::string& text, GuestMemory& memory) {
+                return furi_ptr->set_string_content(handle, text, memory).has_value();
+            });
+    }
     impl_->session->set_guest_work_queue(impl_->work_queue);
 
     auto hardware_prepared = impl_->input_hardware.prepare(
@@ -285,6 +321,9 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
                 impl_->engine->memory());
             if(!satisfied && impl_->gui) {
                 satisfied = impl_->gui->try_satisfy_wait(*wait);
+                if(!satisfied) {
+                    satisfied = impl_->gui->try_satisfy_file_browser(*wait);
+                }
             }
             if(satisfied) {
                 auto woken = impl_->session->wake_blocked(*satisfied);

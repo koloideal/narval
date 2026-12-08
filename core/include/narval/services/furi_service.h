@@ -31,6 +31,10 @@ public:
     std::uint32_t current_tick() const;
     std::vector<FuriTimerExpiry> collect_expired_timers();
 
+    // Cross-service string writeback used by dialogs and widgets that return
+    // text through caller-provided furi strings.
+    Result<void> set_string_content(std::uint32_t handle, const std::string& text, GuestMemory& memory);
+
     struct StreamBufferObject {
         std::vector<std::uint8_t> buffer;
         std::size_t read_pos = 0;
