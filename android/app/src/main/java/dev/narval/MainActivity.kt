@@ -41,13 +41,21 @@ import kotlinx.coroutines.delay
 import java.io.ByteArrayOutputStream
 
 class MainActivity : ComponentActivity() {
+    private val pendingUri = mutableStateOf<Uri?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingUri.value = intent?.data
         setContent {
             NarvalTheme {
-                NarvalApp()
+                NarvalApp(initialUri = pendingUri.value)
             }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        pendingUri.value = intent.data
     }
 }
 
@@ -58,8 +66,31 @@ private sealed interface AppState {
 }
 
 @Composable
-fun NarvalApp() {
+fun NarvalApp(initialUri: Uri? = null) {
     var state by remember { mutableStateOf<AppState>(AppState.Library) }
+
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(initialUri) {
+        if (initialUri != null) {
+            try {
+                context.contentResolver.openInputStream(initialUri)?.use { input ->
+                    val output = ByteArrayOutputStream()
+                    input.copyTo(output)
+                    val bytes = output.toByteArray()
+                    val runtime = NarvalRuntime()
+                    val error = runtime.loadFap(bytes)
+                    if (error != null) {
+                        state = AppState.Error(error)
+                    } else {
+                        runtime.start()
+                        state = AppState.Running(runtime)
+                    }
+                }
+            } catch (e: Exception) {
+                state = AppState.Error("failed to read fap: ${e.message}")
+            }
+        }
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),

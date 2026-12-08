@@ -54,7 +54,7 @@ void runtime_loop(std::shared_ptr<RuntimeEntry> entry) {
 
 extern "C" {
 
-JNIEXPORT jlong JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeCreate(JNIEnv*, jobject) {
+JNIEXPORT jlong JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeCreate(JNIEnv*, jobject) {
     auto host_result = narval::RuntimeHost::create();
     if(!host_result) return 0;
     auto entry = std::make_shared<RuntimeEntry>();
@@ -65,7 +65,7 @@ JNIEXPORT jlong JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeCreate(JNIEn
     return handle;
 }
 
-JNIEXPORT jstring JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeLoadFap(
+JNIEXPORT jstring JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeLoadFap(
     JNIEnv* env,
     jobject,
     jlong handle,
@@ -85,7 +85,7 @@ JNIEXPORT jstring JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeLoadFap(
     return nullptr;
 }
 
-JNIEXPORT jboolean JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeStart(
+JNIEXPORT jboolean JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeStart(
     JNIEnv*,
     jobject,
     jlong handle) {
@@ -97,14 +97,14 @@ JNIEXPORT jboolean JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeStart(
     return JNI_TRUE;
 }
 
-JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeStop(JNIEnv*, jobject, jlong handle) {
+JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeStop(JNIEnv*, jobject, jlong handle) {
     auto entry = find(handle);
     if(!entry) return;
     entry->stop_requested.store(true);
     if(entry->thread.joinable()) entry->thread.join();
 }
 
-JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeDestroy(JNIEnv*, jobject, jlong handle) {
+JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeDestroy(JNIEnv*, jobject, jlong handle) {
     std::shared_ptr<RuntimeEntry> entry;
     {
         std::lock_guard lock(registry_mutex);
@@ -117,7 +117,7 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeDestroy(JNIEn
     if(entry->thread.joinable()) entry->thread.join();
 }
 
-JNIEXPORT jintArray JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeFramebuffer(
+JNIEXPORT jintArray JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeFramebuffer(
     JNIEnv* env,
     jobject,
     jlong handle) {
@@ -144,7 +144,7 @@ JNIEXPORT jintArray JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeFramebuf
     return pixels;
 }
 
-JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeInjectInput(
+JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeInjectInput(
     JNIEnv*,
     jobject,
     jlong handle,
@@ -158,7 +158,7 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeInjectInput(
         static_cast<narval::InputType>(type));
 }
 
-JNIEXPORT jboolean JNICALL Java_dev_narval_runtime_NarvalRuntime_nativeIsFinished(
+JNIEXPORT jboolean JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeIsFinished(
     JNIEnv*,
     jobject,
     jlong handle) {
