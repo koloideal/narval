@@ -27,6 +27,13 @@ private:
     UnicornCpuEngine();
 
     static void code_hook(uc_struct* uc, std::uint64_t address, std::uint32_t size, void* user_data);
+    static bool mem_invalid_hook(
+        uc_struct* uc,
+        int type,
+        std::uint64_t address,
+        int size,
+        std::int64_t value,
+        void* user_data);
 
     struct Impl;
     std::unique_ptr<Impl> impl_;

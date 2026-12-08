@@ -295,6 +295,11 @@ struct UnicornCpuEngine::Impl {
     std::uint32_t last_hook_pc = 0;
     bool api_thunk_hit = false;
     std::uint32_t api_thunk_hit_pc = 0;
+    bool mem_fault_seen = false;
+    std::uint32_t mem_fault_address = 0;
+    std::uint32_t mem_fault_size = 0;
+    bool mem_fault_write = false;
+    uc_hook mem_invalid_hook_handle = 0;
     GuestPtr api_thunk_base{0};
     std::size_t api_thunk_size = 0;
 
@@ -317,6 +322,21 @@ void UnicornCpuEngine::code_hook(uc_engine* uc, std::uint64_t address, std::uint
         impl->api_thunk_hit_pc = static_cast<std::uint32_t>(address);
         (void)uc_emu_stop(uc);
     }
+}
+
+bool UnicornCpuEngine::mem_invalid_hook(
+    uc_engine*,
+    int type,
+    std::uint64_t address,
+    int size,
+    std::int64_t,
+    void* user_data) {
+    auto* impl = static_cast<UnicornCpuEngine::Impl*>(user_data);
+    impl->mem_fault_seen = true;
+    impl->mem_fault_address = static_cast<std::uint32_t>(address);
+    impl->mem_fault_size = static_cast<std::uint32_t>(size);
+    impl->mem_fault_write = type == UC_MEM_WRITE_UNMAPPED || type == UC_MEM_WRITE_PROT;
+    return false;
 }
 
 UnicornCpuEngine::UnicornCpuEngine() : impl_(std::make_unique<Impl>()) {}
@@ -356,6 +376,19 @@ Result<std::unique_ptr<UnicornCpuEngine>> UnicornCpuEngine::create() {
         engine->impl_->uc = nullptr;
         return Result<std::unique_ptr<UnicornCpuEngine>>::failure(
             Error::make(ErrorCode::IoFailure, "uc_hook_add(UC_HOOK_CODE): " + message));
+    }
+
+    uc_hook invalid_handle = 0;
+    error = uc_hook_add(
+        uc,
+        &invalid_handle,
+        UC_HOOK_MEM_INVALID,
+        reinterpret_cast<void*>(&UnicornCpuEngine::mem_invalid_hook),
+        engine->impl_.get(),
+        1,
+        0);
+    if(error == UC_ERR_OK) {
+        engine->impl_->mem_invalid_hook_handle = invalid_handle;
     }
 
     return Result<std::unique_ptr<UnicornCpuEngine>>::success(std::move(engine));
@@ -443,6 +476,8 @@ Result<RunOutcome> UnicornCpuEngine::run_slice(RunBudget budget) {
     impl_->last_hook_pc = start_pc;
     impl_->api_thunk_hit = false;
     impl_->api_thunk_hit_pc = 0;
+    impl_->mem_fault_seen = false;
+    impl_->mem_fault_address = 0;
 
     const std::uint32_t stop_pc = budget.stop_pc & ~1u;
     error = uc_emu_start(
@@ -491,7 +526,17 @@ Result<RunOutcome> UnicornCpuEngine::run_slice(RunBudget budget) {
         outcome.reason = RunStopReason::EngineError;
         break;
     }
-    outcome.diagnostic = uc_strerror(error);
+    std::string diagnostic = uc_strerror(error);
+    if(impl_->mem_fault_seen) {
+        char buffer[16];
+        (void)snprintf(buffer, sizeof(buffer), "%08x", impl_->mem_fault_address);
+        diagnostic += " at address 0x";
+        diagnostic += buffer;
+        diagnostic += impl_->mem_fault_write ? " (write, size " : " (read/fetch, size ";
+        diagnostic += std::to_string(impl_->mem_fault_size);
+        diagnostic += ")";
+    }
+    outcome.diagnostic = diagnostic;
     return Result<RunOutcome>::success(outcome);
 }
 

@@ -1,6 +1,8 @@
 #include <narval/services/input_hardware_service.h>
 
 #include <array>
+#include <cstdlib>
+#include <string>
 
 namespace narval {
 namespace {
@@ -45,6 +47,27 @@ Result<void> InputHardwareService::prepare(GuestMemory& memory, const LoadedFapI
                 if(!pin_written) return pin_written;
             }
         }
+    }
+
+    // External user pins: firmware inline helpers dereference GpioPin backing
+    // directly and perform raw MMIO, so every imported gpio_ext_* variable
+    // must carry a valid virtual port pointer and pin mask.
+    for(const auto& placement : image.api_import_plan.placements) {
+        const std::string& name = placement.name;
+        if(name.rfind("gpio_ext_p", 0) != 0 || name.size() < 12) continue;
+        const char bank_letter = name[10];
+        if(bank_letter < 'a' || bank_letter > 'e') continue;
+        const int pin_number = std::atoi(name.c_str() + 11);
+        if(pin_number < 0 || pin_number > 15) continue;
+        ButtonDefinition external{
+            InputKey::Ok,
+            "",
+            static_cast<std::uint32_t>((bank_letter - 'a' + 1) * bank_stride),
+            static_cast<std::uint16_t>(1u << pin_number),
+            false,
+        };
+        auto pin_written = write_gpio_pin(memory, placement.resolved_address, external);
+        if(!pin_written) return pin_written;
     }
     return Result<void>::success();
 }
