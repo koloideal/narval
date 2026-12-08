@@ -1,0 +1,463 @@
+package dev.narval.ui
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.narval.library.CatalogApp
+import dev.narval.library.CatalogClient
+import dev.narval.library.FapEntry
+import dev.narval.library.FapLibrary
+import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+
+private val mono = FontFamily.Monospace
+
+/** 32x32 1bpp application icon from the fap manifest, xbm bit order. */
+@Composable
+fun FapIcon(icon32: ByteArray?, modifier: Modifier = Modifier) {
+    Canvas(
+        modifier = modifier
+            .size(32.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(FlipperDarkGray),
+    ) {
+        if (icon32 == null || icon32.size < 128) {
+            // Placeholder: simple flipper-ish square blob.
+            drawRect(
+                color = FlipperOrange,
+                topLeft = Offset(size.width * 0.25f, size.height * 0.25f),
+                size = Size(size.width * 0.5f, size.height * 0.5f),
+            )
+            return@Canvas
+        }
+        val cell = size.width / 32f
+        for (y in 0 until 32) {
+            for (x in 0 until 32) {
+                val byteIndex = y * 4 + x / 8
+                if (byteIndex >= icon32.size) break
+                val bit = (icon32[byteIndex].toInt() shr (x % 8)) and 1
+                if (bit != 0) {
+                    drawRect(
+                        color = FlipperOrange,
+                        topLeft = Offset(x * cell, y * cell),
+                        size = Size(cell + 0.5f, cell + 0.5f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LibraryScreen(
+    library: FapLibrary,
+    onLaunch: (FapEntry) -> Unit,
+) {
+    var tab by remember { mutableIntStateOf(0) }
+    var entries by remember { mutableStateOf(library.list()) }
+    var pendingDelete by remember { mutableStateOf<FapEntry?>(null) }
+    val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val output = ByteArrayOutputStream()
+                input.copyTo(output)
+                library.import(output.toByteArray())
+                entries = library.list()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Header — flipper-style brandline.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "narval",
+                color = FlipperOrange,
+                fontFamily = mono,
+                fontWeight = FontWeight.Bold,
+                fontSize = 24.sp,
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = "${entries.size} apps",
+                color = FlipperGray,
+                fontFamily = mono,
+                fontSize = 12.sp,
+            )
+        }
+
+        // Tab row.
+        Row(modifier = Modifier.fillMaxWidth()) {
+            listOf("INSTALLED", "CATALOG").forEachIndexed { index, label ->
+                val active = tab == index
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { tab = index }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        color = if (active) FlipperOrange else FlipperGray,
+                        fontFamily = mono,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = FlipperDarkGray)
+
+        when (tab) {
+            0 -> InstalledTab(
+                entries = entries,
+                onLaunch = onLaunch,
+                onImport = { importLauncher.launch(arrayOf("*/*")) },
+                onDeleteRequest = { pendingDelete = it },
+            )
+            else -> CatalogTab(
+                library = library,
+                onInstalled = {
+                    entries = library.list()
+                    tab = 0
+                },
+            )
+        }
+    }
+
+    pendingDelete?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = FlipperDarkSurface,
+            title = { Text("delete ${entry.displayName}?", color = FlipperWhite, fontFamily = mono) },
+            text = { Text("the .fap file will be removed from the library", color = FlipperGray, fontFamily = mono) },
+            confirmButton = {
+                TextButton(onClick = {
+                    library.delete(entry)
+                    entries = library.list()
+                    pendingDelete = null
+                }) {
+                    Text("DELETE", color = FlipperOrange, fontFamily = mono)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("CANCEL", color = FlipperGray, fontFamily = mono)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun InstalledTab(
+    entries: List<FapEntry>,
+    onLaunch: (FapEntry) -> Unit,
+    onImport: () -> Unit,
+    onDeleteRequest: (FapEntry) -> Unit,
+) {
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onImport)
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(FlipperOrange),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("+", color = FlipperBlack, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = "import .fap file",
+                    color = FlipperOrange,
+                    fontFamily = mono,
+                    fontSize = 14.sp,
+                )
+            }
+            HorizontalDivider(color = FlipperDarkGray)
+        }
+        if (entries.isEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "library is empty",
+                        color = FlipperGray,
+                        fontFamily = mono,
+                        fontSize = 14.sp,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "import files or install from catalog",
+                        color = FlipperDarkGray,
+                        fontFamily = mono,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+        }
+        items(entries, key = { it.file.absolutePath }) { entry ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onLaunch(entry) }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FapIcon(icon32 = entry.icon32)
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = entry.displayName,
+                        color = FlipperWhite,
+                        fontFamily = mono,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "api ${entry.apiMajor}.${entry.apiMinor}",
+                        color = FlipperGray,
+                        fontFamily = mono,
+                        fontSize = 11.sp,
+                    )
+                }
+                Text(
+                    text = "DEL",
+                    color = FlipperDarkGray,
+                    fontFamily = mono,
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable { onDeleteRequest(entry) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+            HorizontalDivider(color = FlipperDarkGray.copy(alpha = 0.5f))
+        }
+    }
+}
+
+@Composable
+private fun CatalogTab(
+    library: FapLibrary,
+    onInstalled: () -> Unit,
+) {
+    var apps by remember { mutableStateOf<List<CatalogApp>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var installing by remember { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        if (apps == null) {
+            try {
+                apps = CatalogClient.fetchApplications()
+            } catch (e: Exception) {
+                error = e.message ?: "catalog unavailable"
+            }
+        }
+    }
+
+    val filtered = apps?.filter {
+        query.isBlank() ||
+            it.name.contains(query, ignoreCase = true) ||
+            it.alias.contains(query, ignoreCase = true)
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(FlipperDarkGray)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            androidx.compose.material3.TextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("search catalog", fontFamily = mono, fontSize = 13.sp) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                colors = androidx.compose.material3.TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    focusedTextColor = FlipperWhite,
+                    unfocusedTextColor = FlipperWhite,
+                    cursorColor = FlipperOrange,
+                ),
+            )
+        }
+        when {
+            error != null -> Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("catalog error: $error", color = FlipperGray, fontFamily = mono)
+            }
+            filtered == null -> Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = FlipperOrange)
+            }
+            else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+                items(filtered, key = { it.versionUid }) { app ->
+                    val busy = installing == app.versionUid
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = app.name,
+                                color = FlipperWhite,
+                                fontFamily = mono,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (app.shortDescription.isNotBlank()) {
+                                Text(
+                                    text = app.shortDescription,
+                                    color = FlipperGray,
+                                    fontFamily = mono,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        if (busy) {
+                            CircularProgressIndicator(
+                                color = FlipperOrange,
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Text(
+                                text = "GET",
+                                color = FlipperOrange,
+                                fontFamily = mono,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .clickable {
+                                        installing = app.versionUid
+                                        scope.launch {
+                                            val bytes = CatalogClient.downloadFap(app)
+                                            if (bytes != null) {
+                                                library.import(bytes, app.alias)
+                                                onInstalled()
+                                            }
+                                            installing = null
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = FlipperDarkGray.copy(alpha = 0.5f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ErrorScreen(message: String, onBack: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("runtime error", color = FlipperOrange, fontFamily = mono, fontSize = 18.sp)
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(message, color = FlipperGray, fontFamily = mono, fontSize = 12.sp)
+        Spacer(modifier = Modifier.height(24.dp))
+        Text(
+            text = "< BACK",
+            color = FlipperOrange,
+            fontFamily = mono,
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .clickable(onClick = onBack)
+                .padding(8.dp),
+        )
+    }
+}
