@@ -379,6 +379,7 @@ Result<void> NfcService::poller_start(ApiInvocation& invocation) {
         poller->emission_pending = false;
         poller->pending_result.reset();
         poller->cooldown_until_ms = 0;
+        poller->extended = false;
     }
     invocation.set_result_u32(0);
     return Result<void>::success();
