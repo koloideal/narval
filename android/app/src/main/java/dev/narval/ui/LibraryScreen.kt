@@ -303,8 +303,7 @@ private fun InstalledTab(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = if (isLast) "last played · api ${entry.apiMajor}.${entry.apiMinor}"
-                            else "api ${entry.apiMajor}.${entry.apiMinor}",
+                        text = "api ${entry.apiMajor}.${entry.apiMinor}",
                         color = if (isLast) FlipperOrange else FlipperGray,
                         fontFamily = mono,
                         fontSize = 11.sp,

@@ -116,15 +116,24 @@ fun CatalogDetailScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (icon != null) {
-                    Image(
-                        bitmap = icon!!,
-                        contentDescription = null,
+                    // Catalog glyphs are monochrome black-on-transparent and
+                    // vanish against the dark page, so they sit on the same
+                    // amber tile the lcd screenshots do.
+                    Box(
                         modifier = Modifier
                             .size(52.dp)
-                            .clip(RoundedCornerShape(8.dp)),
-                        contentScale = ContentScale.Fit,
-                        filterQuality = FilterQuality.None,
-                    )
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ScreenshotAmber)
+                            .padding(6.dp),
+                    ) {
+                        Image(
+                            bitmap = icon!!,
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Fit,
+                            filterQuality = FilterQuality.None,
+                        )
+                    }
                     Spacer(modifier = Modifier.width(12.dp))
                 }
                 Column {
@@ -190,13 +199,7 @@ fun CatalogDetailScreen(
                 }
                 detail != null -> {
                     if (detail!!.description.isNotBlank()) {
-                        Text(
-                            text = detail!!.description.trim(),
-                            color = FlipperWhite,
-                            fontFamily = PixelFont,
-                            fontSize = 9.sp,
-                            lineHeight = 14.sp,
-                        )
+                        MarkdownText(detail!!.description.trim())
                         Spacer(modifier = Modifier.height(12.dp))
                     }
                     if (detail!!.changelog.isNotBlank()) {
@@ -244,4 +247,54 @@ fun CatalogDetailScreen(
             Spacer(modifier = Modifier.height(18.dp))
         }
     }
+}
+
+/** Minimal markdown for catalog descriptions: headers and bold segments in
+ *  amber, bullets and paragraphs in white — the pixel face has no bold cut,
+ *  so weight is carried by color instead. */
+@Composable
+private fun MarkdownText(raw: String) {
+    Column {
+        for (line in raw.lines()) {
+            val trimmed = line.trimEnd()
+            when {
+                trimmed.isBlank() -> Spacer(modifier = Modifier.height(6.dp))
+                trimmed.startsWith("#") -> {
+                    val title = trimmed.trimStart('#').trim()
+                    Spacer(modifier = Modifier.height(4.dp))
+                    InlineMarkdown(title, amber = true, size = 10.sp)
+                }
+                else -> InlineMarkdown(trimmed, amber = false, size = 9.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineMarkdown(text: String, amber: Boolean, size: androidx.compose.ui.unit.TextUnit) {
+    val base = if (amber) FlipperOrange else FlipperWhite
+    val annotated = androidx.compose.ui.text.AnnotatedString.Builder().apply {
+        var rest = text
+        while (rest.contains("**")) {
+            val before = rest.substringBefore("**")
+            val afterFirst = rest.substringAfter("**", "")
+            if (!afterFirst.contains("**")) {
+                append(before); append(afterFirst); rest = ""; break
+            }
+            val bold = afterFirst.substringBefore("**")
+            append(before)
+            pushStyle(androidx.compose.ui.text.SpanStyle(color = FlipperOrange))
+            append(bold)
+            pop()
+            rest = afterFirst.substringAfter("**", "")
+        }
+        append(rest)
+    }.toAnnotatedString()
+    Text(
+        text = annotated,
+        color = base,
+        fontFamily = PixelFont,
+        fontSize = size,
+        lineHeight = size * 1.55f,
+    )
 }
