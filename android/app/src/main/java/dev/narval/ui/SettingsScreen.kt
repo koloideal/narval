@@ -1,7 +1,10 @@
 package dev.narval.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,11 +12,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,24 +29,50 @@ import androidx.compose.ui.unit.sp
 import dev.narval.settings.SettingsStore
 
 private val InkDark = Color(0xFF0D0B09)
+private val PanelDark = Color(0xFF17120E)
 private val Amber = Color(0xFFFFB340)
+private val AmberDim = Color(0xFF8A5A1E)
 private val ShellOrange = Color(0xFFE86A17)
 private val PaperWhite = Color(0xFFF5EFE4)
+
+private data class SettingSpec(
+    val title: String,
+    val subtitle: String,
+    val read: (SettingsStore) -> Boolean,
+    val write: (SettingsStore, Boolean) -> Unit,
+)
+
+private val settingSpecs = listOf(
+    SettingSpec(
+        "VIBRATION",
+        "buzz when the app asks the firmware for it",
+        { it.vibrationEnabled },
+        { s, v -> s.vibrationEnabled = v },
+    ),
+    SettingSpec(
+        "SOUND",
+        "piezo beeps from notification sequences",
+        { it.soundEnabled },
+        { s, v -> s.soundEnabled = v },
+    ),
+    SettingSpec(
+        "LCD BACKLIGHT",
+        "amber glow behind the emulated screen",
+        { it.lcdBacklight },
+        { s, v -> s.lcdBacklight = v },
+    ),
+)
 
 @Composable
 fun SettingsScreen(
     settings: SettingsStore,
     onBack: () -> Unit,
 ) {
-    var vibration by remember { mutableStateOf(settings.vibrationEnabled) }
-    var sound by remember { mutableStateOf(settings.soundEnabled) }
-    var backlight by remember { mutableStateOf(settings.lcdBacklight) }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(InkDark)
-            .padding(horizontal = 24.dp, vertical = 16.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -55,78 +82,86 @@ fun SettingsScreen(
             Text(
                 "SETTINGS",
                 color = ShellOrange,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Black,
-                letterSpacing = 4.sp,
+                fontFamily = PixelFont,
+                fontSize = 16.sp,
+                letterSpacing = 3.sp,
             )
-            TextButton(onClick = onBack) {
-                Text("done", color = Amber)
+            Box(
+                modifier = Modifier
+                    .border(2.dp, AmberDim, RoundedCornerShape(4.dp))
+                    .clickable(onClick = onBack)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Text("done", color = Amber, fontFamily = PixelFont, fontSize = 10.sp)
             }
         }
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(22.dp))
 
-        SettingRow(
-            title = "Vibration",
-            subtitle = "Buzz when the app asks the firmware for it",
-            checked = vibration,
-        ) {
-            vibration = it
-            settings.vibrationEnabled = it
-        }
-        SettingRow(
-            title = "Sound",
-            subtitle = "Piezo beeps and melodies from notification sequences",
-            checked = sound,
-        ) {
-            sound = it
-            settings.soundEnabled = it
-        }
-        SettingRow(
-            title = "LCD backlight tint",
-            subtitle = "Amber glow behind the emulated screen",
-            checked = backlight,
-        ) {
-            backlight = it
-            settings.lcdBacklight = it
+        settingSpecs.forEach { spec ->
+            var checked by remember { mutableStateOf(spec.read(settings)) }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp)
+                    .background(PanelDark, RoundedCornerShape(6.dp))
+                    .border(1.dp, AmberDim.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                    .clickable {
+                        checked = !checked
+                        spec.write(settings, checked)
+                    }
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        spec.title,
+                        color = PaperWhite,
+                        fontFamily = PixelFont,
+                        fontSize = 11.sp,
+                    )
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Text(
+                        spec.subtitle,
+                        color = PaperWhite.copy(alpha = 0.5f),
+                        fontFamily = PixelFont,
+                        fontSize = 7.sp,
+                        lineHeight = 11.sp,
+                    )
+                }
+                Spacer(modifier = Modifier.size(12.dp))
+                PixelToggle(checked)
+            }
         }
 
         Spacer(modifier = Modifier.weight(1f))
         Text(
-            "Narval — HLE runtime for Flipper Zero apps",
-            color = PaperWhite.copy(alpha = 0.35f),
-            fontSize = 12.sp,
+            "narval — hle runtime for flipper apps",
+            color = PaperWhite.copy(alpha = 0.3f),
+            fontFamily = PixelFont,
+            fontSize = 7.sp,
         )
     }
 }
 
 @Composable
-private fun SettingRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onChange: (Boolean) -> Unit,
-) {
-    Row(
+private fun PixelToggle(checked: Boolean) {
+    // Square pixel toggle: a bordered box with the inner slab snapped to the
+    // on or off end — no material chrome anywhere near the shell aesthetic.
+    Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 10.dp)
-            .background(Color(0xFF1A1512), RoundedCornerShape(10.dp))
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+            .size(width = 46.dp, height = 24.dp)
+            .border(2.dp, if (checked) ShellOrange else AmberDim.copy(alpha = 0.6f), RoundedCornerShape(3.dp))
+            .padding(3.dp),
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = PaperWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Text(subtitle, color = PaperWhite.copy(alpha = 0.55f), fontSize = 12.sp)
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(
-                checkedTrackColor = ShellOrange,
-                checkedThumbColor = InkDark,
-                uncheckedTrackColor = Color(0xFF3A2E24),
-            ),
+        Box(
+            modifier = Modifier
+                .size(16.dp)
+                .align(if (checked) Alignment.CenterEnd else Alignment.CenterStart)
+                .background(
+                    if (checked) ShellOrange else AmberDim.copy(alpha = 0.5f),
+                    RoundedCornerShape(2.dp),
+                ),
         )
     }
 }

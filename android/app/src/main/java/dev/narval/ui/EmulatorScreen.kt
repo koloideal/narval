@@ -51,8 +51,10 @@ private val ArrowDebossed = Color(0xFF9E4A00)
 private val EmbossLight = Color(0xFFFFC98C)
 
 private class DeviceLayout(val size: Size) {
-    // The shell keeps its true 2.5:1 aspect (100.3 x 40.1 mm) and letterboxes
-    // inside the canvas instead of stretching, so proportions never distort.
+    // Proportions measured off the reference front-face photo
+    // (wiki.elvis.science Flipper_detail_front.png): the lcd module sits left
+    // and takes over two fifths of the width, the directional disc is the big
+    // circle right of it, the back disc is small and lower-right.
     val bodyAspect = 2.5f
     val bodyW: Float
     val bodyH: Float
@@ -60,15 +62,14 @@ private class DeviceLayout(val size: Size) {
     val bodyTop: Float
 
     init {
-        val availW = size.width * 0.96f
-        val availH = size.height * 0.92f
-        if (availW / availH > bodyAspect) {
-            bodyH = availH
-            bodyW = bodyH * bodyAspect
-        } else {
-            bodyW = availW
-            bodyH = bodyW / bodyAspect
-        }
+        // Slightly-bigger-than-real sizing: a physical flipper is 100 mm wide,
+        // closer to two thirds of a phone screen than to its full width. The
+        // shell used to fill the whole canvas and read as a toy panel; now it
+        // sits on the dark backdrop like the device on a table.
+        val widthFit = size.width * 0.74f
+        val heightFit = size.height * 2.5f * 0.86f
+        bodyW = minOf(widthFit, heightFit)
+        bodyH = bodyW / bodyAspect
         bodyLeft = (size.width - bodyW) / 2f
         bodyTop = (size.height - bodyH) / 2f
     }
@@ -77,44 +78,48 @@ private class DeviceLayout(val size: Size) {
     val cx = (bodyLeft + bodyRight) / 2f
     val cy = (bodyTop + bodyBottom) / 2f
 
-    // Proportions measured off the physical front face: bezel left-of-center,
-    // rocker disc right of it, small back disc further down-right.
-    val bezelW = bodyW * 0.37f
-    val bezelH = bodyH * 0.66f
-    val bezelLeft = bodyLeft + bodyW * 0.11f
-    val bezelTop = cy - bezelH * 0.58f
-    val lcdW = bezelW * 0.88f
+    // LCD module: black frame with the amber glass inside, left half.
+    val bezelW = bodyW * 0.42f
+    val bezelH = bodyH * 0.70f
+    val bezelLeft = bodyLeft + bodyW * 0.075f
+    val bezelTop = cy - bezelH * 0.52f
+    val lcdW = bezelW * 0.90f
     val lcdH = lcdW / 2f
     val lcdLeft = bezelLeft + (bezelW - lcdW) / 2f
     val lcdTop = bezelTop + (bezelH - lcdH) / 2f
 
-    val padR = bodyH * 0.31f
-    val padCx = bodyLeft + bodyW * 0.72f
-    val padCy = cy - bodyH * 0.06f
-    val okR = padR * 0.42f
-    val backR = padR * 0.36f
-    val backCx = padCx + padR * 1.5f
-    val backCy = padCy + padR * 1.1f
-    val ledCx = bezelLeft + bezelW + bodyW * 0.03f
-    val ledCy = cy + bezelH * 0.26f
+    // Directional disc: the dominant orange circle right of the module.
+    val padR = bodyH * 0.38f
+    val padCx = bodyLeft + bodyW * 0.70f
+    val padCy = cy - bodyH * 0.03f
+    val okR = padR * 0.38f
+
+    // Back: small satellite disc, lower-right of the directional one.
+    val backR = padR * 0.34f
+    val backCx = padCx + padR * 1.35f
+    val backCy = padCy + padR * 0.9f
+
+    val ledCx = bezelLeft + bezelW + bodyW * 0.025f
+    val ledCy = bezelTop + bezelH * 0.82f
 }
 
 private fun DrawScope.deviceBodyPath(l: DeviceLayout): Path {
-    // The real shell is not a plain rounded rect: the long edges bow slightly
-    // and both short ends taper in angular chamfers toward the face.
-    val chamfer = l.bodyW * 0.055f
-    val endChamfer = l.bodyW * 0.03f
+    // The real shell silhouette: a long wedge with angular chamfers at both
+    // ends, the right end tapering deeper than the left.
+    val leftIn = l.bodyW * 0.030f
+    val rightIn = l.bodyW * 0.012f
+    val topCut = l.bodyH * 0.30f
+    val bottomCut = l.bodyH * 0.34f
     return Path().apply {
-        moveTo(l.bodyLeft + endChamfer, l.bodyTop + l.bodyH * 0.14f)
-        lineTo(l.bodyLeft + chamfer, l.bodyTop)
-        lineTo(l.bodyRight - chamfer * 1.3f, l.bodyTop)
-        lineTo(l.bodyRight - endChamfer * 0.5f, l.bodyTop + l.bodyH * 0.16f)
-        lineTo(l.bodyRight, l.bodyTop + l.bodyH * 0.34f)
-        lineTo(l.bodyRight - endChamfer * 0.4f, l.bodyBottom - l.bodyH * 0.16f)
-        lineTo(l.bodyRight - chamfer * 1.2f, l.bodyBottom)
-        lineTo(l.bodyLeft + chamfer, l.bodyBottom)
-        lineTo(l.bodyLeft, l.bodyBottom - l.bodyH * 0.3f)
-        lineTo(l.bodyLeft + endChamfer * 0.4f, l.bodyTop + l.bodyH * 0.3f)
+        moveTo(l.bodyLeft + leftIn, l.bodyTop + topCut)
+        lineTo(l.bodyLeft + leftIn * 2.2f, l.bodyTop)
+        lineTo(l.bodyRight - rightIn * 2.5f, l.bodyTop)
+        lineTo(l.bodyRight - rightIn, l.bodyTop + topCut * 0.8f)
+        lineTo(l.bodyRight - rightIn * 0.6f, l.bodyTop + l.bodyH * 0.62f)
+        lineTo(l.bodyRight - rightIn * 1.8f, l.bodyBottom)
+        lineTo(l.bodyLeft + leftIn * 2.4f, l.bodyBottom)
+        lineTo(l.bodyLeft + leftIn * 0.8f, l.bodyBottom - bottomCut * 0.7f)
+        lineTo(l.bodyLeft, l.bodyTop + topCut * 1.1f)
         close()
     }
 }
@@ -150,6 +155,9 @@ fun EmulatorScreen(
 ) {
     var pixels by remember { mutableStateOf<IntArray?>(null) }
     var pressedKey by remember { mutableStateOf<NarvalRuntime.InputKey?>(null) }
+    // Held-back timestamps are ordinary state, not compose state: the render
+    // loop reads them every frame and they never drive recomposition.
+    val backHold = remember { object { var sinceNanos = 0L; var fired = false } }
 
     val backlightOn = settings?.lcdBacklight ?: true
     val effectContext = LocalContext.current.applicationContext
@@ -167,6 +175,16 @@ fun EmulatorScreen(
         while (true) {
             pixels = runtime.framebuffer()
             runtime.pollEffect()?.let { effectPlayer?.play(it) }
+            // Universal escape: holding the shell back button past the force
+            // threshold abandons the runtime from any state, mirroring the
+            // firmware's hard-exit gesture rather than asking the app nicely.
+            if (!backHold.fired && backHold.sinceNanos != 0L &&
+                System.nanoTime() - backHold.sinceNanos > 700_000_000L
+            ) {
+                backHold.fired = true
+                onExit()
+                break
+            }
             if (runtime.isFinished()) {
                 // The guest application exited (back navigation or its own
                 // lifecycle) — the firmware would land back in the loader
@@ -248,10 +266,16 @@ fun EmulatorScreen(
                                     if (key != null) {
                                         heldByPointer[change.id] = key
                                         pressedKey = key
+                                        if (key == NarvalRuntime.InputKey.Back) {
+                                            backHold.sinceNanos = System.nanoTime()
+                                        }
                                         runtime.injectInput(key, NarvalRuntime.InputType.Press)
                                     }
                                 } else if (!change.pressed && change.previousPressed) {
                                     heldByPointer.remove(change.id)?.let { key ->
+                                        if (key == NarvalRuntime.InputKey.Back) {
+                                            backHold.sinceNanos = 0L
+                                        }
                                         runtime.injectInput(key, NarvalRuntime.InputType.Release)
                                         if (pressedKey == key) pressedKey = null
                                     }
