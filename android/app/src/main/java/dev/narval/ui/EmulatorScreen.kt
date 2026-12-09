@@ -154,8 +154,10 @@ fun EmulatorScreen(
         while (true) {
             pixels = runtime.framebuffer()
             if (runtime.isFinished()) {
-                delay(120)
-                pixels = runtime.framebuffer()
+                // The guest application exited (back navigation or its own
+                // lifecycle) — the firmware would land back in the loader
+                // menu, so the shell returns to the library.
+                onExit()
                 break
             }
             delay(33)

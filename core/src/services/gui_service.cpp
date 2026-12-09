@@ -388,7 +388,7 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory&
                 if(list) {
                     handle_variable_item_list_input_host(*list, key, type);
                     dispatcher->redraw_pending = true;
-                    if(key == InputKey::Back && type == InputType::Short) {
+                    if(key == InputKey::Back && (type == InputType::Short || type == InputType::Long)) {
                         if(dispatcher->navigation_callback != 0) {
                             GuestWorkItem nav;
                             nav.function = GuestPtr{dispatcher->navigation_callback};
@@ -411,7 +411,7 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory&
                 if(widget) {
                     handle_widget_input_host(*widget, key, type);
                     dispatcher->redraw_pending = true;
-                    if(key == InputKey::Back && type == InputType::Short) {
+                    if(key == InputKey::Back && (type == InputType::Short || type == InputType::Long)) {
                         if(dispatcher->navigation_callback != 0) {
                             GuestWorkItem nav;
                             nav.function = GuestPtr{dispatcher->navigation_callback};
@@ -434,7 +434,7 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory&
                 if(submenu) {
                     handle_submenu_input_host(*submenu, key, type);
                     dispatcher->redraw_pending = true;
-                    if(key == InputKey::Back && type == InputType::Short) {
+                    if(key == InputKey::Back && (type == InputType::Short || type == InputType::Long)) {
                         if(dispatcher->navigation_callback != 0) {
                             GuestWorkItem nav;
                             nav.function = GuestPtr{dispatcher->navigation_callback};
@@ -1219,7 +1219,7 @@ void GuiService::process_callback_results() {
             if(dispatcher) dispatcher->redraw_pending = true;
             if(!consumed && dispatcher &&
                key == InputKey::Back &&
-               type == InputType::Short) {
+               (type == InputType::Short || type == InputType::Long)) {
                 if(dispatcher->navigation_callback != 0) {
                     GuestWorkItem nav;
                     nav.function = GuestPtr{dispatcher->navigation_callback};
