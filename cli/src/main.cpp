@@ -1,5 +1,6 @@
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -384,9 +385,17 @@ int command_run(const std::string& path, bool trace) {
         }
         auto host = std::move(host_result.value());
 
+        narval::FapLoadOptions load_options;
+        load_options.resolution_mode = narval::ApiResolutionMode::Lenient;
+        {
+            // Firmware derives the appid from the fap filename without extension.
+            const std::string filename = std::filesystem::path(path).filename().string();
+            const auto dot = filename.rfind('.');
+            load_options.appid = dot == std::string::npos ? filename : filename.substr(0, dot);
+        }
         auto loaded = host->load_fap(
             std::span<const std::byte>(bytes.data(), bytes.size()),
-            narval::ApiResolutionMode::Lenient);
+            load_options);
         if(!loaded) {
             std::cerr << "load error: " << loaded.error().message << '\n';
             return 4;

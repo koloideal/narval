@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <narval/application/runtime_host.h>
+#include <narval/loader/fap_assets.h>
 #include <narval/application/input_press_model.h>
 
 #include <narval/memory/guest_heap.h>
@@ -402,6 +403,31 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
         ? impl_->temp_storage_root
         : impl_->options.storage_root;
     impl_->vfs = std::make_unique<VirtualFilesystem>(root);
+
+    // Firmware derives the appid from the fap filename; callers pass it via
+    // load options, the lowercased manifest name is the fallback.
+    std::string appid = load_options.appid;
+    if(appid.empty()) {
+        appid = impl_->session->image().package.manifest.name;
+        for(auto& ch : appid) {
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if(ch == ' ') ch = '_';
+        }
+    }
+    impl_->vfs->set_appid(appid);
+
+    if(!load_options.appid.empty() || !appid.empty()) {
+        auto extracted = extract_fap_assets(
+            impl_->session->image().package.elf,
+            fap_bytes,
+            impl_->vfs->host_root(),
+            appid);
+        if(!extracted) {
+            // Asset extraction failure is non-fatal: apps without assets are
+            // unaffected, apps with them show their own error handling.
+        }
+    }
+
     impl_->storage = std::make_unique<StorageService>(impl_->handles, *impl_->vfs);
     auto storage_registered = impl_->storage->register_handlers(impl_->dispatcher);
     if(!storage_registered) return storage_registered;
@@ -467,6 +493,10 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
     if(impl_->furi) {
         auto* furi_ptr = impl_->furi.get();
         impl_->gui->set_string_writer(
+            [furi_ptr](std::uint32_t handle, const std::string& text, GuestMemory& memory) {
+                return furi_ptr->set_string_content(handle, text, memory).has_value();
+            });
+        impl_->storage->set_string_writer(
             [furi_ptr](std::uint32_t handle, const std::string& text, GuestMemory& memory) {
                 return furi_ptr->set_string_content(handle, text, memory).has_value();
             });

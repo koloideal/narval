@@ -2,8 +2,10 @@
 
 #include <cstdint>
 #include <fstream>
+#include <functional>
 #include <narval/api/api_dispatcher.h>
 #include <narval/memory/handle_table.h>
+#include <narval/memory/guest_memory.h>
 #include <narval/storage/virtual_filesystem.h>
 #include <map>
 #include <vector>
@@ -15,10 +17,15 @@ namespace narval {
 // in the host backing store under the namespace directories.
 class StorageService {
 public:
+    // Writes text into a guest-visible FuriString handle; owned by FuriService,
+    // wired by the runtime host the same way the gui string writer is.
+    using StringWriter = std::function<bool(std::uint32_t handle, const std::string& text, GuestMemory& memory)>;
+
     StorageService(HandleTable& handles, VirtualFilesystem& vfs);
 
     Result<void> register_handlers(ApiDispatcher& dispatcher);
     VirtualFilesystem& vfs();
+    void set_string_writer(StringWriter writer);
 
 private:
     struct FileObject {
@@ -99,6 +106,8 @@ private:
         bool dirty = false;
         std::size_t scan_pos = 0;
     };
+
+    StringWriter string_writer_;
 };
 
 } // namespace narval

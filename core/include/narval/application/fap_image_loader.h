@@ -8,10 +8,15 @@
 #include <narval/loader/relocation_plan.h>
 #include <narval/memory/guest_memory.h>
 #include <span>
+#include <string>
 
 namespace narval {
 
 struct FapLoadOptions {
+    // Appid as the firmware derives it: the fap filename without extension.
+    // Drives /assets and /data storage aliasing plus embedded asset extraction.
+    // When empty, the lowercased manifest name is the fallback.
+    std::string appid;
     GuestPtr section_base{0x10000000};
     GuestPtr api_thunk_base{0x60000000};
     GuestPtr api_variable_base{0x70000000};

@@ -10,7 +10,7 @@ class NarvalRuntime {
 
     val isValid: Boolean get() = handle != 0L
 
-    fun loadFap(bytes: ByteArray): String? = nativeLoadFap(handle, bytes)
+    fun loadFap(bytes: ByteArray, appid: String): String? = nativeLoadFap(handle, bytes, appid)
 
     fun start(): Boolean = nativeStart(handle)
 
@@ -68,7 +68,7 @@ class NarvalRuntime {
 }
 
 private external fun nativeCreate(): Long
-private external fun nativeLoadFap(handle: Long, bytes: ByteArray): String?
+private external fun nativeLoadFap(handle: Long, bytes: ByteArray, appid: String): String?
 private external fun nativeStart(handle: Long): Boolean
 private external fun nativeStop(handle: Long)
 private external fun nativeDestroy(handle: Long)

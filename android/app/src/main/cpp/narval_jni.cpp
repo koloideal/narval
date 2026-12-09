@@ -69,7 +69,8 @@ JNIEXPORT jstring JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeLoadFap(
     JNIEnv* env,
     jobject,
     jlong handle,
-    jbyteArray fap_bytes) {
+    jbyteArray fap_bytes,
+    jstring appid) {
     auto entry = find(handle);
     if(!entry) return env->NewStringUTF("invalid runtime handle");
 
@@ -77,8 +78,16 @@ JNIEXPORT jstring JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeLoadFap(
     std::vector<std::byte> bytes(static_cast<std::size_t>(length));
     env->GetByteArrayRegion(fap_bytes, 0, length, reinterpret_cast<jbyte*>(bytes.data()));
 
+    narval::FapLoadOptions load_options;
+    load_options.resolution_mode = narval::ApiResolutionMode::Lenient;
+    if(appid != nullptr) {
+        const char* chars = env->GetStringUTFChars(appid, nullptr);
+        load_options.appid = chars;
+        env->ReleaseStringUTFChars(appid, chars);
+    }
+
     std::lock_guard lock(entry->mutex);
-    auto loaded = entry->host->load_fap(bytes, narval::ApiResolutionMode::Lenient);
+    auto loaded = entry->host->load_fap(bytes, load_options);
     if(!loaded) {
         return env->NewStringUTF(loaded.error().message.c_str());
     }

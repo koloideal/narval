@@ -41,6 +41,7 @@ add_library(narval_core
     core/src/cpu/cpu_engine.cpp
     core/src/loader/elf_file.cpp
     core/src/loader/fap_package.cpp
+    core/src/loader/fap_assets.cpp
     core/src/loader/memory_layout.cpp
     core/src/loader/relocation_applier.cpp
     core/src/loader/relocation_plan.cpp

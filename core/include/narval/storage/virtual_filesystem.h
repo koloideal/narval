@@ -20,8 +20,15 @@ public:
 
     const std::filesystem::path& host_root() const;
 
+    // Firmware storage aliases (storage_processing.c): /assets/<x> resolves to
+    // /ext/apps_assets/<appid>/<x> and /data/<x> to /ext/apps_data/<appid>/<x>,
+    // keyed by the running thread's appid. Narval runs one app per host, so a
+    // single appid is enough.
+    void set_appid(std::string appid);
+
 private:
     std::filesystem::path host_root_;
+    std::string appid_;
 };
 
 } // namespace narval

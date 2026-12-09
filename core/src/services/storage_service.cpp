@@ -846,9 +846,42 @@ Result<void> StorageService::flipper_format_read_float(ApiInvocation& invocation
     return Result<void>::success();
 }
 
+void StorageService::set_string_writer(StringWriter writer) {
+    string_writer_ = std::move(writer);
+}
+
 Result<void> StorageService::flipper_format_read_string(ApiInvocation& invocation) {
-    // Strict implementation needs furi string writeback owned by another
-    // service; callers receive success=false until the bridge exists.
+    // Firmware semantics: scan lines for "<key>:", value starts after the
+    // colon plus one byte (the space) — see toolbox/flipper_format.c and the
+    // celebrity strings file comment about exactly-one-space formatting.
+    auto handle = arg(invocation, 0);
+    auto key_ptr = arg(invocation, 1);
+    auto string_handle = arg(invocation, 2);
+    if(!handle || !key_ptr || !string_handle) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "read string args"));
+    }
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid format handle"));
+    }
+    auto key = read_guest_cstring(invocation.memory(), GuestPtr{key_ptr.value()});
+    if(!key) return Result<void>::failure(key.error());
+
+    const std::string prefix = key.value() + ":";
+    for(std::size_t i = format->scan_pos; i < format->lines.size(); ++i) {
+        const std::string& line = format->lines[i];
+        if(!line.starts_with(prefix)) continue;
+        std::string value = line.substr(prefix.size());
+        if(!value.empty() && value.front() == ' ') value.erase(0, 1);
+        if(!value.empty() && value.back() == '\r') value.pop_back();
+        format->scan_pos = i + 1;
+        bool written = false;
+        if(string_writer_) {
+            written = string_writer_(string_handle.value(), value, invocation.memory());
+        }
+        invocation.set_result_u32(written ? 1 : 0);
+        return Result<void>::success();
+    }
     invocation.set_result_u32(0);
     return Result<void>::success();
 }

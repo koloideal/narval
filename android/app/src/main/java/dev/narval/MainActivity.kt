@@ -80,7 +80,7 @@ fun NarvalApp(
             return
         }
         val runtime = NarvalRuntime()
-        val error = runtime.loadFap(bytes)
+        val error = runtime.loadFap(bytes, entry.file.name.removeSuffix(".fap"))
         if (error != null) {
             state = AppState.Error(error)
         } else {
