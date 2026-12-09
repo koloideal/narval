@@ -57,6 +57,7 @@ add_library(narval_core
     core/src/services/libc_service.cpp
     core/src/services/guest_printf.cpp
     core/src/services/storage_service.cpp
+    core/src/services/u8g2_font.cpp
     core/src/storage/virtual_filesystem.cpp
     core/src/services/notification_service.cpp
     core/src/services/service_registry.cpp

@@ -6,3 +6,5 @@ cmake-build-*/
 *.swo
 .DS_Store
 compile_commands.json
+*.pyc
+__pycache__/

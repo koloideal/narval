@@ -6,7 +6,10 @@
 #include <algorithm>
 #include <cstdlib>
 #include <narval/memory/guest_string.h>
+#include <narval/services/u8g2_font.h>
 #include <utility>
+
+#include "u8g2_font_data.inc"
 
 namespace narval {
 namespace {
@@ -15,41 +18,24 @@ Result<std::uint32_t> arg(ApiInvocation& invocation, std::size_t index) {
     return invocation.arg32(index);
 }
 
-struct Glyph {
-    char c;
-    std::array<std::uint8_t, 5> columns;
-};
+} // namespace
 
-constexpr Glyph glyphs[] = {
-    {'0',{0x3e,0x51,0x49,0x45,0x3e}}, {'1',{0x00,0x42,0x7f,0x40,0x40}},
-    {'2',{0x42,0x61,0x51,0x49,0x46}}, {'3',{0x21,0x41,0x45,0x4b,0x31}},
-    {'4',{0x18,0x14,0x12,0x7f,0x10}}, {'5',{0x27,0x45,0x45,0x45,0x39}},
-    {'6',{0x3c,0x4a,0x49,0x49,0x30}}, {'7',{0x01,0x71,0x09,0x05,0x03}},
-    {'8',{0x36,0x49,0x49,0x49,0x36}}, {'9',{0x06,0x49,0x49,0x29,0x1e}},
-    {'A',{0x7e,0x11,0x11,0x11,0x7e}}, {'B',{0x7f,0x49,0x49,0x49,0x36}},
-    {'C',{0x3e,0x41,0x41,0x41,0x22}}, {'D',{0x7f,0x41,0x41,0x22,0x1c}},
-    {'E',{0x7f,0x49,0x49,0x49,0x41}}, {'F',{0x7f,0x09,0x09,0x09,0x01}},
-    {'G',{0x3e,0x41,0x49,0x49,0x7a}}, {'H',{0x7f,0x08,0x08,0x08,0x7f}},
-    {'I',{0x00,0x41,0x7f,0x41,0x00}}, {'J',{0x20,0x40,0x41,0x3f,0x01}},
-    {'K',{0x7f,0x08,0x14,0x22,0x41}}, {'L',{0x7f,0x40,0x40,0x40,0x40}},
-    {'M',{0x7f,0x02,0x0c,0x02,0x7f}}, {'N',{0x7f,0x04,0x08,0x10,0x7f}},
-    {'O',{0x3e,0x41,0x41,0x41,0x3e}}, {'P',{0x7f,0x09,0x09,0x09,0x06}},
-    {'Q',{0x3e,0x41,0x51,0x21,0x5e}}, {'R',{0x7f,0x09,0x19,0x29,0x46}},
-    {'S',{0x46,0x49,0x49,0x49,0x31}}, {'T',{0x01,0x01,0x7f,0x01,0x01}},
-    {'U',{0x3f,0x40,0x40,0x40,0x3f}}, {'V',{0x1f,0x20,0x40,0x20,0x1f}},
-    {'W',{0x3f,0x40,0x38,0x40,0x3f}}, {'X',{0x63,0x14,0x08,0x14,0x63}},
-    {'Y',{0x07,0x08,0x70,0x08,0x07}}, {'Z',{0x61,0x51,0x49,0x45,0x43}},
-    {':',{0x00,0x36,0x36,0x00,0x00}}, {'%',{0x23,0x13,0x08,0x64,0x62}},
-    {'-',{0x08,0x08,0x08,0x08,0x08}}, {'/',{0x20,0x10,0x08,0x04,0x02}},
-    {'.',{0x00,0x60,0x60,0x00,0x00}}, {'!',{0x00,0x00,0x5f,0x00,0x00}},
-};
+namespace {
 
-const Glyph* find_glyph(char c) {
-    if(c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
-    for(const auto& glyph : glyphs) {
-        if(glyph.c == c) return &glyph;
+// Firmware canvas_set_font mapping: FontPrimary is helvB08, FontSecondary is
+// haxrcorp4089, FontKeyboard profont11, FontBigNumbers profont22 — the exact
+// bitmaps the on-device u8g2 renders with.
+u8g2::Font resolve_font(std::uint32_t font_enum) {
+    switch(font_enum) {
+    case 1:
+        return u8g2::Font(fonts::font_haxrcorp4089);
+    case 2:
+        return u8g2::Font(fonts::font_profont11);
+    case 3:
+        return u8g2::Font(fonts::font_profont22);
+    default:
+        return u8g2::Font(fonts::font_helvB08);
     }
-    return nullptr;
 }
 
 } // namespace
@@ -692,22 +678,17 @@ Result<void> GuiService::canvas_draw_line(ApiInvocation& invocation) {
 }
 
 void GuiService::draw_glyph(CanvasObject& canvas, std::int32_t x, std::int32_t y, char c) {
-    const Glyph* glyph = find_glyph(c);
-    if(glyph == nullptr) return;
-    for(std::int32_t column = 0; column < 5; ++column) {
-        for(std::int32_t row = 0; row < 7; ++row) {
-            if((glyph->columns[static_cast<std::size_t>(column)] & (1u << row)) != 0) {
-                set_canvas_pixel(canvas, x + column, y + row);
-            }
-        }
-    }
+    const u8g2::Font font = resolve_font(canvas.font);
+    font.draw_glyph(x, y, static_cast<std::uint8_t>(c), [&](std::int32_t px, std::int32_t py) {
+        set_canvas_pixel(canvas, px, py);
+    });
 }
 
 void GuiService::draw_text(CanvasObject& canvas, std::int32_t x, std::int32_t baseline, const std::string& text) {
-    const std::int32_t top = baseline - 7;
-    for(std::size_t i = 0; i < text.size(); ++i) {
-        draw_glyph(canvas, x + static_cast<std::int32_t>(i * 6), top, text[i]);
-    }
+    const u8g2::Font font = resolve_font(canvas.font);
+    font.draw_utf8(x, baseline, text, [&](std::int32_t px, std::int32_t py) {
+        set_canvas_pixel(canvas, px, py);
+    });
 }
 
 Result<void> GuiService::canvas_draw_str(ApiInvocation& invocation) {
@@ -733,13 +714,17 @@ Result<void> GuiService::canvas_draw_str_aligned(ApiInvocation& invocation) {
     auto ptr=arg(invocation,5); if(!ptr) return Result<void>::failure(ptr.error());
     auto text=read_guest_cstring(invocation.memory(),GuestPtr{ptr.value()});
     if(!text) return Result<void>::failure(text.error());
+    // Firmware canvas_draw_str_aligned: horizontal Right/Center shift by the
+    // u8g2 string width, vertical Top/Center shift by the font reference
+    // ascent; the pen y itself is always the glyph baseline.
+    const u8g2::Font font = resolve_font(canvas.value()->font);
     std::int32_t xx=static_cast<std::int32_t>(x.value());
     std::int32_t baseline=static_cast<std::int32_t>(y.value());
-    const std::int32_t width=static_cast<std::int32_t>(text.value().size()*6);
+    const std::int32_t width=font.utf8_width(text.value());
     if(horizontal.value()==1) xx-=width;
     else if(horizontal.value()==4) xx-=width/2;
-    if(vertical.value()==2) baseline+=8;
-    else if(vertical.value()==4) baseline-=4;
+    if(vertical.value()==2) baseline+=font.ascent();
+    else if(vertical.value()==4) baseline+=font.ascent()/2;
     draw_text(*canvas.value(),xx,baseline,text.value());
     invocation.set_result_u32(0);
     return Result<void>::success();
@@ -977,7 +962,16 @@ Result<void> GuiService::canvas_height(ApiInvocation& invocation) {
 }
 
 Result<void> GuiService::canvas_current_font_height(ApiInvocation& invocation) {
-    invocation.set_result_u32(8);
+    auto canvas = canvas_from(invocation);
+    std::uint32_t height = 8;
+    if(canvas) {
+        const u8g2::Font font = resolve_font(canvas.value()->font);
+        height = font.max_char_height();
+        // Firmware quirk: canvas_current_font_height adds one for the
+        // haxrcorp secondary font (canvas.c).
+        if(canvas.value()->font == 1) height += 1;
+    }
+    invocation.set_result_u32(height);
     return Result<void>::success();
 }
 
@@ -1055,7 +1049,16 @@ Result<void> GuiService::canvas_draw_xbm(ApiInvocation& invocation) {
 }
 
 Result<void> GuiService::canvas_glyph_width(ApiInvocation& invocation) {
-    invocation.set_result_u32(6);
+    auto canvas = canvas_from(invocation);
+    std::int32_t width = 0;
+    if(canvas) {
+        auto encoding = arg(invocation, 1);
+        if(encoding) {
+            width = resolve_font(canvas.value()->font).glyph_width(
+                static_cast<std::uint16_t>(encoding.value()));
+        }
+    }
+    invocation.set_result_u32(static_cast<std::uint32_t>(width));
     return Result<void>::success();
 }
 
@@ -1558,13 +1561,13 @@ Result<void> GuiService::canvas_string_width(ApiInvocation& invocation) {
     if(!canvas) return Result<void>::failure(canvas.error());
     auto ptr = arg(invocation, 1);
     if(!ptr) return Result<void>::failure(ptr.error());
-    std::size_t length = 0;
+    std::int32_t width = 0;
     if(ptr.value() != 0) {
         auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
         if(!text) return Result<void>::failure(text.error());
-        length = text.value().size();
+        width = resolve_font(canvas.value()->font).utf8_width(text.value());
     }
-    invocation.set_result_u32(static_cast<std::uint32_t>(length) * 6);
+    invocation.set_result_u32(static_cast<std::uint32_t>(width));
     return Result<void>::success();
 }
 
