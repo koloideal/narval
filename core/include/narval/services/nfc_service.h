@@ -1,0 +1,84 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <vector>
+#include <narval/api/api_dispatcher.h>
+#include <narval/domain/error.h>
+#include <narval/memory/handle_table.h>
+
+namespace narval {
+
+// Correct empty backend for the nfc object model, per the hardware policy:
+// semantically this is a flipper with no card in the field, forever. Objects
+// allocate as real handles so application lifecycles run without null
+// dereferences; scanners scan, pollers poll, listeners listen — and no event
+// ever fires because no card ever appears. When an android reader-mode
+// bridge lands, it plugs in behind the same objects rather than replacing
+// their semantics.
+//
+// The device-data layer (nfc_device_* file load/save, protocol containers)
+// is host-implementable without any rf and is the documented next slice;
+// until then protocol data objects exist as opaque empty containers.
+class NfcService {
+public:
+    explicit NfcService(HandleTable& handles);
+
+    Result<void> register_handlers(ApiDispatcher& dispatcher);
+
+private:
+    struct NfcObject {
+        std::uint32_t protocol = 0xffffffffu;
+    };
+    struct ScannerObject {
+        std::uint32_t callback = 0;
+        std::uint32_t context = 0;
+        bool running = false;
+    };
+    struct PollerObject {
+        std::uint32_t protocol = 0;
+        std::uint32_t callback = 0;
+        std::uint32_t context = 0;
+        bool running = false;
+    };
+    struct DeviceObject {
+        std::uint32_t protocol = 0xffffffffu;
+    };
+
+    Result<void> nop(ApiInvocation& invocation);
+    Result<void> return_false(ApiInvocation& invocation);
+    Result<void> return_zero(ApiInvocation& invocation);
+    Result<void> return_null_handle(ApiInvocation& invocation);
+    Result<void> return_invalid_protocol(ApiInvocation& invocation);
+
+    Result<void> nfc_alloc(ApiInvocation& invocation);
+    Result<void> nfc_free(ApiInvocation& invocation);
+    Result<void> scanner_alloc(ApiInvocation& invocation);
+    Result<void> scanner_free(ApiInvocation& invocation);
+    Result<void> scanner_start(ApiInvocation& invocation);
+    Result<void> scanner_stop(ApiInvocation& invocation);
+    Result<void> poller_alloc(ApiInvocation& invocation);
+    Result<void> poller_free(ApiInvocation& invocation);
+    Result<void> poller_start(ApiInvocation& invocation);
+    Result<void> poller_start_ex(ApiInvocation& invocation);
+    Result<void> poller_stop(ApiInvocation& invocation);
+    Result<void> poller_detect(ApiInvocation& invocation);
+    Result<void> poller_get_protocol(ApiInvocation& invocation);
+    Result<void> poller_get_data(ApiInvocation& invocation);
+    Result<void> listener_alloc(ApiInvocation& invocation);
+    Result<void> listener_free(ApiInvocation& invocation);
+    Result<void> listener_start(ApiInvocation& invocation);
+    Result<void> listener_stop(ApiInvocation& invocation);
+    Result<void> device_alloc(ApiInvocation& invocation);
+    Result<void> device_free(ApiInvocation& invocation);
+    Result<void> device_get_protocol(ApiInvocation& invocation);
+    Result<void> device_set_data(ApiInvocation& invocation);
+    Result<void> device_get_data(ApiInvocation& invocation);
+    Result<void> device_get_uid(ApiInvocation& invocation);
+    Result<void> protocol_data_alloc(ApiInvocation& invocation);
+    Result<void> protocol_data_free(ApiInvocation& invocation);
+
+    HandleTable* handles_;
+};
+
+} // namespace narval

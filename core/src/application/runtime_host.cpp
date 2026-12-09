@@ -9,6 +9,7 @@
 #include <narval/services/input_hardware_service.h>
 #include <narval/services/libc_service.h>
 #include <narval/services/infrared_service.h>
+#include <narval/services/nfc_service.h>
 #include <narval/services/notification_service.h>
 #include <narval/services/storage_service.h>
 #include <narval/storage/virtual_filesystem.h>
@@ -267,6 +268,7 @@ struct RuntimeHost::Impl {
     std::unique_ptr<GuiService> gui;
     std::unique_ptr<NotificationService> notification;
     std::unique_ptr<InfraredService> infrared;
+    std::unique_ptr<NfcService> nfc;
     std::unique_ptr<VirtualFilesystem> vfs;
     std::unique_ptr<StorageService> storage;
     std::unique_ptr<GuestInvoker> sync_invoker;
@@ -438,6 +440,10 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
     impl_->infrared = std::make_unique<InfraredService>(impl_->work_queue, impl_->session->heap());
     auto infrared_registered = impl_->infrared->register_handlers(impl_->dispatcher);
     if(!infrared_registered) return infrared_registered;
+
+    impl_->nfc = std::make_unique<NfcService>(impl_->handles);
+    auto nfc_registered = impl_->nfc->register_handlers(impl_->dispatcher);
+    if(!nfc_registered) return nfc_registered;
     auto notification_registered = impl_->notification->register_handlers(impl_->dispatcher);
     if(!notification_registered) return notification_registered;
 
