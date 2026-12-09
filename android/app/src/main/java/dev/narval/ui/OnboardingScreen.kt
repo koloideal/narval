@@ -39,54 +39,6 @@ private val AmberDim = Color(0xFF8A5A1E)
 private val ShellOrange = Color(0xFFE86A17)
 private val PaperWhite = Color(0xFFF5EFE4)
 
-/** Pixel-flavored narwhal in amber, drawn with simple primitives. */
-@Composable
-fun NarwhalMark(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val u = w / 24f // pixel-grid unit
-
-        fun px(x: Float, y: Float, color: Color, sw: Float = 1f, sh: Float = 1f) {
-            drawRect(color, Offset(x * u, y * u * 0.6f), Size(u * sw, u * 0.6f * sh))
-        }
-
-        // silhouette encoded as row -> (x0, x1)
-        val silhouette = mapOf(
-            4 to (10f to 15f),
-            5 to (8f to 16f),
-            6 to (7f to 17f),
-            7 to (6f to 18f),
-            8 to (6f to 19f),
-            9 to (6f to 18f),
-            10 to (7f to 17f),
-            11 to (8f to 16f),
-        )
-        for ((y, xr) in silhouette) {
-            val x0 = xr.first.toInt()
-            val x1 = xr.second.toInt()
-            for (x in x0..x1) {
-                val shade = if (y >= 9) Amber.copy(alpha = 0.85f) else Amber
-                px(x.toFloat(), y.toFloat(), shade)
-            }
-        }
-        // head melon bump
-        for (x in 6..7) for (y in 5..6) px(x.toFloat(), y.toFloat(), Amber)
-        // tail flukes
-        val tail = listOf(19 to 7, 20 to 6, 21 to 5, 19 to 8, 20 to 9, 21 to 10, 19 to 6, 19 to 9)
-        for ((x, y) in tail) px(x.toFloat(), y.toFloat(), AmberDim)
-        // tusk: long thin cone to the left
-        val tusk = listOf(5 to 7, 4 to 7, 3 to 6, 2 to 6, 1 to 5, 0 to 5)
-        for ((i, xy) in tusk.withIndex()) {
-            px(xy.first.toFloat(), xy.second.toFloat(), if (i % 2 == 0) PaperWhite else AmberDim)
-        }
-        // eye
-        px(8f, 7f, InkDark)
-        // smile hint
-        px(7f, 8f, InkDark)
-    }
-}
-
 private data class OnboardPage(
     val title: String,
     val body: String,
@@ -128,7 +80,12 @@ fun OnboardingScreen(onFinish: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(modifier = Modifier.height(24.dp))
-            NarwhalMark(modifier = Modifier.size(width = 200.dp, height = 120.dp))
+            androidx.compose.foundation.Image(
+                painter = androidx.compose.ui.res.painterResource(dev.narval.R.drawable.narwhal_banner),
+                contentDescription = null,
+                modifier = Modifier.size(width = 240.dp, height = 82.dp),
+                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+            )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = "NARVAL",
