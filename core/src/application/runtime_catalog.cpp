@@ -8,6 +8,7 @@
 #include <narval/services/furi_service.h>
 #include <narval/services/gui_service.h>
 #include <narval/services/infrared_service.h>
+#include <narval/services/bt_service.h>
 #include <narval/services/nfc_service.h>
 #include <narval/services/libc_service.h>
 #include <narval/services/notification_service.h>
@@ -273,6 +274,10 @@ Result<ApiCatalog> build_runtime_catalog() {
 
     NfcService nfc{handles};
     registered = nfc.register_handlers(dispatcher);
+    if(!registered) return Result<ApiCatalog>::failure(registered.error());
+
+    BtService bt{handles};
+    registered = bt.register_handlers(dispatcher);
     if(!registered) return Result<ApiCatalog>::failure(registered.error());
 
     VirtualFilesystem vfs{std::filesystem::temp_directory_path() / "narval-catalog-probe"};

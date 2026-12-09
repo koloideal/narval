@@ -62,6 +62,7 @@ add_library(narval_core
     core/src/storage/virtual_filesystem.cpp
     core/src/services/notification_service.cpp
     core/src/services/infrared_service.cpp
+    core/src/services/bt_service.cpp
     core/src/services/nfc_service.cpp
     core/src/services/service_registry.cpp
 )

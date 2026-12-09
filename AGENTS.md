@@ -330,27 +330,69 @@ tap (press + release через два слайса); удержание мод�
    host-side encoders. Большинство приложений линкуют encoder статически и
    не затронуты; импортирующие — documented gap, не silent no-op.
 
-### 4.5.2.2 NFC: object model и road map моста
+### 4.5.2.2 NFC — полная документация состояния
 
-1. NfcService — correct empty backend по 4.6: семантика «Flipper без карты
-   в поле». Объекты настоящие handles (scanner/poller/listener/device/
-   protocol-data), callbacks принимаются и никогда не fire'ятся, detect
-   честно false. Убирает dominant crash signature корпуса (memory-fault от
-   null handle из lenient-стабов).
-2. Следующие срезы по порядку, каждый самостоятельно коммитабелен:
-   a) device-data layer: nfc_device_load/save (.nfc flipper format),
-      uid/protocol accessors — host-implementable без железа, нужен многим
-      приложениям для работы с сохранёнными картами. Требует точного layout
-      protocol data структур — аудит против lib/nfc обязателен.
-   b) android reader-mode bridge: NfcAdapter.enableReaderMode даёт
-      NFC-A/B/IsoDep/MifareUltralight transceive. Мэппинг на poller events
-      через HostPollerBackend port. Импеданс-мисматч: firmware — событийная
-      state machine с bit-level контролем, android — tech-level transceive;
-      мост покрывает uid/ntag/ultralight чтение, не protocol fuzzing.
-   c) card emulation — НЕ делать: android HCE только ISO-DEP APDU уровень,
-      memory-card эмуляция (главный use case) недостижима на стоке.
-3. Samsung-специфика: Broadcom nfc-контроллеры не умеют MifareClassic —
-   per-device capability detection обязателен в мосту.
+**Покрытие импортов (corpus: 84/105 NFC/RFID-приложений используют nfc-api).**
+
+Реализовано как correct empty backend (Flipper без карты в поле):
+- object lifecycle: `nfc_alloc/free`, `nfc_scanner_alloc/free/start/stop`,
+  `nfc_poller_alloc/free/start/start_ex/stop/get_protocol/get_data`,
+  `nfc_listener_alloc/free/start/stop`, `nfc_device_alloc/free/get_protocol/
+  set_data/get_data/get_uid`, protocol-data `mf_ultralight/mf_classic/
+  iso14443_3a` alloc/free — все объекты настоящие handles в HandleTable
+- truthful negatives: `nfc_poller_detect` false, `iso14443_3a_get_uid` false,
+  `iso14443_4a_poller_send_block` false, `mf_classic_poller_sync_write_block`
+  false, `nfc_listener_tx` false, `nfc_device_load/save` false
+- accepts: `iso14443_3a_set_uid/atqa/sak` — записи в opaque-контейнер
+
+**Осознанные гэпы (не silent no-op, а documented):**
+- `nfc_device_load/save` сейчас false — но это host-implementable без железа
+  (.nfc — flipper format текстовые файлы), следующий срез
+- `mf_classic_get_total_sectors_num` возвращает 0 — должна читать из данных
+  контейнера, зависит от device-data layer
+- `nfc_device_get_protocol_name` — null; зависит от protocol enum→name мапы,
+  тривиально, когда появится device-data
+- listener card emulation — протокол недостижим на android стоке (HCE только
+  ISO-DEP APDU), осознанно не планируется
+
+**Firmware API facts, подтверждённые чтением lib/nfc:**
+- `nfc_listener_alloc(nfc, protocol, data)` — 3 аргумента, не 1
+- scanner callback получает NfcScannerEvent с type+data.protocols bitmask
+- poller — per-protocol объект, создаётся под конкретный NfcProtocol
+- NfcDeviceData — union-type контейнер, приложения читают поля напрямую,
+  поэтому device-data layer требует точных ABI-layout'ов против lib/nfc
+  (как шрифты — только эталонное сравнение)
+
+**Road map моста (не начат):**
+1. device-data layer: .nfc format parse/serialize, uid accessors, protocol
+   enum. Host-only, железо не нужно — первый кандидат
+2. android reader-mode bridge: NfcAdapter.enableReaderMode → NFC-A transceive
+   → poller events. Импеданс-мисматч: firmware событийная bit-level state
+   machine, android tech-level transceive. Покрытие: uid/ntag/ultralight read
+3. Samsung/Broadcom не умеет MifareClassic — capability detection обязателен
+
+### 4.5.2.3 Bluetooth — correct empty backend
+
+**Покрытие (67/1010 приложений импортируют bt/ble символы).**
+- radio lifecycle: `furi_hal_bt_init/start_advertising/stop_advertising` —
+  advertising transitions truthful (state хранится), extra_beacon accepts
+- status: `bt_set_status_changed_callback` принимается; empty backend не
+  fire'ит потому что единственный переход (advertising start) происходит до
+  регистрации callback'а, а central никогда не подключается — семантика
+  точно как у реального flipper, к которому никто не парится
+- GATT: service/characteristic add/delete/init/update — accept-true;
+  svc handlers никогда не выполняются потому что нет peer'ов. Это честно:
+  на реальном железе без подключения они тоже не выполняются
+- profiles: `ble_profile_serial` возвращает настоящий handle,
+  event callback принимается и молчит
+- keys storage path setters — accepts (нет bonding — нечего хранить)
+
+**Что android может реально (следующие срезы, не начаты):**
+- BLE peripheral mode: advertising + GATT server — технически доступно,
+  мост за `furi_hal_bt_start_advertising` правдоподобен для кастомных
+  GATT-профилей. serial profile (flipper companion protocol) — глубокая
+  интеграция pairing model, месяцы
+- HID-over-GATT — отдельный большой профиль, не оценивался
 
 ### 4.5.3 Compatibility measurement discipline
 
