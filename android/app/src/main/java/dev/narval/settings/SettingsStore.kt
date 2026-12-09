@@ -16,6 +16,22 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_SOUND, true)
         set(value) = prefs.edit().putBoolean(KEY_SOUND, value).apply()
 
+    var infraredEnabled: Boolean
+        get() = prefs.getBoolean(KEY_INFRARED, true)
+        set(value) = prefs.edit().putBoolean(KEY_INFRARED, value).apply()
+
+    var nfcEnabled: Boolean
+        get() = prefs.getBoolean(KEY_NFC, true)
+        set(value) = prefs.edit().putBoolean(KEY_NFC, value).apply()
+
+    var bluetoothEnabled: Boolean
+        get() = prefs.getBoolean(KEY_BLUETOOTH, true)
+        set(value) = prefs.edit().putBoolean(KEY_BLUETOOTH, value).apply()
+
+    var subghzEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SUBGHZ, true)
+        set(value) = prefs.edit().putBoolean(KEY_SUBGHZ, value).apply()
+
     var onboardingSeen: Boolean
         get() = prefs.getBoolean(KEY_ONBOARDING, false)
         set(value) = prefs.edit().putBoolean(KEY_ONBOARDING, value).apply()
@@ -25,6 +41,10 @@ class SettingsStore(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_BACKLIGHT, value).apply()
 
     private companion object {
+        const val KEY_INFRARED = "infrared_enabled"
+        const val KEY_NFC = "nfc_enabled"
+        const val KEY_BLUETOOTH = "bluetooth_enabled"
+        const val KEY_SUBGHZ = "subghz_enabled"
         const val KEY_VIBRATION = "vibration_enabled"
         const val KEY_SOUND = "sound_enabled"
         const val KEY_ONBOARDING = "onboarding_seen"

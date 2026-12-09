@@ -35,7 +35,12 @@ public:
     // scanners receive a Detected event through the guest work queue with
     // the protocol array backed in guest memory, exactly what the firmware
     // scanner thread produces when rf hardware sees a card.
-    void notify_card_detected(const std::vector<std::uint32_t>& protocols);
+    void notify_card_detected(
+        const std::vector<std::uint32_t>& protocols,
+        const std::vector<std::uint8_t>& uid = {},
+        std::uint16_t atqa = 0,
+        std::uint8_t sak = 0);
+    void notify_card_removed();
 
 private:
     struct NfcObject {
@@ -103,6 +108,8 @@ private:
     GuestPtr protocol_name_backings_[14] = {};
     GuestWorkQueue* work_queue_ = nullptr;
     std::vector<std::uint32_t> scanner_handles_;
+    bool card_present_ = false;
+    std::vector<std::uint8_t> card_uid_;
 };
 
 } // namespace narval

@@ -64,7 +64,12 @@ public:
     // sequences, for host adapters with real feedback hardware.
     std::optional<NotificationEffect> poll_notification_effect();
     std::optional<IrTransmission> poll_ir_transmission();
-    void notify_nfc_card(const std::vector<std::uint32_t>& protocols);
+    void notify_nfc_card(
+        const std::vector<std::uint32_t>& protocols,
+        const std::vector<std::uint8_t>& uid = {},
+        std::uint16_t atqa = 0,
+        std::uint8_t sak = 0);
+    void notify_nfc_card_removed();
 
     bool loaded() const;
     bool finished() const;

@@ -139,7 +139,15 @@ Result<void> NfcService::scanner_start(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
-void NfcService::notify_card_detected(const std::vector<std::uint32_t>& protocols) {
+void NfcService::notify_card_detected(
+    const std::vector<std::uint32_t>& protocols,
+    const std::vector<std::uint8_t>& uid,
+    std::uint16_t atqa,
+    std::uint8_t sak) {
+    card_present_ = true;
+    card_uid_ = uid;
+    (void)atqa;
+    (void)sak;
     if(protocols.empty() || work_queue_ == nullptr) return;
     for(std::uint32_t handle : scanner_handles_) {
         auto scanner = handles_->get<ScannerObject>(handle);
@@ -222,9 +230,15 @@ Result<void> NfcService::poller_stop(ApiInvocation& invocation) {
 }
 
 Result<void> NfcService::poller_detect(ApiInvocation& invocation) {
-    // No card in the field: detection fails, exactly as on idle hardware.
-    invocation.set_result_u32(0);
+    // Truthful field state: the android bridge knows when a real card is
+    // present, and detection answers exactly that.
+    invocation.set_result_u32(card_present_ ? 1 : 0);
     return Result<void>::success();
+}
+
+void NfcService::notify_card_removed() {
+    card_present_ = false;
+    card_uid_.clear();
 }
 
 Result<void> NfcService::poller_get_protocol(ApiInvocation& invocation) {

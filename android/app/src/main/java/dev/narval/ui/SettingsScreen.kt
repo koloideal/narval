@@ -62,6 +62,30 @@ private val settingSpecs = listOf(
         { it.lcdBacklight },
         { s, v -> s.lcdBacklight = v },
     ),
+    SettingSpec(
+        "INFRARED",
+        "blast ir signals through the phone emitter",
+        { it.infraredEnabled },
+        { s, v -> s.infraredEnabled = v },
+    ),
+    SettingSpec(
+        "NFC",
+        "detect real cards with the phone reader",
+        { it.nfcEnabled },
+        { s, v -> s.nfcEnabled = v },
+    ),
+    SettingSpec(
+        "BLUETOOTH",
+        "radio services for bt-aware apps",
+        { it.bluetoothEnabled },
+        { s, v -> s.bluetoothEnabled = v },
+    ),
+    SettingSpec(
+        "SUB-GHZ",
+        "virtual radio backend for rf apps",
+        { it.subghzEnabled },
+        { s, v -> s.subghzEnabled = v },
+    ),
 )
 
 @Composable

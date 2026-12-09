@@ -24,7 +24,20 @@ class NfcReader(
         val id = tag.id ?: byteArrayOf()
         if(id.contentEquals(lastTagId)) return@ReaderCallback
         lastTagId = id
-        runtime()?.injectNfcTag(protocols)
+        var atqa = 0
+        var sak = 0
+        try {
+            val nfcA = android.nfc.tech.NfcA.get(tag)
+            if(nfcA != null) {
+                val rawAtqa = nfcA.atqa
+                if(rawAtqa != null && rawAtqa.size >= 2) {
+                    atqa = (rawAtqa[0].toInt() and 0xff) or ((rawAtqa[1].toInt() and 0xff) shl 8)
+                }
+                sak = nfcA.sak.toInt() and 0xff
+            }
+        } catch(_: Exception) {
+        }
+        runtime()?.injectNfcTag(protocols, id, atqa, sak)
         Log.i("NfcReader", "tag injected: protocols=${protocols.joinToString()}")
     }
 
@@ -35,7 +48,8 @@ class NfcReader(
             NfcAdapter.FLAG_READER_NFC_B or
             NfcAdapter.FLAG_READER_NFC_F or
             NfcAdapter.FLAG_READER_NFC_V or
-            NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK
+NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK or
+            NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
         adapter.enableReaderMode(activity, callback, flags, null)
     }
 

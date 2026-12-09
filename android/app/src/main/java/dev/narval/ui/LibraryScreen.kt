@@ -192,8 +192,8 @@ fun LibraryScreen(
                 library = library,
                 onInstalled = {
                     entries = library.list()
-                    tab = 0
                 },
+                onLaunch = onLaunch,
             )
         }
     }
@@ -341,6 +341,7 @@ private fun installedEntryOf(entries: List<FapEntry>, app: CatalogApp): FapEntry
 private fun CatalogTab(
     library: FapLibrary,
     onInstalled: () -> Unit,
+    onLaunch: (FapEntry) -> Unit,
 ) {
     var apps by remember { mutableStateOf<List<CatalogApp>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -425,6 +426,9 @@ private fun CatalogTab(
             installed = installedEntryOf(installedEntries, picked) != null,
             onInstall = { install(picked) },
             onUninstall = { uninstall(picked) },
+            onOpen = {
+                installedEntryOf(installedEntries, picked)?.let { entry -> onLaunch(entry) }
+            },
             onBack = { selected = null },
         )
         return

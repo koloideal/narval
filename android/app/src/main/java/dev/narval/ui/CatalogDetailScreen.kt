@@ -65,6 +65,7 @@ fun CatalogDetailScreen(
     installed: Boolean,
     onInstall: () -> Unit,
     onUninstall: () -> Unit,
+    onOpen: () -> Unit,
     onBack: () -> Unit,
 ) {
     var detail by remember(app.uid) { mutableStateOf<CatalogDetail?>(null) }
@@ -191,6 +192,45 @@ fun CatalogDetailScreen(
                 Spacer(modifier = Modifier.height(14.dp))
             }
 
+            // Action row sits directly under the screenshots, mirroring the
+            // store layout: installed entries open in place rather than
+            // navigating anywhere, uninstall drops to a quiet text action.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(FlipperOrange)
+                    .clickable(enabled = !installing) { if (installed) onOpen() else onInstall() }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (installing) {
+                    CircularProgressIndicator(color = FlipperBlack, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    Text(
+                        text = if (installed) "open" else "install",
+                        color = FlipperBlack,
+                        fontFamily = PixelFont,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            if (installed) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "uninstall",
+                    color = FlipperGray,
+                    fontFamily = PixelFont,
+                    fontSize = 8.sp,
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .clickable(enabled = !installing) { onUninstall() }
+                        .padding(4.dp),
+                )
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+
             when {
                 detail == null && !failed -> Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(color = FlipperOrange, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -222,29 +262,6 @@ fun CatalogDetailScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (installed) FlipperDarkGray else FlipperOrange)
-                    .clickable(enabled = !installing) { if (installed) onUninstall() else onInstall() }
-                    .padding(vertical = 12.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (installing) {
-                    CircularProgressIndicator(color = FlipperBlack, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                } else {
-                    Text(
-                        text = if (installed) "uninstall" else "install",
-                        color = if (installed) FlipperWhite else FlipperBlack,
-                        fontFamily = PixelFont,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(18.dp))
         }
     }
 }

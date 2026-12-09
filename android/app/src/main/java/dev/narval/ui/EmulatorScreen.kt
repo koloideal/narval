@@ -173,9 +173,21 @@ fun EmulatorScreen(
     val irBlaster = remember { dev.narval.runtime.IrBlaster(effectContext) }
     val nfcReader = remember { dev.narval.runtime.NfcReader { runtime } }
 
-    val nfcActivity = LocalContext.current as? android.app.Activity
-    DisposableEffect(runtime) {
-        nfcActivity?.let { nfcReader.enable(it) }
+    // compose may hand a themed ContextWrapper rather than the activity
+    // itself; unwrap the chain or the reader-mode enable silently no-ops
+    // and the system nfc handler keeps consuming tags with its sound.
+    val nfcLocalContext = LocalContext.current
+    val nfcActivity = remember(nfcLocalContext) {
+        var ctx: android.content.Context? = nfcLocalContext
+        while(ctx is android.content.ContextWrapper && ctx !is android.app.Activity) {
+            ctx = ctx.baseContext
+        }
+        ctx as? android.app.Activity
+    }
+    DisposableEffect(runtime, settings?.nfcEnabled) {
+        if(settings?.nfcEnabled != false) {
+            nfcActivity?.let { nfcReader.enable(it) }
+        }
         onDispose { nfcActivity?.let { nfcReader.disable(it) } }
     }
 
@@ -183,7 +195,9 @@ fun EmulatorScreen(
         while (true) {
             pixels = runtime.framebuffer()
             runtime.pollEffect()?.let { effectPlayer?.play(it) }
-            runtime.pollIr()?.let { irBlaster?.transmit(it) }
+            if(settings?.infraredEnabled != false) {
+                runtime.pollIr()?.let { irBlaster?.transmit(it) }
+            }
             // Universal escape: holding the shell back button past the force
             // threshold abandons the runtime from any state, mirroring the
             // firmware's hard-exit gesture rather than asking the app nicely.
