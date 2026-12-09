@@ -3,38 +3,51 @@
 #include <cstdint>
 #include <memory>
 #include <vector>
-#include <vector>
 #include <narval/api/api_dispatcher.h>
 #include <narval/domain/error.h>
 #include <narval/memory/guest_heap.h>
+#include <narval/memory/guest_memory.h>
 #include <narval/memory/handle_table.h>
 #include <narval/storage/virtual_filesystem.h>
 #include <narval/runtime/guest_work_queue.h>
 
 namespace narval {
 
-// Correct empty backend for the nfc object model, per the hardware policy:
-// semantically this is a flipper with no card in the field, forever. Objects
-// allocate as real handles so application lifecycles run without null
-// dereferences; scanners scan, pollers poll, listeners listen — and no event
-// ever fires because no card ever appears. When an android reader-mode
-// bridge lands, it plugs in behind the same objects rather than replacing
-// their semantics.
+// Nfc service: correct object model plus the first live slice — iso14443-3a
+// activation driven by real cards the host bridge reports.
 //
-// The device-data layer (nfc_device_* file load/save, protocol containers)
-// is host-implementable without any rf and is the documented next slice;
-// until then protocol data objects exist as opaque empty containers.
+// Model per the hardware policy: a flipper whose field state mirrors what the
+// android reader-mode bridge observes. Objects allocate as real handles so
+// application lifecycles run without null dereferences. When no card is in
+// the field the service is the correct empty backend: scanners scan and no
+// event fires, detection answers false, transceive answers timeout.
+//
+// When the bridge reports a card, two firmware paths are synthesized:
+// - scanners receive the Detected event exactly as the firmware scanner
+//   thread produces it (event by value in r0-r2, protocol array backed in
+//   guest memory through the work queue payload mechanism);
+// - running iso14443-3a pollers perform activation: the card's uid/atqa/sak
+//   is materialized into an Iso14443_3aData struct in guest memory with the
+//   exact firmware layout, and the poller callback receives the Ready event
+//   wrapped in NfcGenericEvent, with the NfcCommand return value captured and
+//   honored (stop ends the session, continue re-arms the next poll cycle).
+//
+// Card-dependent state is applied on the runtime thread inside pump(), never
+// from the injecting thread: the bridge notification only records the field
+// state, and pump materializes guest memory and work items.
 class NfcService {
 public:
     NfcService(HandleTable& handles, GuestHeap& heap, VirtualFilesystem& vfs, GuestWorkQueue& work_queue);
 
     Result<void> register_handlers(ApiDispatcher& dispatcher);
 
-    // Host bridge entry point: a real card entered the field (android reader
-    // mode). Synthesizes the firmware scanner detection path — running
-    // scanners receive a Detected event through the guest work queue with
-    // the protocol array backed in guest memory, exactly what the firmware
-    // scanner thread produces when rf hardware sees a card.
+    // Runtime pump hook: applies pending card state to guest memory, emits
+    // activation events for running pollers and collects their callback
+    // results. Must run on the runtime thread, hence here and not in the
+    // bridge notification itself.
+    void pump(GuestMemory& memory, std::uint32_t time_ms);
+
+    // Host bridge entry points: a real card entered or left the field.
     void notify_card_detected(
         const std::vector<std::uint32_t>& protocols,
         const std::vector<std::uint8_t>& uid = {},
@@ -50,12 +63,38 @@ private:
         std::uint32_t callback = 0;
         std::uint32_t context = 0;
         bool running = false;
+        // Presentation counter of the last card this scanner was told about;
+        // scanners started while a card already sits in the field still owe
+        // a detection event, exactly like the continuously-scanning firmware.
+        std::uint32_t reported_presentation = 0;
+        // Protocol array backing: in firmware the array lives inside the
+        // scanner instance and stays valid across the scan session, so a
+        // per-scanner heap block backs it rather than transient stack memory.
+        GuestPtr protocols_backing{0};
     };
     struct PollerObject {
         std::uint32_t protocol = 0;
         std::uint32_t callback = 0;
         std::uint32_t context = 0;
         bool running = false;
+        // Extended mode changes the callback ABI: plain mode passes the
+        // NfcGenericEvent by value in r0-r2 with context in r3, while ex mode
+        // passes NfcGenericEventEx{poller, parent_event_data} in r0-r1 with
+        // context in r2 — verified against nfc_poller.c tail callback.
+        bool extended = false;
+        // Protocol-instance handle exposed inside events: applications pass
+        // it back into the iso14443_3a_poller_* transaction surface, exactly
+        // like the firmware's inner poller pointer.
+        std::uint32_t inner_handle = 0;
+        // One stable 32-byte guest block per poller, subdivided by firmware
+        // layout: Iso14443_3aData at +0 (14 bytes used), the poller event
+        // struct at +16, the error union at +24. Stability matters because
+        // the event carries interior pointers.
+        GuestPtr data_block{0};
+        bool activated = false;
+        bool emission_pending = false;
+        std::uint32_t cooldown_until_ms = 0;
+        std::shared_ptr<CallbackResult> pending_result;
     };
     struct DeviceObject {
         std::uint32_t protocol = 0xffffffffu;
@@ -63,6 +102,14 @@ private:
         // hands the application a direct memory pointer, not a copy.
         GuestPtr uid_backing{0};
         std::uint32_t uid_len = 0;
+    };
+    struct CardState {
+        bool present = false;
+        std::uint32_t presentation_id = 0;
+        std::vector<std::uint32_t> protocols;
+        std::vector<std::uint8_t> uid;
+        std::uint16_t atqa = 0;
+        std::uint8_t sak = 0;
     };
 
     Result<void> nop(ApiInvocation& invocation);
@@ -101,6 +148,31 @@ private:
     Result<void> device_save_impl(ApiInvocation& invocation);
     Result<void> protocol_data_alloc(ApiInvocation& invocation);
     Result<void> protocol_data_free(ApiInvocation& invocation);
+    // iso14443-3a live slice: data is a real struct in guest memory because
+    // applications read its fields directly, so these accessors implement the
+    // exact firmware semantics over that memory.
+    Result<void> iso3a_alloc(ApiInvocation& invocation);
+    Result<void> iso3a_free(ApiInvocation& invocation);
+    Result<void> iso3a_get_uid(ApiInvocation& invocation);
+    Result<void> iso3a_set_uid(ApiInvocation& invocation);
+    Result<void> iso3a_get_sak(ApiInvocation& invocation);
+    Result<void> iso3a_set_sak(ApiInvocation& invocation);
+    Result<void> iso3a_get_atqa(ApiInvocation& invocation);
+    Result<void> iso3a_set_atqa(ApiInvocation& invocation);
+    Result<void> iso3a_supports_iso4(ApiInvocation& invocation);
+    Result<void> iso3a_poller_get_data(ApiInvocation& invocation);
+    Result<void> iso3a_poller_activate(ApiInvocation& invocation);
+    Result<void> iso3a_poller_tx_error(ApiInvocation& invocation);
+    Result<void> iso3a_poller_check_presence(ApiInvocation& invocation);
+    Result<void> iso3a_poller_halt(ApiInvocation& invocation);
+    Result<void> iso4x_send_block_error(ApiInvocation& invocation);
+
+    void emit_scanner_detection(GuestMemory& memory);
+    void maybe_emit_activation(
+        PollerObject& poller,
+        GuestMemory& memory,
+        std::uint32_t time_ms);
+    bool write_activation_data(PollerObject& poller, GuestMemory& memory);
 
     HandleTable* handles_;
     GuestHeap* heap_;
@@ -108,8 +180,8 @@ private:
     GuestPtr protocol_name_backings_[14] = {};
     GuestWorkQueue* work_queue_ = nullptr;
     std::vector<std::uint32_t> scanner_handles_;
-    bool card_present_ = false;
-    std::vector<std::uint8_t> card_uid_;
+    std::vector<std::uint32_t> poller_handles_;
+    CardState card_;
 };
 
 } // namespace narval

@@ -334,42 +334,106 @@ tap (press + release через два слайса); удержание мод�
 
 **Покрытие импортов (corpus: 84/105 NFC/RFID-приложений используют nfc-api).**
 
-Реализовано как correct empty backend (Flipper без карты в поле):
-- object lifecycle: `nfc_alloc/free`, `nfc_scanner_alloc/free/start/stop`,
-  `nfc_poller_alloc/free/start/start_ex/stop/get_protocol/get_data`,
-  `nfc_listener_alloc/free/start/stop`, `nfc_device_alloc/free/get_protocol/
-  set_data/get_data/get_uid`, protocol-data `mf_ultralight/mf_classic/
-  iso14443_3a` alloc/free — все объекты настоящие handles в HandleTable
-- truthful negatives: `nfc_poller_detect` false, `iso14443_3a_get_uid` false,
-  `iso14443_4a_poller_send_block` false, `mf_classic_poller_sync_write_block`
-  false, `nfc_listener_tx` false, `nfc_device_load/save` false
-- accepts: `iso14443_3a_set_uid/atqa/sak` — записи в opaque-контейнер
+Реализовано: correct object model + первый живой срез — iso14443-3a активация,
+управляемая реальными картами, которые видит android reader-mode мост.
 
-**Осознанные гэпы (не silent no-op, а documented):**
-- `nfc_device_load/save` сейчас false — но это host-implementable без железа
-  (.nfc — flipper format текстовые файлы), следующий срез
-- `mf_classic_get_total_sectors_num` возвращает 0 — должна читать из данных
-  контейнера, зависит от device-data layer
-- `nfc_device_get_protocol_name` — null; зависит от protocol enum→name мапы,
-  тривиально, когда появится device-data
-- listener card emulation — протокол недостижим на android стоке (HCE только
-  ISO-DEP APDU), осознанно не планируется
+**Модель потоков (обязательная для всех hardware bridge'ей):**
+инжект с android binder-thread только записывает field state; всё, что трогает
+guest memory и work queue, материализуется на runtime thread в `NfcService::pump`
+(вызывается из runtime_host каждый срез рядом с gui pump — события текут даже
+когда приложение заблокировано в view_dispatcher_run).
 
-**Firmware API facts, подтверждённые чтением lib/nfc:**
-- `nfc_listener_alloc(nfc, protocol, data)` — 3 аргумента, не 1
-- scanner callback получает NfcScannerEvent с type+data.protocols bitmask
-- poller — per-protocol объект, создаётся под конкретный NfcProtocol
-- NfcDeviceData — union-type контейнер, приложения читают поля напрямую,
-  поэтому device-data layer требует точных ABI-layout'ов против lib/nfc
-  (как шрифты — только эталонное сравнение)
+**Scanner path — живой end-to-end (verified на metroflip/badge_audit):**
+- android tag discovery → `notify_card_detected(protocols, uid, atqa, sak)` →
+  pump синтезирует firmware scanner detection: `NfcScannerEvent` по значению в
+  r0-r2 (type=Detected/num/ptr), context в r3
+- массив протоколов живёт в per-scanner heap backing — firmware держит его в
+  scanner instance стабильно в течение scan-сессии, приложения вправе читать
+  после возврата callback'а
+- модель presentation id: каждый running scanner получает событие один раз на
+  презентацию карты, включая сканеры, запущенные когда карта уже в поле
+  (firmware сканирует непрерывно)
+- rf-маппинг android: NfcA→iso14443-3a, NfcB→3b, NfcV→iso15693-3, NfcF→felica
 
-**Road map моста (не начат):**
-1. device-data layer: .nfc format parse/serialize, uid accessors, protocol
-   enum. Host-only, железо не нужно — первый кандидат
-2. android reader-mode bridge: NfcAdapter.enableReaderMode → NFC-A transceive
-   → poller events. Импеданс-мисматч: firmware событийная bit-level state
-   machine, android tech-level transceive. Покрытие: uid/ntag/ultralight read
-3. Samsung/Broadcom не умеет MifareClassic — capability detection обязателен
+**Poller iso14443-3a активация — живая (verified на biovault):**
+- данные активации материализуются в guest memory с ТОЧНЫМ firmware layout
+  `Iso14443_3aData`: uid[10]@0, uid_len@10, atqa[2]@11, sak@13 (все байты,
+  padding отсутствует — проверено против lib/nfc/protocols/iso14443_3a)
+- структура обязана быть реальной памятью: приложения читают поля напрямую
+- poller callback получает Ready событие: plain mode — `NfcGenericEvent
+  {protocol, instance, event_data}` по значению в r0-r2 + context в r3;
+  extended mode (`nfc_poller_start_ex`) — `NfcGenericEventEx{poller,
+  parent_event_data}` в r0-r1 + context в r2. ABI различаются, оба реализованы
+- возврат NfcCommand захватывается через CallbackResult и honour'ится:
+  Stop завершает сессию, Reset ре-армит активацию, Continue ре-эмитит после
+  guard-интервала 100ms virtual time
+- inner protocol-instance handle отдельно от outer poller handle — как в
+  firmware два разных объекта; inner используется в событиях и в
+  `iso14443_3a_poller_*` transaction surface
+- `nfc_poller_get_data` / `iso14443_3a_poller_get_data` → указатель на struct
+- pure accessors по точной семантике: `iso14443_3a_get_uid` (указатель на
+  offset 0 + len out-param), `get/set_sak`, `get/set_atqa`, `set_uid`,
+  `supports_iso14443_4` (SAK bit 0x20)
+- `iso14443_3a_poller_activate` ручная активация: пишет card data в caller
+  struct при карте в поле, иначе NotPresent
+- `iso14443_3a_alloc` — реальная zeroed guest memory 16 байт, не handle
+
+**Truthful negatives (НЕ ложь успеха — критично, см. регрессию ниже):**
+- `iso14443_4a/4b_poller_send_block` → Timeout(3): в error-enums 0=None=success,
+  возврат 0 без реального transceive — фабрикация успеха, приложения парсят
+  пустой rx-buffer как ответ карты и падают глубоко внутри
+- `mf_classic_poller_sync_write_block` → Timeout по той же причине
+  (MfClassicError той же формы)
+- `iso14443_3a_poller_txrx/send_standard_frame/txrx_custom_parity` → Timeout(7)
+- `iso14443_3a_poller_check_presence` → None при карте, NotPresent иначе
+- `nfc_poller_detect` — protocol-aware: карта present И scanner-visible rf
+  layer покрывает протокол поллера
+- frame-level transceive мост к android IsoDep/NfcA — следующий срез
+
+**Урок регрессии (2025-12, задокументирован навсегда):**
+возврат «успеха» из операций, которые не выполнили реальной работы, хуже
+честной ошибки: приложение уходит по success-ветке в неинициализированные
+данные. Краш identity.fap — эталонный пример. Правило: partial bridge обязан
+ошибаться правдиво на незакрытых операциях.
+
+**Осознанные гэпы:**
+- scanner under-reporting: показываем только rf-layer (3a/3b/...), без
+  mf_ultralight/classic/iso14443-4 даже когда android techList их знает —
+  потому что poller'ы высоких протоколов не реализованы и приложения выберут
+  самый специфичный (последний в массиве). Расширять отчёт только вместе с
+  реализацией соответствующих poller chains
+- mf_ultralight/mf_classic data objects — opaque containers, не memory structs
+- card emulation — недостижимо на stock android, не планируется
+- `nfc_device_get_data` — 0; device-data objects не полноценные контейнеры
+
+**Device-data layer (host-only, без железа):** `.nfc` parse/serialize,
+`nfc_device_load/save`, `nfc_device_get/set_uid` (uid backing в guest heap —
+firmware отдаёт прямой указатель), `nfc_device_get_protocol_name` с точным
+enum order nfc_protocol.h: ISO14443-3A=0,3B=1,4A=2,4B=3,ISO15693-3=4,FeliCa=5,
+MfUltralight=6,MfClassic=7,MfPlus=8,MfDesfire=9,SLIX=10,ST25TB=11,NTAG4xx=12,
+Type4Tag=13.
+
+**Android-мост:** NfcReader — reader mode с флагами NFC_A/B/F/V +
+SKIP_NDEF_CHECK + NO_PLATFORM_SOUNDS; dedup time-window 1500ms по tag id
+(re-presentation после окна — новая презентация); uid/atqa/sak из NfcA;
+enable/disable привязан к экрану эмулятора и настройке nfcEnabled; Context
+unwrapping до Activity обязателен — Compose отдаёт themed ContextWrapper.
+
+**CLI-верификация:** `NARVAL_INJECT_NFC_AT=<slice>` презентует тестовую карту
+(iso14443-3a uid 04DEADBEEF atqa 0x0004 sak 0x08); `NARVAL_TRACE_API=1` печатает
+api calls и work-item executions — эталонная проверка: `[work] nfc scanner
+detected exec` / `[work] nfc poller ready exec` в реальных corpus-приложениях.
+
+**Road map (по приоритету):**
+1. iso14443-4a poller chain: activation=3a+RATS, события той же формы,
+   IsoDep transceive мост → APDU-приложения (emv, identity, metroflip)
+2. mf_ultralight poller: page reads через NfcA/MifareUltralight transceive —
+   самый большой приложенный кластер (ntag/amiibo)
+3. scanner report enrichment из android techList синхронно с (1)/(2)
+4. mf_classic: только на NXP-контроллерах, Samsung/Broadcom не умеет —
+   capability detection обязателен
+5. biovault hang investigation: ex-callback не завершается — либо приложение
+   ждёт собственную machinery, либо ABI-нюанс ex-mode; не блокирует остальное
 
 ### 4.5.2.3 Bluetooth — correct empty backend
 

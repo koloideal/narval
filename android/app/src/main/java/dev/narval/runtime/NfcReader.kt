@@ -17,13 +17,20 @@ class NfcReader(
     private val runtime: () -> NarvalRuntime?,
 ) {
     private var lastTagId: ByteArray? = null
+    private var lastTagAtMs = 0L
 
     private val callback = NfcAdapter.ReaderCallback { tag ->
         val protocols = mapProtocols(tag)
         if(protocols.isEmpty()) return@ReaderCallback
         val id = tag.id ?: byteArrayOf()
-        if(id.contentEquals(lastTagId)) return@ReaderCallback
+        // Android already suppresses rediscovery of a continuously present
+        // tag, but rf glitches can retrigger it. A same-id repeat inside the
+        // window is noise; a repeat after it is a genuine re-presentation,
+        // which applications expect to scan as a new detection.
+        val now = android.os.SystemClock.uptimeMillis()
+        if(id.contentEquals(lastTagId) && now - lastTagAtMs < 1500) return@ReaderCallback
         lastTagId = id
+        lastTagAtMs = now
         var atqa = 0
         var sak = 0
         try {

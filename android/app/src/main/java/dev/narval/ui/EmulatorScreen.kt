@@ -157,7 +157,16 @@ fun EmulatorScreen(
     var pressedKey by remember { mutableStateOf<NarvalRuntime.InputKey?>(null) }
     // Held-back timestamps are ordinary state, not compose state: the render
     // loop reads them every frame and they never drive recomposition.
-    val backHold = remember { object { var sinceNanos = 0L; var fired = false } }
+    // Hard exit chord: holding left+back together past the threshold abandons
+    // the runtime from any state, mirroring firmware-style force exit rather
+    // than asking the app nicely. Single-key holds are ordinary input.
+    val chordHold = remember {
+        object {
+            var leftSinceNanos = 0L
+            var backSinceNanos = 0L
+            var fired = false
+        }
+    }
 
     val backlightOn = settings?.lcdBacklight ?: true
     val effectContext = LocalContext.current.applicationContext
@@ -198,13 +207,12 @@ fun EmulatorScreen(
             if(settings?.infraredEnabled != false) {
                 runtime.pollIr()?.let { irBlaster?.transmit(it) }
             }
-            // Universal escape: holding the shell back button past the force
-            // threshold abandons the runtime from any state, mirroring the
-            // firmware's hard-exit gesture rather than asking the app nicely.
-            if (!backHold.fired && backHold.sinceNanos != 0L &&
-                System.nanoTime() - backHold.sinceNanos > 700_000_000L
+            // The chord clocks from the later of the two presses: both keys
+            // must be down together past the threshold.
+            if (!chordHold.fired && chordHold.leftSinceNanos != 0L && chordHold.backSinceNanos != 0L &&
+                System.nanoTime() - maxOf(chordHold.leftSinceNanos, chordHold.backSinceNanos) > 700_000_000L
             ) {
-                backHold.fired = true
+                chordHold.fired = true
                 onExit()
                 break
             }
@@ -289,15 +297,21 @@ fun EmulatorScreen(
                                     if (key != null) {
                                         heldByPointer[change.id] = key
                                         pressedKey = key
-                                        if (key == NarvalRuntime.InputKey.Back) {
-                                            backHold.sinceNanos = System.nanoTime()
+                                        when (key) {
+                                            NarvalRuntime.InputKey.Left ->
+                                                chordHold.leftSinceNanos = System.nanoTime()
+                                            NarvalRuntime.InputKey.Back ->
+                                                chordHold.backSinceNanos = System.nanoTime()
+                                            else -> {}
                                         }
                                         runtime.injectInput(key, NarvalRuntime.InputType.Press)
                                     }
                                 } else if (!change.pressed && change.previousPressed) {
                                     heldByPointer.remove(change.id)?.let { key ->
-                                        if (key == NarvalRuntime.InputKey.Back) {
-                                            backHold.sinceNanos = 0L
+                                        when (key) {
+                                            NarvalRuntime.InputKey.Left -> chordHold.leftSinceNanos = 0L
+                                            NarvalRuntime.InputKey.Back -> chordHold.backSinceNanos = 0L
+                                            else -> {}
                                         }
                                         runtime.injectInput(key, NarvalRuntime.InputType.Release)
                                         if (pressedKey == key) pressedKey = null

@@ -645,6 +645,13 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
         impl_->gui->pump_redraw(impl_->time_ms);
     }
 
+    // Nfc card-driven orchestration shares the same constraint: poller
+    // activation events must flow while the application sits blocked in its
+    // dispatcher, so the service pump runs unconditionally on every slice.
+    if(impl_->nfc && impl_->engine) {
+        impl_->nfc->pump(impl_->engine->memory(), impl_->time_ms);
+    }
+
     if(impl_->session->blocked()) {
         result.status = RuntimeSliceStatus::Blocked;
         result.wait = impl_->session->blocked_wait();

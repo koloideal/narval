@@ -406,6 +406,14 @@ int command_run(const std::string& path, bool trace) {
 
         std::cout << "Narval headless run: " << path << '\n';
         const auto input_script = parse_input_script(std::getenv("NARVAL_INPUT_SCRIPT"));
+        // NARVAL_INJECT_NFC_AT=<slice> presents a test iso14443-3a card at the
+        // given slice: uid 04DEADBEEF, atqa 0x0004, sak 0x08 — the shape of a
+        // common mifare-family tag, for end-to-end bridge verification.
+        int nfc_inject_slice = -1;
+        if(const char* inject_env = std::getenv("NARVAL_INJECT_NFC_AT")) {
+            nfc_inject_slice = std::atoi(inject_env);
+        }
+        bool nfc_injected = false;
         std::uint64_t total_instructions = 0;
         for(int slice = 0; slice < 60; ++slice) {
             for(const auto& event : input_script) {
@@ -415,6 +423,15 @@ int command_run(const std::string& path, bool trace) {
                     std::cout << "input: slice " << slice << " key=" << static_cast<std::uint32_t>(event.key)
                               << " type=" << static_cast<std::uint32_t>(event.type) << '\n';
                 }
+            }
+            if(!nfc_injected && nfc_inject_slice >= 0 && slice >= nfc_inject_slice) {
+                nfc_injected = true;
+                host->notify_nfc_card(
+                    {0},
+                    {0x04, 0xde, 0xad, 0xbe, 0xef},
+                    0x0004,
+                    0x08);
+                std::cout << "nfc: injected test card at slice " << slice << '\n';
             }
 
             auto run = host->pump_once(20000);
@@ -430,6 +447,16 @@ int command_run(const std::string& path, bool trace) {
             std::cout << '\n';
 
             host->advance_time(10);
+
+            while(auto effect = host->poll_notification_effect()) {
+                std::cout << "effect: slice " << slice
+                          << " vibro_pulses=" << effect->vibro_pulses.size()
+                          << " notes=" << effect->notes.size();
+                if(!effect->notes.empty()) {
+                    std::cout << " first_hz=" << effect->notes.front().frequency;
+                }
+                std::cout << '\n';
+            }
 
             while(auto transmission = host->poll_ir_transmission()) {
                 std::uint64_t total_us = 0;

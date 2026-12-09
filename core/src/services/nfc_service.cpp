@@ -53,17 +53,32 @@ Result<void> NfcService::register_handlers(ApiDispatcher& dispatcher) {
         {"mf_ultralight_free", &NfcService::protocol_data_free},
         {"mf_classic_alloc", &NfcService::protocol_data_alloc},
         {"mf_classic_free", &NfcService::protocol_data_free},
-        {"iso14443_3a_alloc", &NfcService::protocol_data_alloc},
-        {"iso14443_3a_free", &NfcService::protocol_data_free},
+        // iso14443-3a data lives in guest memory with the exact firmware
+        // layout because applications read struct fields directly.
+        {"iso14443_3a_alloc", &NfcService::iso3a_alloc},
+        {"iso14443_3a_free", &NfcService::iso3a_free},
+        {"iso14443_3a_get_uid", &NfcService::iso3a_get_uid},
+        {"iso14443_3a_set_uid", &NfcService::iso3a_set_uid},
+        {"iso14443_3a_get_sak", &NfcService::iso3a_get_sak},
+        {"iso14443_3a_set_sak", &NfcService::iso3a_set_sak},
+        {"iso14443_3a_get_atqa", &NfcService::iso3a_get_atqa},
+        {"iso14443_3a_set_atqa", &NfcService::iso3a_set_atqa},
+        {"iso14443_3a_supports_iso14443_4", &NfcService::iso3a_supports_iso4},
+        {"iso14443_3a_poller_get_data", &NfcService::iso3a_poller_get_data},
+        {"iso14443_3a_poller_activate", &NfcService::iso3a_poller_activate},
+        {"iso14443_3a_poller_check_presence", &NfcService::iso3a_poller_check_presence},
+        {"iso14443_3a_poller_halt", &NfcService::iso3a_poller_halt},
+        // Frame-level tx is not bridged to android transceive yet; the honest
+        // answer is the timeout error, never a fabricated success.
+        {"iso14443_3a_poller_txrx", &NfcService::iso3a_poller_tx_error},
+        {"iso14443_3a_poller_send_standard_frame", &NfcService::iso3a_poller_tx_error},
+        {"iso14443_3a_poller_txrx_custom_parity", &NfcService::iso3a_poller_tx_error},
+        {"iso14443_4a_poller_send_block", &NfcService::iso4x_send_block_error},
+        {"iso14443_4b_poller_send_block", &NfcService::iso4x_send_block_error},
         // Idle-field truth for the rest of the surface: detection never
-        // succeeds, tx without a card is an error, low-level hal accepts.
+        // succeeds without a card, tx is an error, low-level hal accepts.
         {"nfc_poller_check_presence", &NfcService::return_false},
-        {"iso14443_3a_get_uid", &NfcService::return_false},
-        {"iso14443_3a_set_uid", &NfcService::nop},
-        {"iso14443_3a_set_atqa", &NfcService::nop},
-        {"iso14443_3a_set_sak", &NfcService::nop},
-        {"iso14443_4a_poller_send_block", &NfcService::return_false},
-        {"mf_classic_poller_sync_write_block", &NfcService::return_false},
+        {"mf_classic_poller_sync_write_block", &NfcService::iso4x_send_block_error},
         {"mf_classic_get_total_sectors_num", &NfcService::return_zero},
         {"nfc_listener_tx", &NfcService::return_false},
         {"nfc_device_load", &NfcService::device_load},
@@ -144,47 +159,185 @@ void NfcService::notify_card_detected(
     const std::vector<std::uint8_t>& uid,
     std::uint16_t atqa,
     std::uint8_t sak) {
-    card_present_ = true;
-    card_uid_ = uid;
-    (void)atqa;
-    (void)sak;
-    if(protocols.empty() || work_queue_ == nullptr) return;
+    // Only the field state is recorded here. Everything that touches guest
+    // memory or the work queue happens on the runtime thread in pump(), so
+    // the injecting thread never races guest execution internals.
+    card_.present = true;
+    card_.presentation_id += 1;
+    card_.protocols = protocols;
+    card_.uid = uid;
+    if(card_.uid.size() > 10) card_.uid.resize(10);
+    card_.atqa = atqa;
+    card_.sak = sak;
+}
+
+void NfcService::notify_card_removed() {
+    card_.present = false;
+    card_.protocols.clear();
+    card_.uid.clear();
+    card_.atqa = 0;
+    card_.sak = 0;
+}
+
+void NfcService::pump(GuestMemory& memory, std::uint32_t time_ms) {
+    if(card_.present) {
+        emit_scanner_detection(memory);
+    }
+    // Consume activation callback results first: the firmware poller state
+    // machine is driven by what the application returns, so the emission
+    // below must observe the outcome of the previous cycle before re-arming.
+    for(std::uint32_t handle : poller_handles_) {
+        auto poller = handles_->get<PollerObject>(handle);
+        if(!poller) continue;
+        if(poller->pending_result && poller->pending_result->done) {
+            const std::uint32_t command = poller->pending_result->r0;
+            if(std::getenv("NARVAL_TRACE_API") != nullptr) {
+                std::fprintf(stderr, "[nfc] poller callback returned command=%u\n", command);
+            }
+            poller->pending_result.reset();
+            poller->emission_pending = false;
+            // NfcCommand: Continue=0 Reset=1 Stop=2 — stop ends the session,
+            // reset drops back to idle and re-activation starts over, and
+            // continue re-arms the next poll cycle after a guard interval.
+            if(command == 2) {
+                poller->running = false;
+            } else if(command == 1) {
+                poller->activated = false;
+            }
+            poller->cooldown_until_ms = time_ms + 100;
+        }
+    }
+    if(!card_.present) return;
+    for(std::uint32_t handle : poller_handles_) {
+        auto poller = handles_->get<PollerObject>(handle);
+        if(poller) maybe_emit_activation(*poller, memory, time_ms);
+    }
+}
+
+void NfcService::emit_scanner_detection(GuestMemory& memory) {
+    if(card_.protocols.empty() || work_queue_ == nullptr) return;
+    // The firmware scanner scans continuously: every running scanner that has
+    // not yet been told about this card presentation receives the event,
+    // including scanners started after the card was already in the field.
     for(std::uint32_t handle : scanner_handles_) {
         auto scanner = handles_->get<ScannerObject>(handle);
         if(!scanner || !scanner->running || scanner->callback == 0) continue;
+        if(scanner->reported_presentation == card_.presentation_id) continue;
 
-        // protocols array backing in guest memory — the event carries a
-        // pointer into it, so it must outlive the callback.
-        auto alloc = heap_->allocate(protocols.size() * 4, 4);
-        if(!alloc) continue;
-        // note: backing memory write happens via the session memory at pump
-        // time — but heap allocations are inside mapped memory, so write
-        // through the heap's own memory is unavailable here. instead the
-        // array is packed into a stack_payload and copied by the work queue.
+        // The protocol array lives in the scanner's own heap backing: in
+        // firmware it belongs to the scanner instance and stays valid across
+        // the scan session, so applications may legitimately read it after
+        // the callback returns. 16 protocol slots match NfcProtocolNum.
+        if(scanner->protocols_backing.value == 0) {
+            auto alloc = heap_->allocate(16 * 4, 4);
+            if(!alloc) continue;
+            scanner->protocols_backing = alloc.value();
+        }
+        std::vector<std::byte> backing(card_.protocols.size() * 4, std::byte{0});
+        for(std::size_t i = 0; i < card_.protocols.size(); ++i) {
+            const std::uint32_t p = card_.protocols[i];
+            backing[i * 4 + 0] = static_cast<std::byte>(p & 0xff);
+            backing[i * 4 + 1] = static_cast<std::byte>((p >> 8) & 0xff);
+            backing[i * 4 + 2] = static_cast<std::byte>((p >> 16) & 0xff);
+            backing[i * 4 + 3] = static_cast<std::byte>((p >> 24) & 0xff);
+        }
+        auto written = memory.write(
+            scanner->protocols_backing, std::span<const std::byte>(backing.data(), backing.size()));
+        if(!written) continue;
+        scanner->reported_presentation = card_.presentation_id;
+
         GuestWorkItem item;
         item.function = GuestPtr{scanner->callback};
         // NfcScannerEvent passed by value: 12 bytes in r0-r2, context in r3.
-        // type=Detected(0), num, ptr — but ptr must reference guest memory
-        // holding the protocol ids. the payload mechanism: the queue copies
-        // stack_payload and substitutes payload_arg_marker with its address.
+        // type=Detected(0), num, ptr — the pointer references the scanner's
+        // own backing, exactly where firmware keeps it.
         item.args = {
             0u, // NfcScannerEventTypeDetected
-            static_cast<std::uint32_t>(protocols.size()),
-            GuestWorkItem::payload_arg_marker,
+            static_cast<std::uint32_t>(card_.protocols.size()),
+            scanner->protocols_backing.value,
             scanner->context,
         };
         item.arg_count = 4;
-        item.stack_payload.resize(protocols.size() * 4);
-        for(std::size_t i = 0; i < protocols.size(); ++i) {
-            const std::uint32_t p = protocols[i];
-            item.stack_payload[i * 4 + 0] = static_cast<std::byte>(p & 0xff);
-            item.stack_payload[i * 4 + 1] = static_cast<std::byte>((p >> 8) & 0xff);
-            item.stack_payload[i * 4 + 2] = static_cast<std::byte>((p >> 16) & 0xff);
-            item.stack_payload[i * 4 + 3] = static_cast<std::byte>((p >> 24) & 0xff);
-        }
         item.debug_name = "nfc scanner detected";
         work_queue_->push(std::move(item));
     }
+}
+
+bool NfcService::write_activation_data(PollerObject& poller, GuestMemory& memory) {
+    if(poller.data_block.value == 0) {
+        auto alloc = heap_->allocate(32, 4);
+        if(!alloc) return false;
+        poller.data_block = alloc.value();
+    }
+    // Iso14443_3aData firmware layout, all byte members so no padding:
+    // uid[10] @0, uid_len @10, atqa[2] @11, sak @13.
+    std::vector<std::byte> block(32, std::byte{0});
+    for(std::size_t i = 0; i < card_.uid.size() && i < 10; ++i) {
+        block[i] = static_cast<std::byte>(card_.uid[i]);
+    }
+    block[10] = static_cast<std::byte>(card_.uid.size());
+    block[11] = static_cast<std::byte>(card_.atqa & 0xff);
+    block[12] = static_cast<std::byte>((card_.atqa >> 8) & 0xff);
+    block[13] = static_cast<std::byte>(card_.sak);
+    // Iso14443_3aPollerEvent at +16: type=Ready(1) @16, data pointer @20
+    // referencing the error union at +24, which reads zero (ErrorNone).
+    const std::uint32_t event_base = poller.data_block.value + 16;
+    const std::uint32_t error_base = poller.data_block.value + 24;
+    block[16] = std::byte{1}; // Iso14443_3aPollerEventTypeReady
+    block[20] = static_cast<std::byte>(error_base & 0xff);
+    block[21] = static_cast<std::byte>((error_base >> 8) & 0xff);
+    block[22] = static_cast<std::byte>((error_base >> 16) & 0xff);
+    block[23] = static_cast<std::byte>((error_base >> 24) & 0xff);
+    (void)event_base;
+    auto written = memory.write(poller.data_block, std::span<const std::byte>(block.data(), block.size()));
+    return static_cast<bool>(written);
+}
+
+void NfcService::maybe_emit_activation(
+    PollerObject& poller,
+    GuestMemory& memory,
+    std::uint32_t time_ms) {
+    // Only plain iso14443-3a pollers activate in this slice; higher protocol
+    // pollers (ultralight, classic, iso14443-4) stay silent until their
+    // chained state machines are implemented — documented road map.
+    if(poller.protocol != 0) return;
+    if(!poller.running || poller.callback == 0) return;
+    if(poller.emission_pending) return;
+    if(time_ms < poller.cooldown_until_ms) return;
+    if(card_.uid.empty()) return;
+    if(!write_activation_data(poller, memory)) return;
+    poller.activated = true;
+
+    GuestWorkItem item;
+    item.function = GuestPtr{poller.callback};
+    if(poller.extended) {
+        // Extended mode: NfcGenericEventEx by value in r0-r1 — the inner
+        // poller instance and the protocol event pointer — context in r2.
+        item.args = {
+            poller.inner_handle,
+            poller.data_block.value + 16,
+            poller.context,
+            0u,
+        };
+        item.arg_count = 3;
+    } else {
+        // Plain mode: NfcGenericEvent by value in r0-r2 — protocol, instance,
+        // event_data — context in r3. The event struct and its error union
+        // live inside the poller's stable guest block, so interior pointers
+        // stay valid for as long as the application cares to read them.
+        item.args = {
+            0u, // NfcProtocolIso14443_3a
+            poller.inner_handle,
+            poller.data_block.value + 16,
+            poller.context,
+        };
+        item.arg_count = 4;
+    }
+    item.result = std::make_shared<CallbackResult>();
+    item.debug_name = "nfc poller ready";
+    poller.pending_result = item.result;
+    poller.emission_pending = true;
+    if(work_queue_) work_queue_->push(std::move(item));
 }
 
 Result<void> NfcService::scanner_stop(ApiInvocation& invocation) {
@@ -197,7 +350,13 @@ Result<void> NfcService::scanner_stop(ApiInvocation& invocation) {
 Result<void> NfcService::poller_alloc(ApiInvocation& invocation) {
     auto poller = std::make_shared<PollerObject>();
     poller->protocol = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
-    invocation.set_result_u32(handles_->insert(poller));
+    // The inner protocol-instance handle is what events expose and what the
+    // iso14443_3a_poller_* transaction surface takes — a distinct identity
+    // from the outer poller handle, mirroring the firmware's two objects.
+    poller->inner_handle = handles_->insert(poller);
+    const std::uint32_t handle = handles_->insert(poller);
+    if(handle != 0) poller_handles_.push_back(handle);
+    invocation.set_result_u32(handle);
     return Result<void>::success();
 }
 
@@ -213,13 +372,25 @@ Result<void> NfcService::poller_start(ApiInvocation& invocation) {
         poller->callback = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
         poller->context = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
         poller->running = true;
+        // A fresh session re-arms the activation cycle: if a card already
+        // sits in the field the next pump emits, exactly like the firmware
+        // poller whose first poll cycle succeeds immediately.
+        poller->activated = false;
+        poller->emission_pending = false;
+        poller->pending_result.reset();
+        poller->cooldown_until_ms = 0;
     }
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
 
 Result<void> NfcService::poller_start_ex(ApiInvocation& invocation) {
-    return poller_start(invocation);
+    auto result = poller_start(invocation);
+    if(result) {
+        auto poller = object_from<PollerObject>(*handles_, invocation);
+        if(poller) poller->extended = true;
+    }
+    return result;
 }
 
 Result<void> NfcService::poller_stop(ApiInvocation& invocation) {
@@ -230,15 +401,22 @@ Result<void> NfcService::poller_stop(ApiInvocation& invocation) {
 }
 
 Result<void> NfcService::poller_detect(ApiInvocation& invocation) {
-    // Truthful field state: the android bridge knows when a real card is
-    // present, and detection answers exactly that.
-    invocation.set_result_u32(card_present_ ? 1 : 0);
+    // Firmware detection performs the protocol's activation procedure against
+    // whatever is in the field. The truthful answer composes the bridge's
+    // field state with protocol matching: the card must be present and the
+    // scanner-visible rf layer must cover the poller's protocol.
+    auto poller = object_from<PollerObject>(*handles_, invocation);
+    bool detected = false;
+    if(poller && card_.present) {
+        for(std::uint32_t p : card_.protocols) {
+            if(p == poller->protocol) {
+                detected = true;
+                break;
+            }
+        }
+    }
+    invocation.set_result_u32(detected ? 1 : 0);
     return Result<void>::success();
-}
-
-void NfcService::notify_card_removed() {
-    card_present_ = false;
-    card_uid_.clear();
 }
 
 Result<void> NfcService::poller_get_protocol(ApiInvocation& invocation) {
@@ -248,7 +426,25 @@ Result<void> NfcService::poller_get_protocol(ApiInvocation& invocation) {
 }
 
 Result<void> NfcService::poller_get_data(ApiInvocation& invocation) {
-    invocation.set_result_u32(0);
+    // For iso14443-3a pollers the data is the activation struct in guest
+    // memory — applications read uid/atqa/sak straight out of it. Before the
+    // first activation the block reads as zeros, matching a freshly
+    // allocated firmware data struct.
+    auto poller = object_from<PollerObject>(*handles_, invocation);
+    if(!poller || poller->protocol != 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    if(poller->data_block.value == 0) {
+        auto alloc = heap_->allocate(32, 4);
+        if(!alloc) return Result<void>::failure(alloc.error());
+        poller->data_block = alloc.value();
+        const std::vector<std::byte> zeros(32, std::byte{0});
+        auto written = invocation.memory().write(
+            poller->data_block, std::span<const std::byte>(zeros.data(), zeros.size()));
+        if(!written) return Result<void>::failure(written.error());
+    }
+    invocation.set_result_u32(poller->data_block.value);
     return Result<void>::success();
 }
 
@@ -507,6 +703,218 @@ Result<void> NfcService::protocol_data_alloc(ApiInvocation& invocation) {
 Result<void> NfcService::protocol_data_free(ApiInvocation& invocation) {
     handles_->remove(invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0);
     invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+// ---- iso14443-3a live slice ---------------------------------------------
+//
+// Iso14443_3aData firmware layout (all byte members, no padding):
+//   uid[10] @0, uid_len @10, atqa[2] @11, sak @13 — 14 bytes total.
+// The struct is real guest memory because applications read fields directly
+// rather than only through accessors.
+
+namespace {
+
+constexpr std::uint32_t iso3a_uid_len_offset = 10;
+constexpr std::uint32_t iso3a_atqa_offset = 11;
+constexpr std::uint32_t iso3a_sak_offset = 13;
+constexpr std::uint32_t iso3a_struct_size = 16; // 14 used, aligned allocation
+
+constexpr std::uint32_t iso3a_error_none = 0;
+constexpr std::uint32_t iso3a_error_not_present = 1;
+constexpr std::uint32_t iso3a_error_timeout = 7;
+
+} // namespace
+
+Result<void> NfcService::iso3a_alloc(ApiInvocation& invocation) {
+    auto alloc = heap_->allocate(iso3a_struct_size, 4);
+    if(!alloc) return Result<void>::failure(alloc.error());
+    const std::vector<std::byte> zeros(iso3a_struct_size, std::byte{0});
+    auto written = invocation.memory().write(
+        alloc.value(), std::span<const std::byte>(zeros.data(), zeros.size()));
+    if(!written) return Result<void>::failure(written.error());
+    invocation.set_result_u32(alloc.value().value);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso3a_free(ApiInvocation& invocation) {
+    // The guest heap is arena-like in this runtime; freeing is a no-op on the
+    // memory itself. Firmware semantics only require the pointer to die.
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso3a_get_uid(ApiInvocation& invocation) {
+    // Firmware returns a direct pointer into the struct — uid sits at offset
+    // zero, so the struct address itself is the uid pointer.
+    const std::uint32_t data = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    const std::uint32_t len_out = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    if(data == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto len_bytes = invocation.memory().read(GuestPtr{data + iso3a_uid_len_offset}, 1);
+    if(!len_bytes) return Result<void>::failure(len_bytes.error());
+    if(len_out != 0) {
+        auto written = invocation.memory().write_u32(
+            GuestPtr{len_out}, static_cast<std::uint32_t>(len_bytes.value()[0]));
+        if(!written) return Result<void>::failure(written.error());
+    }
+    invocation.set_result_u32(data);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso3a_set_uid(ApiInvocation& invocation) {
+    const std::uint32_t data = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    const std::uint32_t uid_ptr = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    const std::uint32_t uid_len = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+    if(data == 0 || uid_ptr == 0 || uid_len == 0 || uid_len > 10) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto bytes = invocation.memory().read(GuestPtr{uid_ptr}, uid_len);
+    if(!bytes) return Result<void>::failure(bytes.error());
+    auto written = invocation.memory().write(
+        GuestPtr{data}, std::span<const std::byte>(bytes.value().data(), bytes.value().size()));
+    if(!written) return Result<void>::failure(written.error());
+    const std::byte len_byte[1] = {static_cast<std::byte>(uid_len)};
+    written = invocation.memory().write(
+        GuestPtr{data + iso3a_uid_len_offset}, std::span<const std::byte>(len_byte, 1));
+    if(!written) return Result<void>::failure(written.error());
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso3a_get_sak(ApiInvocation& invocation) {
+    const std::uint32_t data = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    if(data == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto bytes = invocation.memory().read(GuestPtr{data + iso3a_sak_offset}, 1);
+    if(!bytes) return Result<void>::failure(bytes.error());
+    invocation.set_result_u32(static_cast<std::uint32_t>(bytes.value()[0]));
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso3a_set_sak(ApiInvocation& invocation) {
+    const std::uint32_t data = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    const std::uint32_t sak = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    if(data != 0) {
+        const std::byte byte[1] = {static_cast<std::byte>(sak & 0xff)};
+        auto written = invocation.memory().write(
+            GuestPtr{data + iso3a_sak_offset}, std::span<const std::byte>(byte, 1));
+        if(!written) return Result<void>::failure(written.error());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso3a_get_atqa(ApiInvocation& invocation) {
+    const std::uint32_t data = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    const std::uint32_t out = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    if(data == 0 || out == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto bytes = invocation.memory().read(GuestPtr{data + iso3a_atqa_offset}, 2);
+    if(!bytes) return Result<void>::failure(bytes.error());
+    auto written = invocation.memory().write(
+        GuestPtr{out}, std::span<const std::byte>(bytes.value().data(), bytes.value().size()));
+    if(!written) return Result<void>::failure(written.error());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso3a_set_atqa(ApiInvocation& invocation) {
+    const std::uint32_t data = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    const std::uint32_t atqa_ptr = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    if(data != 0 && atqa_ptr != 0) {
+        auto bytes = invocation.memory().read(GuestPtr{atqa_ptr}, 2);
+        if(!bytes) return Result<void>::failure(bytes.error());
+        auto written = invocation.memory().write(
+            GuestPtr{data + iso3a_atqa_offset},
+            std::span<const std::byte>(bytes.value().data(), bytes.value().size()));
+        if(!written) return Result<void>::failure(written.error());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso3a_supports_iso4(ApiInvocation& invocation) {
+    // Firmware: SAK bit 5 advertises iso14443-4 compliance.
+    const std::uint32_t data = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    if(data == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto bytes = invocation.memory().read(GuestPtr{data + iso3a_sak_offset}, 1);
+    if(!bytes) return Result<void>::failure(bytes.error());
+    invocation.set_result_u32((static_cast<std::uint32_t>(bytes.value()[0]) & 0x20u) != 0 ? 1 : 0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso3a_poller_get_data(ApiInvocation& invocation) {
+    // Takes the inner protocol-instance handle, unlike nfc_poller_get_data
+    // which takes the outer poller — both resolve to the same object here.
+    auto poller = object_from<PollerObject>(*handles_, invocation);
+    if(!poller || poller->data_block.value == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    invocation.set_result_u32(poller->data_block.value);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso3a_poller_activate(ApiInvocation& invocation) {
+    // Manual activation inside the callback: the firmware runs the full
+    // collision-resolution exchange against the card. With a bridged card in
+    // the field the result is already known — write the activation data into
+    // the caller's struct exactly as a successful exchange would.
+    const std::uint32_t data_out = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    if(!card_.present || card_.uid.empty() || data_out == 0) {
+        invocation.set_result_u32(iso3a_error_not_present);
+        return Result<void>::success();
+    }
+    std::vector<std::byte> block(iso3a_struct_size, std::byte{0});
+    for(std::size_t i = 0; i < card_.uid.size() && i < 10; ++i) {
+        block[i] = static_cast<std::byte>(card_.uid[i]);
+    }
+    block[iso3a_uid_len_offset] = static_cast<std::byte>(card_.uid.size());
+    block[iso3a_atqa_offset] = static_cast<std::byte>(card_.atqa & 0xff);
+    block[iso3a_atqa_offset + 1] = static_cast<std::byte>((card_.atqa >> 8) & 0xff);
+    block[iso3a_sak_offset] = static_cast<std::byte>(card_.sak);
+    auto written = invocation.memory().write(
+        GuestPtr{data_out}, std::span<const std::byte>(block.data(), 14));
+    if(!written) return Result<void>::failure(written.error());
+    invocation.set_result_u32(iso3a_error_none);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso3a_poller_tx_error(ApiInvocation& invocation) {
+    // No transceive bridge yet: the truthful answer for a frame that can
+    // never reach the card is the timeout error, not a fabricated success.
+    invocation.set_result_u32(iso3a_error_timeout);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso3a_poller_check_presence(ApiInvocation& invocation) {
+    invocation.set_result_u32(
+        card_.present && !card_.uid.empty() ? iso3a_error_none : iso3a_error_not_present);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso3a_poller_halt(ApiInvocation& invocation) {
+    invocation.set_result_u32(iso3a_error_none);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso4x_send_block_error(ApiInvocation& invocation) {
+    // Iso14443_4a/b send_block return error enums where zero is success —
+    // which is why this must never answer zero without a real transceive.
+    // Timeout is the honest shape of "the block could not be exchanged".
+    // MfClassicError shares the same None=0 shape, so this covers it too.
+    invocation.set_result_u32(3); // timeout in both error enums
     return Result<void>::success();
 }
 
