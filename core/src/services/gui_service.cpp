@@ -1588,33 +1588,88 @@ Result<void> GuiService::view_dispatcher_set_tick_event_callback(ApiInvocation& 
 
 
 void GuiService::draw_submenu_host(SubmenuObject& submenu) {
+    // Layout ported field-for-field from firmware modules/submenu.c:
+    // 16px rows, primary-font header baseline at 11, secondary-font items
+    // with baseline at row_top + 12, slightly-rounded selection box with
+    // inverted ink, 4 rows without a header and 3 with one.
     framebuffer_.clear();
     CanvasObject canvas;
     canvas.framebuffer = &framebuffer_;
     canvas.color = 1;
     canvas.orientation = 0;
 
-    std::int32_t y = 2;
-    if(!submenu.header.empty()) {
-        draw_text(canvas, 2, y, submenu.header);
-        y += 12;
-    }
-    const std::int32_t line_height = 10;
-    std::size_t visible = static_cast<std::size_t>((64 - y) / line_height);
-    if(visible == 0) visible = 1;
-    std::size_t first = 0;
-    if(submenu.selected >= visible) first = submenu.selected - visible + 1;
+    constexpr std::int32_t item_height = 16;
+    const std::int32_t item_width = 128 - 5;
+    const bool has_header = !submenu.header.empty();
+    const std::int32_t y_offset = has_header ? 16 : 0;
+    const std::uint32_t items_on_screen = has_header ? 3 : 4;
 
-    for(std::size_t row = first; row < submenu.items.size() && row < first + visible; ++row) {
-        if(row == submenu.selected) {
-            fill_rect(canvas, 0, y, 128, line_height, true);
-            canvas.color = 0;
-            draw_text(canvas, 4, y + 1, submenu.items[row].label);
+    if(has_header) {
+        canvas.font = 0;
+        draw_text(canvas, 4, 11, submenu.header);
+    }
+
+    canvas.font = 1;
+    for(std::uint32_t position = 0; position < submenu.items.size(); ++position) {
+        if(position < submenu.window_position) continue;
+        const std::uint32_t item_position = position - submenu.window_position;
+        if(item_position >= items_on_screen) break;
+
+        const std::int32_t row_top = y_offset + static_cast<std::int32_t>(item_position) * item_height;
+        if(position == submenu.selected) {
             canvas.color = 1;
+            fill_rect_rounded(canvas, 0, row_top + 1, item_width, item_height - 2, 1);
+            canvas.color = 0;
         } else {
-            draw_text(canvas, 4, y + 1, submenu.items[row].label);
+            canvas.color = 1;
         }
-        y += line_height;
+        draw_text(canvas, 6, row_top + item_height - 4, submenu.items[position].label);
+    }
+
+    draw_scrollbar(canvas, submenu.selected, static_cast<std::uint32_t>(submenu.items.size()));
+}
+
+void GuiService::fill_rect_rounded(CanvasObject& canvas, std::int32_t x, std::int32_t y, std::uint32_t w, std::uint32_t h, std::uint32_t radius) {
+    for(std::uint32_t yy = 0; yy < h; ++yy) {
+        for(std::uint32_t xx = 0; xx < w; ++xx) {
+            // Clip the four corner quarter-squares outside the radius.
+            bool inside = true;
+            if(radius > 0) {
+                const bool left = xx < radius, right = xx >= w - radius;
+                const bool top = yy < radius, bottom = yy >= h - radius;
+                if((left || right) && (top || bottom)) {
+                    const std::uint32_t cx = left ? radius - 1 : w - radius;
+                    const std::uint32_t cy = top ? radius - 1 : h - radius;
+                    const std::int32_t dx = static_cast<std::int32_t>(xx) - static_cast<std::int32_t>(cx);
+                    const std::int32_t dy = static_cast<std::int32_t>(yy) - static_cast<std::int32_t>(cy);
+                    inside = dx * dx + dy * dy <= static_cast<std::int32_t>(radius * radius) - 1;
+                }
+            }
+            if(inside) {
+                set_canvas_pixel(canvas, x + static_cast<std::int32_t>(xx), y + static_cast<std::int32_t>(yy));
+            }
+        }
+    }
+}
+
+void GuiService::draw_scrollbar(CanvasObject& canvas, std::uint32_t position, std::uint32_t count) {
+    if(count <= 3) return;
+    // firmware elements_scrollbar: 3px-wide bar inside a 1px frame at the
+    // right screen edge, thumb height proportional to visible ratio.
+    const std::int32_t bar_x = 125;
+    const std::int32_t bar_height = 64;
+    const std::uint32_t visible = 3;
+    const std::int32_t thumb_height = std::max<std::int32_t>(4, bar_height * static_cast<std::int32_t>(visible) / static_cast<std::int32_t>(count));
+    const std::int32_t max_top = bar_height - thumb_height;
+    const std::int32_t thumb_top = count > 1
+        ? max_top * static_cast<std::int32_t>(position) / static_cast<std::int32_t>(count - 1)
+        : 0;
+    for(std::int32_t yy = 0; yy < bar_height; ++yy) {
+        set_canvas_pixel(canvas, bar_x, yy);
+    }
+    for(std::int32_t yy = thumb_top; yy < thumb_top + thumb_height; ++yy) {
+        set_canvas_pixel(canvas, bar_x + 1, yy);
+        set_canvas_pixel(canvas, bar_x + 2, yy);
     }
 }
 
@@ -1622,14 +1677,30 @@ bool GuiService::handle_submenu_input_host(SubmenuObject& submenu, InputKey key,
     if(type != InputType::Short && type != InputType::Repeat) return false;
     if(submenu.items.empty()) return false;
 
+    const std::uint32_t count = static_cast<std::uint32_t>(submenu.items.size());
+    const std::uint32_t items_on_screen = submenu.header.empty() ? 4 : 3;
     if(key == InputKey::Up) {
-        submenu.selected = submenu.selected == 0
-            ? static_cast<std::uint32_t>(submenu.items.size()) - 1
-            : submenu.selected - 1;
+        if(submenu.selected == 0) {
+            submenu.selected = count - 1;
+            submenu.window_position = count > items_on_screen ? count - items_on_screen : 0;
+        } else {
+            --submenu.selected;
+            if(submenu.selected < submenu.window_position) {
+                submenu.window_position = submenu.selected;
+            }
+        }
         return true;
     }
     if(key == InputKey::Down) {
-        submenu.selected = (submenu.selected + 1) % static_cast<std::uint32_t>(submenu.items.size());
+        if(submenu.selected + 1 >= count) {
+            submenu.selected = 0;
+            submenu.window_position = 0;
+        } else {
+            ++submenu.selected;
+            if(submenu.selected >= submenu.window_position + items_on_screen) {
+                submenu.window_position = submenu.selected - items_on_screen + 1;
+            }
+        }
         return true;
     }
     if(key == InputKey::Ok) {

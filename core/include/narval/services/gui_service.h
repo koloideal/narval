@@ -102,6 +102,7 @@ private:
         std::vector<SubmenuItem> items;
         std::string header;
         std::uint32_t selected = 0;
+        std::uint32_t window_position = 0;
     };
     struct WidgetElement {
         std::uint32_t kind = 0; // 1 rect, 2 frame, 3 string, 4 text_box, 5 button, 6 text_scroll, 7 icon
@@ -400,6 +401,8 @@ private:
 
     void push_active_view_draw();
     void draw_submenu_host(SubmenuObject& submenu);
+    void fill_rect_rounded(CanvasObject& canvas, std::int32_t x, std::int32_t y, std::uint32_t w, std::uint32_t h, std::uint32_t radius);
+    void draw_scrollbar(CanvasObject& canvas, std::uint32_t position, std::uint32_t count);
     bool handle_submenu_input_host(SubmenuObject& submenu, InputKey key, InputType type);
     std::shared_ptr<ViewDispatcherObject> active_dispatcher();
 
