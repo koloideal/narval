@@ -147,21 +147,12 @@ fun LibraryScreen(
                 fontSize = 24.sp,
             )
             Spacer(modifier = Modifier.weight(1f))
-            Text(
-                text = "${entries.size} apps",
-                color = FlipperGray,
-                fontFamily = mono,
-                fontSize = 12.sp,
-            )
             if (onOpenSettings != null) {
-                Spacer(modifier = Modifier.width(14.dp))
-                Text(
-                    text = "set",
+                PixelGear(
                     color = FlipperOrange,
-                    fontFamily = mono,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    modifier = Modifier.clickable { onOpenSettings() },
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clickable { onOpenSettings() },
                 )
             }
         }
@@ -571,5 +562,33 @@ fun ErrorScreen(message: String, onBack: () -> Unit) {
                 .clickable(onClick = onBack)
                 .padding(8.dp),
         )
+    }
+}
+
+/** Eight-tooth gear rasterized onto a pixel grid: filled cells are drawn as
+ *  squares, so it reads as pixel art at any size instead of a smooth vector. */
+@Composable
+private fun PixelGear(color: androidx.compose.ui.graphics.Color, modifier: Modifier = Modifier) {
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val grid = 16
+        val cell = size.width / grid
+        for (gy in 0 until grid) {
+            for (gx in 0 until grid) {
+                val dx = gx - grid / 2f + 0.5f
+                val dy = gy - grid / 2f + 0.5f
+                val r = kotlin.math.sqrt(dx * dx + dy * dy)
+                val angle = kotlin.math.atan2(dy, dx)
+                val tooth = kotlin.math.cos(4f * angle) > 0.55f && r in 3.8f..6.9f
+                val body = r <= 5.1f
+                val hole = r <= 1.9f
+                if ((body || tooth) && !hole) {
+                    drawRect(
+                        color = color,
+                        topLeft = androidx.compose.ui.geometry.Offset(gx * cell, gy * cell),
+                        size = androidx.compose.ui.geometry.Size(cell + 0.5f, cell + 0.5f),
+                    )
+                }
+            }
+        }
     }
 }
