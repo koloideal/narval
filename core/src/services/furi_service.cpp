@@ -25,6 +25,9 @@ FuriService::FuriService(HandleTable& handles, GuestHeap& heap, GuestWorkQueue& 
 
 Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
     const std::pair<const char*, Result<void> (FuriService::*)(ApiInvocation&)> handlers[] = {
+        {"furi_thread_set_priority", &FuriService::accept_noop},
+        {"furi_thread_get_priority", &FuriService::return_zero},
+        {"furi_hal_rtc_is_flag_set", &FuriService::return_zero},
         {"furi_mutex_alloc", &FuriService::mutex_alloc},
         {"furi_mutex_free", &FuriService::mutex_free},
         {"furi_mutex_acquire", &FuriService::mutex_acquire},
@@ -225,6 +228,18 @@ std::vector<FuriTimerExpiry> FuriService::collect_expired_timers() {
         }
     });
     return expired;
+}
+
+Result<void> FuriService::accept_noop(ApiInvocation& invocation) {
+    // Advisory operations the runtime accepts without modeling: thread
+    // priorities are scheduling hints in a single-app cooperative runtime.
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::return_zero(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
 }
 
 Result<void> FuriService::mutex_alloc(ApiInvocation& invocation) {

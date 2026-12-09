@@ -274,6 +274,52 @@ tap (press + release через два слайса); удержание мод�
 4. Storage API должен моделировать файлы/директории и ошибки уровня Flipper, а не напрямую торчать
    host errno наружу.
 
+### 4.5.1 Embedded assets и app-scoped пути (подтверждено corpus validation)
+
+1. `.fapassets` ELF-секция — упакованный архив (magic 0x4F4C5A44, version 1):
+   u32-счётчики dirs/files, signature blob, затем length-prefixed записи.
+   Лоадер обязан распаковывать в `<vfs>/ext/apps_assets/<appid>/` при load,
+   как firmware application_assets.c. Appid — имя fap-файла без расширения
+   (firmware: path_extract_filename_no_ext), fallback — lowercased manifest name.
+2. Пути в архиве length-prefixed, но обычно NUL-терминированы ВНУТРИ length —
+   trailing NUL снимается явно перед использованием. Раньше это «работало»
+   только потому что host file API обрезает по NUL — случайная корректность.
+3. Пути архива — attacker-controlled: absolute, embedded NUL (кроме trailing),
+   dot-dot компоненты отвергаются, не нормализуются. Иначе запись вне jail.
+4. `/assets/x` → `/ext/apps_assets/<appid>/x`, `/data/x` → `/ext/apps_data/<appid>/x`
+   (с auto-mkdir), реализовано в VirtualFilesystem::resolve — единая точка,
+   через которую идут ВСЕ storage-операции, как firmware storage_process_alias.
+5. flipper_format_read_string сканирует lines за prefix `key:`, значение после
+   colon+один байт (space) — файл celebrity документирует это в комментарии.
+
+### 4.5.2 Toolbox streams и saved_struct
+
+1. Toolbox Stream API (stream_*/file_stream_*/string_stream) НЕ то же самое,
+   что furi_stream_buffer_* (RTOS stream buffers). Первое — файловая/строковая
+   абстракция из lib/toolbox/stream, второе — IPC-примитив. Обе семьи нужны.
+2. Narval-backed streams: in-memory buffer + position, file-backed синкается
+   при open (read content) и close/free (flush dirty). Покрывает реальные
+   паттерны (конфиги, save-файлы). stream_read_line включает \n в результат,
+   пропускает \r — точь-в-точь firmware.
+3. saved_struct framing: u8 magic, u8 version, u8 flags, u8 pad, u32 timestamp,
+   потом сырые байты структуры. Self-consistent — приложения читают только
+   своё.
+
+### 4.5.3 Compatibility measurement discipline
+
+1. Import-level scan (tools/corpus_compat.py) — necessary but not sufficient:
+   loadable != runs. Behavioral scan (run + framebuffer ink check) — truth.
+   На 2025-12: 134/1010 loadable, из Games sample 20/30 renders, 6 crash,
+   4 blank. Crash-сигнатуры: unmapped memory read (stubbed import вернул
+   мусор вместо handle), memory fault в guest.
+2. Lenient-режим стабит missing imports no-op'ами — возврат 0 там, где ждут
+   handle, убивает приложение позже и глубже. Диагностика: сначала
+   `narval info <fap> --json` и смотреть missing_symbols.
+3. Известные нереализованные кластеры по убыванию impact: byte_input/
+   number_input/text_input validator (input widgets, ~60 apps), hardware
+   empty backends (subghz_devices/nfc/bt — по политике 4.6 обязаны быть
+   корректными пустыми backend'ами), bit_buffer (protocol apps).
+
 ### 4.6 Hardware
 
 1. Не моделируем аппаратное отсутствие NFC/Sub-GHz/IR как ошибку инициализации: на реальном Flipper

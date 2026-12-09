@@ -227,6 +227,10 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"canvas_draw_icon", &GuiService::canvas_draw_icon},
         {"canvas_clear", &GuiService::canvas_clear},
         {"canvas_commit", &GuiService::canvas_commit},
+        {"gui_direct_draw_acquire", &GuiService::direct_draw_acquire},
+        {"gui_direct_draw_release", &GuiService::direct_draw_release},
+        {"gui_add_framebuffer_callback", &GuiService::accept_noop_void},
+        {"gui_remove_framebuffer_callback", &GuiService::accept_noop_void},
         {"canvas_width", &GuiService::canvas_width},
         {"canvas_height", &GuiService::canvas_height},
         {"canvas_current_font_height", &GuiService::canvas_current_font_height},
@@ -943,6 +947,33 @@ Result<void> GuiService::canvas_clear(ApiInvocation& invocation) {
 }
 
 Result<void> GuiService::canvas_commit(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::direct_draw_acquire(ApiInvocation& invocation) {
+    // Firmware hands the app the compositor's own canvas; narval's model is
+    // single-app, so a fresh canvas bound to the compositor framebuffer is
+    // the same object in practice. Arduboy ports draw through it raw.
+    auto canvas = std::make_shared<CanvasObject>();
+    canvas->framebuffer = &framebuffer_;
+    canvas->color = 1;
+    const std::uint32_t handle = handles_->insert(canvas);
+    direct_draw_handle_ = handle;
+    invocation.set_result_u32(handle);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::direct_draw_release(ApiInvocation& invocation) {
+    if(direct_draw_handle_ != 0) {
+        handles_->remove(direct_draw_handle_);
+        direct_draw_handle_ = 0;
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::accept_noop_void(ApiInvocation& invocation) {
     invocation.set_result_u32(0);
     return Result<void>::success();
 }

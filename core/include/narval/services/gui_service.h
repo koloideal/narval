@@ -373,6 +373,9 @@ private:
     Result<void> view_dispatcher_set_tick_event_callback(ApiInvocation& invocation);
     Result<void> canvas_clear(ApiInvocation& invocation);
     Result<void> canvas_commit(ApiInvocation& invocation);
+    Result<void> direct_draw_acquire(ApiInvocation& invocation);
+    Result<void> direct_draw_release(ApiInvocation& invocation);
+    Result<void> accept_noop_void(ApiInvocation& invocation);
     Result<void> canvas_width(ApiInvocation& invocation);
     Result<void> canvas_height(ApiInvocation& invocation);
     Result<void> canvas_current_font_height(ApiInvocation& invocation);
@@ -425,6 +428,7 @@ private:
     std::vector<std::shared_ptr<CallbackResult>> pending_navigation_results_;
     std::uint32_t attached_dispatcher_ = 0;
     MonoFramebuffer framebuffer_;
+    std::uint32_t direct_draw_handle_ = 0;
     std::uint32_t canvas_handle_ = 0;
     std::uint32_t input_sequence_ = 0;
     std::uint32_t active_input_viewport_ = 0;

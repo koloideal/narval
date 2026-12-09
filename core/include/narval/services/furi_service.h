@@ -168,6 +168,8 @@ private:
     static constexpr std::uint32_t status_resource = static_cast<std::uint32_t>(-3);
     static constexpr std::uint32_t status_parameter = static_cast<std::uint32_t>(-4);
 
+    Result<void> accept_noop(ApiInvocation& invocation);
+    Result<void> return_zero(ApiInvocation& invocation);
     Result<void> mutex_alloc(ApiInvocation& invocation);
     Result<void> mutex_free(ApiInvocation& invocation);
     Result<void> mutex_acquire(ApiInvocation& invocation);
