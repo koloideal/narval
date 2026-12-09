@@ -431,6 +431,22 @@ int command_run(const std::string& path, bool trace) {
 
             host->advance_time(10);
 
+            while(auto transmission = host->poll_ir_transmission()) {
+                std::uint64_t total_us = 0;
+                for(std::uint32_t d : transmission->durations) total_us += d;
+                std::cout << "ir-tx: freq=" << transmission->frequency
+                          << " edges=" << transmission->durations.size()
+                          << " total_us=" << total_us
+                          << " start=" << (transmission->start_from_mark ? "mark" : "space");
+                if(!transmission->durations.empty()) {
+                    std::cout << " first=";
+                    for(std::size_t i = 0; i < std::min<std::size_t>(transmission->durations.size(), 6); ++i) {
+                        std::cout << transmission->durations[i] << " ";
+                    }
+                }
+                std::cout << '\n';
+            }
+
             if(host->finished()) {
                 std::cout << "finished, total instructions=" << total_instructions << '\n';
                 if(const char* framebuffer_out = std::getenv("NARVAL_FB_OUT")) {

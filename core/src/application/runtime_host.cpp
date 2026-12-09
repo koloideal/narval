@@ -8,6 +8,7 @@
 #include <narval/services/gui_service.h>
 #include <narval/services/input_hardware_service.h>
 #include <narval/services/libc_service.h>
+#include <narval/services/infrared_service.h>
 #include <narval/services/notification_service.h>
 #include <narval/services/storage_service.h>
 #include <narval/storage/virtual_filesystem.h>
@@ -265,6 +266,7 @@ struct RuntimeHost::Impl {
     std::unique_ptr<FuriService> furi;
     std::unique_ptr<GuiService> gui;
     std::unique_ptr<NotificationService> notification;
+    std::unique_ptr<InfraredService> infrared;
     std::unique_ptr<VirtualFilesystem> vfs;
     std::unique_ptr<StorageService> storage;
     std::unique_ptr<GuestInvoker> sync_invoker;
@@ -433,6 +435,9 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
     if(!storage_registered) return storage_registered;
 
     impl_->notification = std::make_unique<NotificationService>();
+    impl_->infrared = std::make_unique<InfraredService>(impl_->work_queue, impl_->session->heap());
+    auto infrared_registered = impl_->infrared->register_handlers(impl_->dispatcher);
+    if(!infrared_registered) return infrared_registered;
     auto notification_registered = impl_->notification->register_handlers(impl_->dispatcher);
     if(!notification_registered) return notification_registered;
 
@@ -441,6 +446,7 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
         static_cast<HostSyncInvoker*>(impl_->sync_invoker.get())->session = impl_->session.get();
     }
     impl_->gui->set_guest_invoker(impl_->sync_invoker.get());
+    impl_->infrared->set_guest_invoker(impl_->sync_invoker.get());
 
     // Nested callbacks that block inside api calls resolve their waits through
     // the same satisfaction chain as the main context.
@@ -708,6 +714,11 @@ bool RuntimeHost::loaded() const {
 std::optional<NotificationEffect> RuntimeHost::poll_notification_effect() {
     if(!impl_->notification) return std::nullopt;
     return impl_->notification->poll_effect();
+}
+
+std::optional<IrTransmission> RuntimeHost::poll_ir_transmission() {
+    if(!impl_ || !impl_->infrared) return std::nullopt;
+    return impl_->infrared->poll_transmission();
 }
 
 bool RuntimeHost::finished() const {

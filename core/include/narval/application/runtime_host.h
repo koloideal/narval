@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <memory>
 #include <narval/api/api_catalog.h>
+#include <narval/services/infrared_service.h>
 #include <narval/services/notification_service.h>
 #include <narval/api/api_dispatcher.h>
 #include <narval/application/fap_image_loader.h>
@@ -62,6 +63,7 @@ public:
     // Drains one pending vibration/sound effect produced by guest notification
     // sequences, for host adapters with real feedback hardware.
     std::optional<NotificationEffect> poll_notification_effect();
+    std::optional<IrTransmission> poll_ir_transmission();
 
     bool loaded() const;
     bool finished() const;

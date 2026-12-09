@@ -61,6 +61,7 @@ add_library(narval_core
     core/src/services/u8g2_font.cpp
     core/src/storage/virtual_filesystem.cpp
     core/src/services/notification_service.cpp
+    core/src/services/infrared_service.cpp
     core/src/services/service_registry.cpp
 )
 
@@ -104,6 +105,7 @@ if(BUILD_TESTING)
         tests/test_fast_relocations.cpp
         tests/test_guest_heap.cpp
         tests/test_guest_memory.cpp
+        tests/test_infrared_service.cpp
         tests/test_scheduler.cpp
         tests/test_unicorn_cpu_engine.cpp
     )

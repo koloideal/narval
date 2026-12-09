@@ -23,6 +23,11 @@ std::vector<std::string> ApiDispatcher::handler_names() const {
     return names;
 }
 
+const ApiHandler* ApiDispatcher::handler_for(const std::string& name) const {
+    const auto it = handlers_.find(name);
+    return it == handlers_.end() ? nullptr : &it->second;
+}
+
 void ApiDispatcher::set_fallback_handler(ApiHandler handler) {
     fallback_ = std::move(handler);
 }
