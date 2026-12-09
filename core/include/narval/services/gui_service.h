@@ -283,6 +283,8 @@ private:
     Result<void> variable_item_list_reset(ApiInvocation& invocation);
     Result<void> variable_item_list_get_view(ApiInvocation& invocation);
     Result<void> variable_item_list_add(ApiInvocation& invocation);
+    Result<void> variable_item_list_get_selected_item_index(ApiInvocation& invocation);
+    Result<void> canvas_set_bitmap_mode(ApiInvocation& invocation);
     Result<void> variable_item_list_set_enter_callback(ApiInvocation& invocation);
     Result<void> variable_item_set_current_value_index(ApiInvocation& invocation);
     Result<void> variable_item_get_current_value_index(ApiInvocation& invocation);

@@ -40,6 +40,26 @@ Error assets_error(const std::string& message) {
     return Error::make(ErrorCode::InvalidFormat, "fap assets: " + message);
 }
 
+// Archive path entries are length-prefixed but frequently carry a trailing
+// NUL terminator inside that length — firmware consumers never notice because
+// they treat the bytes as a cstring. The terminator is stripped here so the
+// path semantics are explicit instead of accidental.
+std::string normalized_entry_path(std::string relative) {
+    if(!relative.empty() && relative.back() == '\0') relative.pop_back();
+    return relative;
+}
+
+// Anything absolute or escaping upward would write outside the per-app jail,
+// so those entries are rejected rather than normalized into compliance.
+bool path_safe(const std::string& relative) {
+    if(relative.empty() || relative.front() == '/' || relative.front() == '\\') return false;
+    if(relative.find('\0') != std::string::npos) return false;
+    for(const auto& component : std::filesystem::path{relative}) {
+        if(component.string() == "..") return false;
+    }
+    return true;
+}
+
 } // namespace
 
 Result<bool> extract_fap_assets(
@@ -88,7 +108,11 @@ Result<bool> extract_fap_assets(
         if(!reader.u32(length) || length == 0 || length > 1024 || !reader.blob(path_bytes, length)) {
             return Result<bool>::failure(assets_error("truncated directory entry"));
         }
-        const std::string relative{reinterpret_cast<const char*>(path_bytes.data()), length};
+        const std::string relative = normalized_entry_path(
+            std::string{reinterpret_cast<const char*>(path_bytes.data()), length});
+        if(!path_safe(relative)) {
+            return Result<bool>::failure(assets_error("unsafe directory path"));
+        }
         std::filesystem::create_directories(base / relative, error);
         if(error) {
             return Result<bool>::failure(assets_error("cannot create dir: " + relative));
@@ -106,7 +130,11 @@ Result<bool> extract_fap_assets(
         if(!reader.u32(data_length) || !reader.blob(file_data, data_length)) {
             return Result<bool>::failure(assets_error("truncated file data"));
         }
-        const std::string relative{reinterpret_cast<const char*>(path_bytes.data()), path_length};
+        const std::string relative = normalized_entry_path(
+            std::string{reinterpret_cast<const char*>(path_bytes.data()), path_length});
+        if(!path_safe(relative)) {
+            return Result<bool>::failure(assets_error("unsafe file path"));
+        }
         const std::filesystem::path target = base / relative;
         std::filesystem::create_directories(target.parent_path(), error);
         std::ofstream stream(target, std::ios::binary | std::ios::trunc);

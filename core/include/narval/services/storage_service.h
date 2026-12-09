@@ -99,6 +99,45 @@ private:
     std::uint32_t next_file_handle_ = 1;
     std::map<std::uint32_t, std::shared_ptr<DirObject>> dir_entries_;
 
+    // Toolbox Stream API backing: whole content lives in memory, file-backed
+    // streams sync with the host file at open and flush on close/free. Apps
+    // use streams for configs and small data files, so buffering is faithful
+    // enough — and it makes read/write/seek semantics exact.
+    struct StreamObject {
+        std::vector<std::byte> buffer;
+        std::size_t position = 0;
+        bool writable = false;
+        bool dirty = false;
+        bool open = false;
+        std::filesystem::path backing_file;
+        std::uint32_t error = 0;
+    };
+
+    Result<void> stream_free(ApiInvocation& invocation);
+    Result<void> stream_clean(ApiInvocation& invocation);
+    Result<void> stream_eof(ApiInvocation& invocation);
+    Result<void> stream_seek(ApiInvocation& invocation);
+    Result<void> stream_tell(ApiInvocation& invocation);
+    Result<void> stream_size(ApiInvocation& invocation);
+    Result<void> stream_write(ApiInvocation& invocation);
+    Result<void> stream_read(ApiInvocation& invocation);
+    Result<void> stream_read_line(ApiInvocation& invocation);
+    Result<void> stream_rewind(ApiInvocation& invocation);
+    Result<void> stream_write_char(ApiInvocation& invocation);
+    Result<void> stream_write_cstring(ApiInvocation& invocation);
+    Result<void> stream_copy(ApiInvocation& invocation);
+    Result<void> file_stream_alloc(ApiInvocation& invocation);
+    Result<void> file_stream_open(ApiInvocation& invocation);
+    Result<void> file_stream_close(ApiInvocation& invocation);
+    Result<void> file_stream_get_error(ApiInvocation& invocation);
+    Result<void> string_stream_alloc(ApiInvocation& invocation);
+    Result<void> saved_struct_load(ApiInvocation& invocation);
+    Result<void> saved_struct_save(ApiInvocation& invocation);
+    Result<void> buffered_file_stream_alloc(ApiInvocation& invocation);
+
+    Result<std::shared_ptr<StreamObject>> stream_from(ApiInvocation& invocation, std::size_t index = 0);
+    void stream_flush(const std::shared_ptr<StreamObject>& stream);
+
     struct FlipperFormatObject {
         std::vector<std::string> lines;
         std::string path;

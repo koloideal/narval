@@ -69,6 +69,27 @@ Result<void> StorageService::register_handlers(ApiDispatcher& dispatcher) {
         {"storage_common_exists", &StorageService::common_exists},
         {"storage_common_copy", &StorageService::common_copy},
         {"storage_common_resolve_path_and_ensure_app_directory", &StorageService::common_resolve_app_directory},
+        {"stream_free", &StorageService::stream_free},
+        {"stream_clean", &StorageService::stream_clean},
+        {"stream_eof", &StorageService::stream_eof},
+        {"stream_seek", &StorageService::stream_seek},
+        {"stream_tell", &StorageService::stream_tell},
+        {"stream_size", &StorageService::stream_size},
+        {"stream_write", &StorageService::stream_write},
+        {"stream_read", &StorageService::stream_read},
+        {"stream_read_line", &StorageService::stream_read_line},
+        {"stream_rewind", &StorageService::stream_rewind},
+        {"stream_write_char", &StorageService::stream_write_char},
+        {"stream_write_cstring", &StorageService::stream_write_cstring},
+        {"stream_copy", &StorageService::stream_copy},
+        {"file_stream_alloc", &StorageService::file_stream_alloc},
+        {"file_stream_open", &StorageService::file_stream_open},
+        {"file_stream_close", &StorageService::file_stream_close},
+        {"file_stream_get_error", &StorageService::file_stream_get_error},
+        {"string_stream_alloc", &StorageService::string_stream_alloc},
+        {"buffered_file_stream_alloc", &StorageService::file_stream_alloc},
+        {"saved_struct_load", &StorageService::saved_struct_load},
+        {"saved_struct_save", &StorageService::saved_struct_save},
         {"storage_error_get_desc", &StorageService::error_get_desc},
         {"flipper_format_file_alloc", &StorageService::flipper_format_file_alloc},
         {"flipper_format_alloc", &StorageService::flipper_format_file_alloc},
@@ -1068,6 +1089,392 @@ Result<void> StorageService::file_info_is_dir(ApiInvocation& invocation) {
 
 Result<void> StorageService::flipper_format_read_hex(ApiInvocation& invocation) {
     invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+
+// ---- toolbox Stream API -------------------------------------------------
+
+Result<std::shared_ptr<StorageService::StreamObject>> StorageService::stream_from(ApiInvocation& invocation, std::size_t index) {
+    auto handle = arg(invocation, index);
+    if(!handle) return Result<std::shared_ptr<StreamObject>>::failure(handle.error());
+    auto object = handles_->get<StreamObject>(handle.value());
+    if(object == nullptr) {
+        return Result<std::shared_ptr<StreamObject>>::failure(Error::make(
+            ErrorCode::InvalidArgument, "invalid stream handle"));
+    }
+    return Result<std::shared_ptr<StreamObject>>::success(object);
+}
+
+void StorageService::stream_flush(const std::shared_ptr<StreamObject>& stream) {
+    if(!stream->dirty || !stream->writable || stream->backing_file.empty()) return;
+    std::error_code error;
+    std::filesystem::create_directories(stream->backing_file.parent_path(), error);
+    std::ofstream out(stream->backing_file, std::ios::binary | std::ios::trunc);
+    if(out) {
+        out.write(reinterpret_cast<const char*>(stream->buffer.data()),
+            static_cast<std::streamsize>(stream->buffer.size()));
+    }
+    stream->dirty = false;
+}
+
+Result<void> StorageService::stream_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto object = handles_->get<StreamObject>(handle.value());
+    if(object) stream_flush(object);
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::stream_clean(ApiInvocation& invocation) {
+    auto stream = stream_from(invocation);
+    if(!stream) return Result<void>::failure(stream.error());
+    stream.value()->buffer.clear();
+    stream.value()->position = 0;
+    stream.value()->dirty = stream.value()->writable;
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::stream_eof(ApiInvocation& invocation) {
+    auto stream = stream_from(invocation);
+    if(!stream) return Result<void>::failure(stream.error());
+    invocation.set_result_u32(stream.value()->position >= stream.value()->buffer.size() ? 1 : 0);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::stream_seek(ApiInvocation& invocation) {
+    // offset_type: 0 from start, 1 from current, 2 from end (StreamOffset).
+    auto stream = stream_from(invocation);
+    if(!stream) return Result<void>::failure(stream.error());
+    auto offset = arg(invocation, 1);
+    auto type = arg(invocation, 2);
+    if(!offset || !type) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "seek args"));
+    const std::int64_t off = static_cast<std::int32_t>(offset.value());
+    const auto& buffer = stream.value()->buffer;
+    std::int64_t base = 0;
+    if(type.value() == 1) base = static_cast<std::int64_t>(stream.value()->position);
+    else if(type.value() == 2) base = static_cast<std::int64_t>(buffer.size());
+    const std::int64_t target = base + off;
+    if(target < 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    stream.value()->position = static_cast<std::size_t>(target);
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::stream_tell(ApiInvocation& invocation) {
+    auto stream = stream_from(invocation);
+    if(!stream) return Result<void>::failure(stream.error());
+    invocation.set_result_u32(static_cast<std::uint32_t>(stream.value()->position));
+    return Result<void>::success();
+}
+
+Result<void> StorageService::stream_size(ApiInvocation& invocation) {
+    auto stream = stream_from(invocation);
+    if(!stream) return Result<void>::failure(stream.error());
+    invocation.set_result_u32(static_cast<std::uint32_t>(stream.value()->buffer.size()));
+    return Result<void>::success();
+}
+
+Result<void> StorageService::stream_write(ApiInvocation& invocation) {
+    auto stream = stream_from(invocation);
+    if(!stream) return Result<void>::failure(stream.error());
+    auto data_ptr = arg(invocation, 1);
+    auto size = arg(invocation, 2);
+    if(!data_ptr || !size) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "write args"));
+    auto bytes = invocation.memory().read(GuestPtr{data_ptr.value()}, size.value());
+    if(!bytes) return Result<void>::failure(bytes.error());
+    auto* object = stream.value().get();
+    const std::size_t end = object->position + bytes.value().size();
+    if(end > object->buffer.size()) object->buffer.resize(end);
+    std::copy(bytes.value().begin(), bytes.value().end(), object->buffer.begin() + static_cast<std::ptrdiff_t>(object->position));
+    object->position = end;
+    object->dirty = object->writable;
+    invocation.set_result_u32(static_cast<std::uint32_t>(bytes.value().size()));
+    return Result<void>::success();
+}
+
+Result<void> StorageService::stream_read(ApiInvocation& invocation) {
+    auto stream = stream_from(invocation);
+    if(!stream) return Result<void>::failure(stream.error());
+    auto data_ptr = arg(invocation, 1);
+    auto count = arg(invocation, 2);
+    if(!data_ptr || !count) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "read args"));
+    auto* object = stream.value().get();
+    const std::size_t available = object->position < object->buffer.size()
+        ? object->buffer.size() - object->position : 0;
+    const std::size_t to_read = std::min<std::size_t>(count.value(), available);
+    if(to_read > 0) {
+        auto written = invocation.memory().write(
+            GuestPtr{data_ptr.value()},
+            std::span<const std::byte>(object->buffer.data() + object->position, to_read));
+        if(!written) return Result<void>::failure(written.error());
+    }
+    object->position += to_read;
+    invocation.set_result_u32(static_cast<std::uint32_t>(to_read));
+    return Result<void>::success();
+}
+
+Result<void> StorageService::stream_read_line(ApiInvocation& invocation) {
+    // Firmware reads through skipping \r and stops after consuming the \n
+    // itself — the newline is included in the result string.
+    auto stream = stream_from(invocation);
+    if(!stream) return Result<void>::failure(stream.error());
+    auto string_handle = arg(invocation, 1);
+    if(!string_handle) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "read line args"));
+    auto* object = stream.value().get();
+    std::string line;
+    bool hit_newline = false;
+    while(object->position < object->buffer.size()) {
+        const char c = static_cast<char>(object->buffer[object->position]);
+        object->position += 1;
+        if(c == '\r') continue;
+        line.push_back(c);
+        if(c == '\n') {
+            hit_newline = true;
+            break;
+        }
+    }
+    if(line.empty() && !hit_newline) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    bool written = false;
+    if(string_writer_) {
+        written = string_writer_(string_handle.value(), line, invocation.memory());
+    }
+    invocation.set_result_u32(written ? 1 : 0);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::stream_rewind(ApiInvocation& invocation) {
+    auto stream = stream_from(invocation);
+    if(!stream) return Result<void>::failure(stream.error());
+    stream.value()->position = 0;
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::stream_write_char(ApiInvocation& invocation) {
+    auto stream = stream_from(invocation);
+    if(!stream) return Result<void>::failure(stream.error());
+    auto c = arg(invocation, 1);
+    if(!c) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "write char args"));
+    auto* object = stream.value().get();
+    const std::size_t end = object->position + 1;
+    if(end > object->buffer.size()) object->buffer.resize(end);
+    object->buffer[object->position] = static_cast<std::byte>(c.value() & 0xff);
+    object->position = end;
+    object->dirty = object->writable;
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::stream_write_cstring(ApiInvocation& invocation) {
+    auto stream = stream_from(invocation);
+    if(!stream) return Result<void>::failure(stream.error());
+    auto str_ptr = arg(invocation, 1);
+    if(!str_ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "write cstring args"));
+    auto text = read_guest_cstring(invocation.memory(), GuestPtr{str_ptr.value()});
+    if(!text) return Result<void>::failure(text.error());
+    auto* object = stream.value().get();
+    const std::size_t end = object->position + text.value().size();
+    if(end > object->buffer.size()) object->buffer.resize(end);
+    for(std::size_t i = 0; i < text.value().size(); ++i) {
+        object->buffer[object->position + i] = static_cast<std::byte>(text.value()[i]);
+    }
+    object->position = end;
+    object->dirty = object->writable;
+    invocation.set_result_u32(static_cast<std::uint32_t>(text.value().size()));
+    return Result<void>::success();
+}
+
+Result<void> StorageService::stream_copy(ApiInvocation& invocation) {
+    auto from = stream_from(invocation, 0);
+    auto to = stream_from(invocation, 1);
+    if(!from) return Result<void>::failure(from.error());
+    if(!to) return Result<void>::failure(to.error());
+    auto size = arg(invocation, 2);
+    if(!size) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "copy args"));
+    auto* source = from.value().get();
+    auto* target = to.value().get();
+    const std::size_t available = source->position < source->buffer.size()
+        ? source->buffer.size() - source->position : 0;
+    const std::size_t count = std::min<std::size_t>(size.value(), available);
+    const std::size_t end = target->position + count;
+    if(end > target->buffer.size()) target->buffer.resize(end);
+    std::copy(source->buffer.begin() + static_cast<std::ptrdiff_t>(source->position),
+        source->buffer.begin() + static_cast<std::ptrdiff_t>(source->position + count),
+        target->buffer.begin() + static_cast<std::ptrdiff_t>(target->position));
+    source->position += count;
+    target->position = end;
+    target->dirty = target->writable;
+    invocation.set_result_u32(static_cast<std::uint32_t>(count));
+    return Result<void>::success();
+}
+
+Result<void> StorageService::file_stream_alloc(ApiInvocation& invocation) {
+    auto object = std::make_shared<StreamObject>();
+    invocation.set_result_u32(handles_->insert(object));
+    return Result<void>::success();
+}
+
+Result<void> StorageService::string_stream_alloc(ApiInvocation& invocation) {
+    auto object = std::make_shared<StreamObject>();
+    object->writable = true;
+    object->open = true;
+    invocation.set_result_u32(handles_->insert(object));
+    return Result<void>::success();
+}
+
+Result<void> StorageService::file_stream_open(ApiInvocation& invocation) {
+    auto stream = stream_from(invocation, 0);
+    if(!stream) return Result<void>::failure(stream.error());
+    auto path_ptr = arg(invocation, 1);
+    auto access = arg(invocation, 2);
+    auto open_mode = arg(invocation, 3);
+    if(!path_ptr || !access || !open_mode) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "file stream open args"));
+    }
+    auto path = read_guest_cstring(invocation.memory(), GuestPtr{path_ptr.value()});
+    if(!path) return Result<void>::failure(path.error());
+    auto resolved = vfs_->resolve(path.value());
+    auto* object = stream.value().get();
+    if(!resolved) {
+        object->error = fse_invalid_parameter;
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+
+    const bool want_write = (access.value() & fsam_write) != 0;
+    const bool exists = std::filesystem::exists(resolved.value());
+    // FSOM: 0 open existing, 2 open always, 4 append, 8 create new, 16 create always.
+    bool load_content = exists;
+    if(open_mode.value() == 16) load_content = false;               // create always truncates
+    if(open_mode.value() == 8 && exists) {                          // create new must not exist
+        object->error = fse_exist;
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    if(open_mode.value() == 0 && !exists) {                         // open existing must exist
+        object->error = fse_not_exist;
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+
+    object->buffer.clear();
+    if(load_content) {
+        std::ifstream in(resolved.value(), std::ios::binary);
+        if(in) {
+            in.seekg(0, std::ios::end);
+            const auto length = in.tellg();
+            in.seekg(0, std::ios::beg);
+            object->buffer.resize(static_cast<std::size_t>(length));
+            in.read(reinterpret_cast<char*>(object->buffer.data()), length);
+        }
+    }
+    object->backing_file = resolved.value();
+    object->writable = want_write;
+    object->open = true;
+    object->dirty = false;
+    object->position = (open_mode.value() == 4) ? object->buffer.size() : 0;
+    object->error = 0;
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::file_stream_close(ApiInvocation& invocation) {
+    auto stream = stream_from(invocation);
+    if(!stream) return Result<void>::failure(stream.error());
+    stream_flush(stream.value());
+    stream.value()->open = false;
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::file_stream_get_error(ApiInvocation& invocation) {
+    auto stream = stream_from(invocation);
+    if(!stream) return Result<void>::failure(stream.error());
+    invocation.set_result_u32(stream.value()->error);
+    return Result<void>::success();
+}
+
+
+
+
+// ---- saved_struct --------------------------------------------------------
+// Firmware framing: u8 magic, u8 version, u8 flags, u8 padding, u32 unix
+// timestamp, then the raw struct bytes. The format is self-consistent — apps
+// only ever read back what they wrote themselves.
+
+Result<void> StorageService::saved_struct_load(ApiInvocation& invocation) {
+    auto path_ptr = arg(invocation, 0);
+    auto data_ptr = arg(invocation, 1);
+    auto size = arg(invocation, 2);
+    auto magic = arg(invocation, 3);
+    auto version = arg(invocation, 4);
+    if(!path_ptr || !data_ptr || !size || !magic || !version) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "saved struct load args"));
+    }
+    auto path = read_guest_cstring(invocation.memory(), GuestPtr{path_ptr.value()});
+    if(!path) return Result<void>::failure(path.error());
+    auto resolved = vfs_->resolve(path.value());
+    bool ok = false;
+    if(resolved && std::filesystem::exists(resolved.value())) {
+        std::ifstream in(resolved.value(), std::ios::binary);
+        std::vector<char> content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const std::size_t header_size = 8;
+        if(content.size() == header_size + size.value() &&
+           static_cast<std::uint8_t>(content[0]) == (magic.value() & 0xff) &&
+           static_cast<std::uint8_t>(content[1]) == (version.value() & 0xff)) {
+            std::vector<std::byte> payload(size.value());
+            for(std::size_t i = 0; i < size.value(); ++i) {
+                payload[i] = static_cast<std::byte>(content[header_size + i]);
+            }
+            ok = invocation.memory().write(GuestPtr{data_ptr.value()}, std::span<const std::byte>(payload)).has_value();
+        }
+    }
+    invocation.set_result_u32(ok ? 1 : 0);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::saved_struct_save(ApiInvocation& invocation) {
+    auto path_ptr = arg(invocation, 0);
+    auto data_ptr = arg(invocation, 1);
+    auto size = arg(invocation, 2);
+    auto magic = arg(invocation, 3);
+    auto version = arg(invocation, 4);
+    if(!path_ptr || !data_ptr || !size || !magic || !version) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "saved struct save args"));
+    }
+    auto path = read_guest_cstring(invocation.memory(), GuestPtr{path_ptr.value()});
+    if(!path) return Result<void>::failure(path.error());
+    auto resolved = vfs_->resolve(path.value());
+    if(!resolved) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto payload = invocation.memory().read(GuestPtr{data_ptr.value()}, size.value());
+    if(!payload) return Result<void>::failure(payload.error());
+    std::error_code error;
+    std::filesystem::create_directories(resolved.value().parent_path(), error);
+    std::ofstream out(resolved.value(), std::ios::binary | std::ios::trunc);
+    if(out) {
+        const char header[8] = {
+            static_cast<char>(magic.value() & 0xff),
+            static_cast<char>(version.value() & 0xff),
+            0, 0, 0, 0, 0, 0,
+        };
+        out.write(header, sizeof(header));
+        out.write(reinterpret_cast<const char*>(payload.value().data()),
+            static_cast<std::streamsize>(payload.value().size()));
+    }
+    invocation.set_result_u32(out ? 1 : 0);
     return Result<void>::success();
 }
 

@@ -83,6 +83,11 @@ private:
         std::uint32_t type = 0;
         bool locked = false;
     };
+
+    struct SemaphoreObject {
+        std::uint32_t max_count = 1;
+        std::uint32_t count = 0;
+    };
     struct MessageQueueObject {
         std::uint32_t capacity = 0;
         std::uint32_t message_size = 0;
@@ -167,6 +172,11 @@ private:
     Result<void> mutex_free(ApiInvocation& invocation);
     Result<void> mutex_acquire(ApiInvocation& invocation);
     Result<void> mutex_release(ApiInvocation& invocation);
+    Result<void> semaphore_alloc(ApiInvocation& invocation);
+    Result<void> semaphore_free(ApiInvocation& invocation);
+    Result<void> semaphore_acquire(ApiInvocation& invocation);
+    Result<void> semaphore_release(ApiInvocation& invocation);
+    Result<void> semaphore_get_count(ApiInvocation& invocation);
     Result<void> queue_alloc(ApiInvocation& invocation);
     Result<void> queue_free(ApiInvocation& invocation);
     Result<void> queue_put(ApiInvocation& invocation);

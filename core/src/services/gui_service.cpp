@@ -154,6 +154,8 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"variable_item_list_reset", &GuiService::variable_item_list_reset},
         {"variable_item_list_get_view", &GuiService::variable_item_list_get_view},
         {"variable_item_list_add", &GuiService::variable_item_list_add},
+        {"variable_item_list_get_selected_item_index", &GuiService::variable_item_list_get_selected_item_index},
+        {"canvas_set_bitmap_mode", &GuiService::canvas_set_bitmap_mode},
         {"variable_item_list_set_enter_callback", &GuiService::variable_item_list_set_enter_callback},
         {"variable_item_set_current_value_index", &GuiService::variable_item_set_current_value_index},
         {"variable_item_get_current_value_index", &GuiService::variable_item_get_current_value_index},
@@ -2403,6 +2405,23 @@ Result<void> GuiService::variable_item_list_add(ApiInvocation& invocation) {
     item->item_handle = item_handle;
     list->items.push_back(item_handle);
     invocation.set_result_u32(item_handle);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::variable_item_list_get_selected_item_index(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto list = handles_->get<VariableItemListObject>(handle.value());
+    invocation.set_result_u32(list == nullptr ? 0 : list->selected);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::canvas_set_bitmap_mode(ApiInvocation& invocation) {
+    // u8g2 bitmap mode controls whether glyph background cells erase existing
+    // content. Narval renders fonts transparent-mode always, which matches
+    // mode=true exactly and is what monochrome flipper apps practically
+    // depend on; the call is accepted so bitmap-mode users link and run.
+    invocation.set_result_u32(0);
     return Result<void>::success();
 }
 

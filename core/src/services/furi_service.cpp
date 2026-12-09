@@ -29,6 +29,11 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_mutex_free", &FuriService::mutex_free},
         {"furi_mutex_acquire", &FuriService::mutex_acquire},
         {"furi_mutex_release", &FuriService::mutex_release},
+        {"furi_semaphore_alloc", &FuriService::semaphore_alloc},
+        {"furi_semaphore_free", &FuriService::semaphore_free},
+        {"furi_semaphore_acquire", &FuriService::semaphore_acquire},
+        {"furi_semaphore_release", &FuriService::semaphore_release},
+        {"furi_semaphore_get_count", &FuriService::semaphore_get_count},
         {"furi_message_queue_alloc", &FuriService::queue_alloc},
         {"furi_message_queue_free", &FuriService::queue_free},
         {"furi_message_queue_put", &FuriService::queue_put},
@@ -278,6 +283,78 @@ Result<void> FuriService::mutex_release(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+Result<void> FuriService::semaphore_alloc(ApiInvocation& invocation) {
+    // Firmware: furi_semaphore_alloc(max_count, initial_count).
+    auto max_count = arg(invocation, 0);
+    auto initial = arg(invocation, 1);
+    if(!max_count || !initial) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "semaphore alloc args"));
+    auto object = std::make_shared<SemaphoreObject>();
+    object->max_count = max_count.value();
+    object->count = std::min(initial.value(), max_count.value());
+    invocation.set_result_u32(handles_->insert(object));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::semaphore_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::semaphore_acquire(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto semaphore = handles_->get<SemaphoreObject>(handle.value());
+    if(semaphore == nullptr) {
+        invocation.set_result_u32(status_parameter);
+    } else if(semaphore->count > 0) {
+        semaphore->count -= 1;
+        invocation.set_result_u32(status_ok);
+    } else {
+        auto timeout = arg(invocation, 1);
+        if(timeout && timeout.value() == 0) {
+            invocation.set_result_u32(status_timeout);
+        } else {
+            WaitDescriptor wait;
+            wait.reason = WaitReason::SemaphoreUnavailable;
+            wait.object_handle = handle.value();
+            if(timeout && timeout.value() != wait_forever) {
+                wait.wake_tick = current_tick_ + timeout.value();
+            }
+            invocation.request_block(wait, status_timeout);
+        }
+    }
+    return Result<void>::success();
+}
+
+Result<void> FuriService::semaphore_release(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto semaphore = handles_->get<SemaphoreObject>(handle.value());
+    if(semaphore == nullptr) {
+        invocation.set_result_u32(status_parameter);
+    } else {
+        // Firmware semantics: release beyond max_count is an error in the
+        // debug build and a silent saturation in release — saturating keeps
+        // misbehaving guests alive without corrupting the count.
+        if(semaphore->count < semaphore->max_count) {
+            semaphore->count += 1;
+        }
+        invocation.set_result_u32(status_ok);
+    }
+    return Result<void>::success();
+}
+
+Result<void> FuriService::semaphore_get_count(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto semaphore = handles_->get<SemaphoreObject>(handle.value());
+    invocation.set_result_u32(semaphore == nullptr ? 0 : semaphore->count);
+    return Result<void>::success();
+}
+
 Result<void> FuriService::queue_alloc(ApiInvocation& invocation) {
     auto count = arg(invocation, 0);
     if(!count) return Result<void>::failure(count.error());
@@ -450,6 +527,17 @@ std::optional<std::uint32_t> FuriService::try_satisfy_wait(
         return std::nullopt;
     }
 
+    case WaitReason::SemaphoreUnavailable: {
+        auto semaphore = handles_->get<SemaphoreObject>(wait.object_handle);
+        if(semaphore == nullptr) return status_timeout;
+        if(semaphore->count > 0) {
+            semaphore->count -= 1;
+            return status_ok;
+        }
+        if(timed_out) return status_timeout;
+        return std::nullopt;
+    }
+
     case WaitReason::ThreadJoin: {
         auto thread = handles_->get<ThreadObject>(wait.object_handle);
         if(thread == nullptr || thread->finished) return status_ok;
@@ -483,7 +571,6 @@ std::optional<std::uint32_t> FuriService::try_satisfy_wait(
         return static_cast<std::uint32_t>(to_copy);
     }
 
-    case WaitReason::SemaphoreUnavailable:
     case WaitReason::ViewDispatcherRun:
         if(timed_out) return status_timeout;
         return std::nullopt;
