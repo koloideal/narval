@@ -330,6 +330,28 @@ tap (press + release через два слайса); удержание мод�
    host-side encoders. Большинство приложений линкуют encoder статически и
    не затронуты; импортирующие — documented gap, не silent no-op.
 
+### 4.5.2.2 NFC: object model и road map моста
+
+1. NfcService — correct empty backend по 4.6: семантика «Flipper без карты
+   в поле». Объекты настоящие handles (scanner/poller/listener/device/
+   protocol-data), callbacks принимаются и никогда не fire'ятся, detect
+   честно false. Убирает dominant crash signature корпуса (memory-fault от
+   null handle из lenient-стабов).
+2. Следующие срезы по порядку, каждый самостоятельно коммитабелен:
+   a) device-data layer: nfc_device_load/save (.nfc flipper format),
+      uid/protocol accessors — host-implementable без железа, нужен многим
+      приложениям для работы с сохранёнными картами. Требует точного layout
+      protocol data структур — аудит против lib/nfc обязателен.
+   b) android reader-mode bridge: NfcAdapter.enableReaderMode даёт
+      NFC-A/B/IsoDep/MifareUltralight transceive. Мэппинг на poller events
+      через HostPollerBackend port. Импеданс-мисматч: firmware — событийная
+      state machine с bit-level контролем, android — tech-level transceive;
+      мост покрывает uid/ntag/ultralight чтение, не protocol fuzzing.
+   c) card emulation — НЕ делать: android HCE только ISO-DEP APDU уровень,
+      memory-card эмуляция (главный use case) недостижима на стоке.
+3. Samsung-специфика: Broadcom nfc-контроллеры не умеют MifareClassic —
+   per-device capability detection обязателен в мосту.
+
 ### 4.5.3 Compatibility measurement discipline
 
 1. Import-level scan (tools/corpus_compat.py) — necessary but not sufficient:
