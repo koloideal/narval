@@ -177,6 +177,37 @@ JNIEXPORT jboolean JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeIsFinis
     return entry->host->finished() ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jlongArray JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativePollIr(
+    JNIEnv* env,
+    jobject,
+    jlong handle) {
+    auto entry = find(handle);
+    if(!entry) return nullptr;
+    std::optional<narval::IrTransmission> transmission;
+    {
+        std::lock_guard lock(entry->mutex);
+        transmission = entry->host->poll_ir_transmission();
+    }
+    if(!transmission || transmission->durations.empty()) return nullptr;
+
+    // ConsumerIrManager patterns start with a mark and alternate; a stream
+    // starting from space needs a zero-length leading mark dropped because
+    // android forbids zeros — prepend nothing and let the odd edge merge
+    // into the first real mark. Most ir apps emit mark-first anyway.
+    const std::size_t count = transmission->durations.size();
+    const std::size_t total = 2 + count;
+    std::vector<jlong> packed(total);
+    packed[0] = static_cast<jlong>(transmission->frequency);
+    packed[1] = transmission->start_from_mark ? 1 : 0;
+    for(std::size_t i = 0; i < count; ++i) {
+        packed[2 + i] = static_cast<jlong>(transmission->durations[i]);
+    }
+    jlongArray out = env->NewLongArray(static_cast<jsize>(total));
+    if(out == nullptr) return nullptr;
+    env->SetLongArrayRegion(out, 0, static_cast<jsize>(total), packed.data());
+    return out;
+}
+
 JNIEXPORT jfloatArray JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativePollEffect(
     JNIEnv* env,
     jobject,

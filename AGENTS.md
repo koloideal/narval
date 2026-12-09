@@ -305,6 +305,31 @@ tap (press + release через два слайса); удержание мод�
    потом сырые байты структуры. Self-consistent — приложения читают только
    своё.
 
+### 4.5.2.1 Infrared transmit pipeline (hardware bridge reference implementation)
+
+1. Все ir-приложения в конечном счёте сходятся в `furi_hal_infrared_async_tx` —
+   даже статически слинкованная lib/infrared кормит hal по одной паре
+   (duration, level) за вызов data-callback. Поэтому HLE-мост реализован на
+   hal-уровне, а не на уровне высоких протоколов: покрытие полное по построению.
+2. Pump синхронный: `async_tx_start` гоняет guest callback через invoke_sync
+   до LastDone (cap 10000 edges), собирает stream и эмитит IrTransmission
+   (carrier + durations + start level). Отклонение от firmware: нет реального
+   interrupt-тайминга, но контент stream'а идентичен — encoder state
+   детерминирован на протяжении передачи. wait_termination всегда уже done.
+3. `infrared_send_raw/_ext` читают guest-массив таймингов напрямую — firmware
+   делает то же самое через тот же hal, короче и точнее.
+4. Android-мост — эталонная реализация hardware bridge: ConsumerIrManager
+   .transmit(freq, pattern) имеет ту же форму что flipper edge stream, поэтому
+   это marshalling, не эмуляция. Space-first stream получает leading mark в
+   один carrier cycle (физически невидим, сохраняет фазу чередования).
+   Телефоны без blaster — correct empty backend по политике 4.6.
+5. RX-путь — корректный пустой backend навсегда: ни один android hardware
+   не expose'ит ir-приём. Callbacks принимаются и никогда не fire'ятся.
+6. hard-float ABI: duty_cycle в s0, не r-регистре. bit_cast из cpu.s[0].
+7. `infrared_send` (protocol-level, NEC/Samsung/...) НЕ реализован: требует
+   host-side encoders. Большинство приложений линкуют encoder статически и
+   не затронуты; импортирующие — documented gap, не silent no-op.
+
 ### 4.5.3 Compatibility measurement discipline
 
 1. Import-level scan (tools/corpus_compat.py) — necessary but not sufficient:

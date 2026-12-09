@@ -170,11 +170,13 @@ fun EmulatorScreen(
             )
         }
     }
+    val irBlaster = remember { dev.narval.runtime.IrBlaster(effectContext) }
 
     LaunchedEffect(runtime) {
         while (true) {
             pixels = runtime.framebuffer()
             runtime.pollEffect()?.let { effectPlayer?.play(it) }
+            runtime.pollIr()?.let { irBlaster?.transmit(it) }
             // Universal escape: holding the shell back button past the force
             // threshold abandons the runtime from any state, mirroring the
             // firmware's hard-exit gesture rather than asking the app nicely.

@@ -36,6 +36,12 @@ class NarvalRuntime {
      * The native array packs [vibroCount, noteCount, (vibroStart, vibroDuration)*,
      * (noteFrequency, noteVolume, noteStart, noteDuration)*] — timings in ms.
      */
+    /**
+     * Drains one completed infrared transmission, or null. Packed as
+     * [frequency, startFromMark, duration0, duration1, ...] microseconds.
+     */
+    fun pollIr(): LongArray? = nativePollIr(handle)
+
     fun pollEffect(): NotificationEffect? {
         val packed = nativePollEffect(handle) ?: return null
         if (packed.size < 2) return null
@@ -76,6 +82,7 @@ private external fun nativeFramebuffer(handle: Long): IntArray?
 private external fun nativeInjectInput(handle: Long, key: Int, type: Int)
 private external fun nativeIsFinished(handle: Long): Boolean
 private external fun nativePollEffect(handle: Long): FloatArray?
+private external fun nativePollIr(handle: Long): LongArray?
 
 /** Vibration/sound effect timeline decoded from a guest notification sequence. */
 data class NotificationEffect(
