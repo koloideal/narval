@@ -675,6 +675,11 @@ bool RuntimeHost::loaded() const {
     return impl_->session != nullptr;
 }
 
+std::optional<NotificationEffect> RuntimeHost::poll_notification_effect() {
+    if(!impl_->notification) return std::nullopt;
+    return impl_->notification->poll_effect();
+}
+
 bool RuntimeHost::finished() const {
     return impl_->final_return_value.has_value() ||
         (impl_->session != nullptr && impl_->session->finished());

@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <memory>
 #include <narval/api/api_catalog.h>
+#include <narval/services/notification_service.h>
 #include <narval/api/api_dispatcher.h>
 #include <narval/application/fap_image_loader.h>
 #include <narval/domain/error.h>
@@ -57,6 +58,11 @@ public:
     Result<bool> inject_input(InputKey key, InputType type);
 
     const MonoFramebuffer& framebuffer() const;
+
+    // Drains one pending vibration/sound effect produced by guest notification
+    // sequences, for host adapters with real feedback hardware.
+    std::optional<NotificationEffect> poll_notification_effect();
+
     bool loaded() const;
     bool finished() const;
     std::optional<std::uint32_t> return_value() const;
