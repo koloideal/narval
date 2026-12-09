@@ -27,7 +27,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingUri.value = intent?.data
-        val library = FapLibrary(applicationContext)
+        val library = FapLibrary(applicationContext).also {
+            dev.narval.library.CatalogClient.initDiskCache(applicationContext.cacheDir)
+        }
         val settings = dev.narval.settings.SettingsStore(applicationContext)
         setContent {
             NarvalTheme {

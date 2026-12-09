@@ -347,6 +347,7 @@ private fun installedEntryOf(entries: List<FapEntry>, app: CatalogApp): FapEntry
     }
 
 @Composable
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 private fun CatalogTab(
     library: FapLibrary,
     onInstalled: () -> Unit,
@@ -358,7 +359,21 @@ private fun CatalogTab(
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<CatalogApp?>(null) }
     var installedEntries by remember { mutableStateOf(library.list()) }
+    var refreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    fun refresh(force: Boolean) {
+        scope.launch {
+            refreshing = true
+            error = null
+            try {
+                apps = CatalogClient.fetchApplications(forceRefresh = force)
+            } catch (e: Exception) {
+                if (apps == null) error = e.message ?: "catalog unavailable"
+            }
+            refreshing = false
+        }
+    }
 
     fun install(app: CatalogApp) {
         if (installing != null) return
@@ -390,13 +405,7 @@ private fun CatalogTab(
     }
 
     LaunchedEffect(Unit) {
-        if (apps == null) {
-            try {
-                apps = CatalogClient.fetchApplications()
-            } catch (e: Exception) {
-                error = e.message ?: "catalog unavailable"
-            }
-        }
+        if (apps == null) refresh(force = false)
     }
 
     val filtered = apps?.filter {
@@ -466,7 +475,12 @@ private fun CatalogTab(
             ) {
                 CircularProgressIndicator(color = FlipperOrange)
             }
-            else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+            else -> androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = { refresh(force = true) },
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
                 items(filtered, key = { it.versionUid }) { app ->
                     val busy = installing == app.versionUid
                     Row(
@@ -528,6 +542,7 @@ private fun CatalogTab(
                         }
                     }
                     HorizontalDivider(color = FlipperDarkGray.copy(alpha = 0.5f))
+                }
                 }
             }
         }

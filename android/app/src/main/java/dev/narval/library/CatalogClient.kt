@@ -40,7 +40,80 @@ object CatalogClient {
     private const val TARGET = "f7"
     private const val API = "80.0"
 
-    suspend fun fetchApplications(limit: Int = 200): List<CatalogApp> = withContext(Dispatchers.IO) {
+    // Catalog listing is cached both in memory and on disk: the data changes
+    // upstream at most a few times a day, and refetching two hundred entries
+    // on every tab switch made the catalog feel broken. Pull-to-refresh is the
+    // explicit escape hatch.
+    private var memoryCache: List<CatalogApp>? = null
+    private var diskCacheFile: java.io.File? = null
+    private val detailsCache = java.util.concurrent.ConcurrentHashMap<String, CatalogDetail>()
+    private val iconCacheDir = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+
+    /** Hands the client a cache directory; called once from the library owner. */
+    fun initDiskCache(cacheDir: java.io.File) {
+        diskCacheFile = java.io.File(cacheDir, "catalog_listing.json")
+        if (memoryCache == null) {
+            memoryCache = readDiskCache()
+        }
+    }
+
+    private fun readDiskCache(): List<CatalogApp>? {
+        val file = diskCacheFile ?: return null
+        return runCatching {
+            if (!file.exists()) return null
+            val array = JSONArray(file.readText())
+            (0 until array.length()).map { i ->
+                val o = array.getJSONObject(i)
+                CatalogApp(
+                    uid = o.getString("uid"),
+                    alias = o.getString("alias"),
+                    name = o.getString("name"),
+                    author = o.getString("author"),
+                    shortDescription = o.getString("shortDescription"),
+                    versionName = o.getString("versionName"),
+                    versionUid = o.getString("versionUid"),
+                    category = o.getString("category"),
+                    sdkTarget = o.getString("sdkTarget"),
+                    sdkApi = o.getString("sdkApi"),
+                )
+            }.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    private fun writeDiskCache(apps: List<CatalogApp>) {
+        val file = diskCacheFile ?: return
+        runCatching {
+            val array = JSONArray()
+            for (app in apps) {
+                array.put(
+                    JSONObject()
+                        .put("uid", app.uid)
+                        .put("alias", app.alias)
+                        .put("name", app.name)
+                        .put("author", app.author)
+                        .put("shortDescription", app.shortDescription)
+                        .put("versionName", app.versionName)
+                        .put("versionUid", app.versionUid)
+                        .put("category", app.category)
+                        .put("sdkTarget", app.sdkTarget)
+                        .put("sdkApi", app.sdkApi),
+                )
+            }
+            file.writeText(array.toString())
+        }
+    }
+
+    suspend fun fetchApplications(limit: Int = 200, forceRefresh: Boolean = false): List<CatalogApp> = withContext(Dispatchers.IO) {
+        if (!forceRefresh) {
+            memoryCache?.let { return@withContext it }
+        }
+        val fresh = fetchApplicationsRemote(limit)
+        memoryCache = fresh
+        writeDiskCache(fresh)
+        fresh
+    }
+
+    private suspend fun fetchApplicationsRemote(limit: Int): List<CatalogApp> = withContext(Dispatchers.IO) {
         val apps = mutableListOf<CatalogApp>()
         var offset = 0
         val pageSize = 100
@@ -80,6 +153,7 @@ object CatalogClient {
      *  changelog, screenshots and icon, everything the official catalog page
      *  shows. Fetched lazily when the user opens the detail view. */
     suspend fun fetchDetail(app: CatalogApp): CatalogDetail? = withContext(Dispatchers.IO) {
+        detailsCache[app.uid]?.let { return@withContext it }
         val json = httpGet("$BASE/application/${app.uid}") ?: return@withContext null
         val obj = JSONObject(json)
         val version = obj.optJSONObject("current_version") ?: return@withContext null
@@ -88,18 +162,23 @@ object CatalogClient {
         if (array != null) {
             for (i in 0 until array.length()) screenshots.add(array.optString(i))
         }
-        CatalogDetail(
+        val detail = CatalogDetail(
             description = version.optString("description"),
             changelog = version.optString("changelog"),
             iconUri = version.optString("icon_uri"),
             screenshots = screenshots.filter { it.isNotBlank() },
             downloads = obj.optLong("downloads", 0),
         )
+        detailsCache[app.uid] = detail
+        detail
     }
 
     /** Raw bytes of a catalog asset (screenshot or icon); null on failure. */
     suspend fun downloadAsset(url: String): ByteArray? = withContext(Dispatchers.IO) {
-        httpGetBytes(url)
+        iconCacheDir[url]?.let { return@withContext it }
+        val bytes = httpGetBytes(url)
+        if (bytes != null) iconCacheDir[url] = bytes
+        bytes
     }
 
     /** Downloads the fap bytes for a catalog version. Returns null on failure
