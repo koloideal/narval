@@ -1,5 +1,9 @@
 #include <narval/services/nfc_service.h>
 
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+
 namespace narval {
 
 namespace {
@@ -13,13 +17,15 @@ std::shared_ptr<T> object_from(HandleTable& handles, ApiInvocation& invocation) 
 
 } // namespace
 
-NfcService::NfcService(HandleTable& handles) : handles_(&handles) {
+NfcService::NfcService(HandleTable& handles, GuestHeap& heap, VirtualFilesystem& vfs)
+    : handles_(&handles), heap_(&heap), vfs_(&vfs) {
 }
 
 Result<void> NfcService::register_handlers(ApiDispatcher& dispatcher) {
     const std::pair<const char*, Result<void> (NfcService::*)(ApiInvocation&)> handlers[] = {
         {"nfc_alloc", &NfcService::nfc_alloc},
         {"nfc_free", &NfcService::nfc_free},
+        {"nfc_reset", &NfcService::nop},
         {"nfc_scanner_alloc", &NfcService::scanner_alloc},
         {"nfc_scanner_free", &NfcService::scanner_free},
         {"nfc_scanner_start", &NfcService::scanner_start},
@@ -42,6 +48,7 @@ Result<void> NfcService::register_handlers(ApiDispatcher& dispatcher) {
         {"nfc_device_set_data", &NfcService::device_set_data},
         {"nfc_device_get_data", &NfcService::device_get_data},
         {"nfc_device_get_uid", &NfcService::device_get_uid},
+        {"nfc_device_set_uid", &NfcService::device_set_uid},
         {"mf_ultralight_alloc", &NfcService::protocol_data_alloc},
         {"mf_ultralight_free", &NfcService::protocol_data_free},
         {"mf_classic_alloc", &NfcService::protocol_data_alloc},
@@ -59,9 +66,9 @@ Result<void> NfcService::register_handlers(ApiDispatcher& dispatcher) {
         {"mf_classic_poller_sync_write_block", &NfcService::return_false},
         {"mf_classic_get_total_sectors_num", &NfcService::return_zero},
         {"nfc_listener_tx", &NfcService::return_false},
-        {"nfc_device_load", &NfcService::return_false},
-        {"nfc_device_save", &NfcService::return_false},
-        {"nfc_device_get_protocol_name", &NfcService::return_null_handle},
+        {"nfc_device_load", &NfcService::device_load},
+        {"nfc_device_save", &NfcService::device_save_impl},
+        {"nfc_device_get_protocol_name", &NfcService::device_get_protocol_name},
     };
     for(const auto& [name, method] : handlers) {
         auto registered = dispatcher.register_handler(name, [this, method](ApiInvocation& invocation) {
@@ -242,8 +249,197 @@ Result<void> NfcService::device_get_data(ApiInvocation& invocation) {
 }
 
 Result<void> NfcService::device_get_uid(ApiInvocation& invocation) {
-    // No data, no uid: null pointer out, as firmware returns for empty data.
-    invocation.set_result_u32(0);
+    auto device = object_from<DeviceObject>(*handles_, invocation);
+    const std::uint32_t len_out = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    if(!device || device->uid_backing.value == 0) {
+        if(len_out != 0) (void)invocation.memory().write_u32(GuestPtr{len_out}, 0);
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    if(len_out != 0) (void)invocation.memory().write_u32(GuestPtr{len_out}, device->uid_len);
+    invocation.set_result_u32(device->uid_backing.value);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::device_set_uid(ApiInvocation& invocation) {
+    auto device = object_from<DeviceObject>(*handles_, invocation);
+    if(!device) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const std::uint32_t uid_ptr = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    const std::uint32_t uid_len = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+    if(uid_ptr == 0 || uid_len == 0 || uid_len > 10) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    if(device->uid_backing.value == 0) {
+        auto alloc = heap_->allocate(16, 4);
+        if(!alloc) return Result<void>::failure(alloc.error());
+        device->uid_backing = alloc.value();
+    }
+    auto bytes = invocation.memory().read(GuestPtr{uid_ptr}, uid_len);
+    if(!bytes) return Result<void>::failure(bytes.error());
+    auto written = invocation.memory().write(device->uid_backing, std::span<const std::byte>(bytes.value().data(), bytes.value().size()));
+    if(!written) return Result<void>::failure(written.error());
+    device->uid_len = uid_len;
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+namespace {
+
+// Protocol enum order matches nfc_protocol.h exactly; names match the
+// protocol_name strings files are serialized with.
+constexpr const char* protocol_names[] = {
+    "ISO14443-3A", "ISO14443-3B", "ISO14443-4A", "ISO14443-4B",
+    "ISO15693-3", "FeliCa", "NTAG/Ultralight", "Mifare Classic",
+    "Mifare Plus", "Mifare DESFire", "SLIX", "ST25TB",
+    "NTAG4xx", "Type4Tag",
+};
+constexpr std::size_t protocol_count = sizeof(protocol_names) / sizeof(protocol_names[0]);
+
+std::int32_t protocol_by_name(const std::string& name) {
+    for(std::size_t i = 0; i < protocol_count; ++i) {
+        if(name == protocol_names[i]) return static_cast<std::int32_t>(i);
+    }
+    return -1;
+}
+
+} // namespace
+
+Result<void> NfcService::device_get_protocol_name(ApiInvocation& invocation) {
+    const std::uint32_t protocol = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0xffffffffu;
+    if(protocol >= protocol_count) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    // backing cstring in guest memory, allocated once per protocol
+    if(protocol_name_backings_[protocol].value == 0) {
+        const std::string name = protocol_names[protocol];
+        auto alloc = heap_->allocate(name.size() + 1, 1);
+        if(!alloc) return Result<void>::failure(alloc.error());
+        auto bytes = std::vector<std::byte>(name.size() + 1);
+        for(std::size_t i = 0; i < name.size(); ++i) bytes[i] = static_cast<std::byte>(name[i]);
+        bytes[name.size()] = std::byte{0};
+        auto written = invocation.memory().write(alloc.value(), std::span<const std::byte>(bytes.data(), bytes.size()));
+        if(!written) return Result<void>::failure(written.error());
+        protocol_name_backings_[protocol] = alloc.value();
+    }
+    invocation.set_result_u32(protocol_name_backings_[protocol].value);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::device_load(ApiInvocation& invocation) {
+    auto device = object_from<DeviceObject>(*handles_, invocation);
+    const std::uint32_t path_ptr = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    if(!device || path_ptr == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    // read cstring path
+    std::string path;
+    for(std::uint32_t i = 0; i < 256; ++i) {
+        auto byte = invocation.memory().read(GuestPtr{path_ptr + i}, 1);
+        if(!byte || byte.value().empty() || byte.value()[0] == std::byte{0}) break;
+        path.push_back(static_cast<char>(byte.value()[0]));
+    }
+    auto resolved = vfs_->resolve(path);
+    if(!resolved) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    std::error_code error;
+    if(!std::filesystem::exists(resolved.value(), error)) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    std::ifstream stream(resolved.value());
+    if(!stream) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    std::string content((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+
+    // line-based flipper format: only type+uid are needed for the uid layer;
+    // protocol-specific sections load into the opaque container later.
+    std::string type_name;
+    std::vector<std::uint8_t> uid;
+    std::istringstream lines(content);
+    std::string line;
+    while(std::getline(lines, line)) {
+        if(line.rfind("Device type:", 0) == 0) {
+            type_name = line.substr(12);
+            while(!type_name.empty() && (type_name.front() == ' ')) type_name.erase(type_name.begin());
+            while(!type_name.empty() && (type_name.back() == '\r' || type_name.back() == ' ')) type_name.pop_back();
+        } else if(line.rfind("UID:", 0) == 0) {
+            std::istringstream hexpart(line.substr(4));
+            std::string byte_text;
+            while(hexpart >> byte_text) {
+                uid.push_back(static_cast<std::uint8_t>(std::stoul(byte_text, nullptr, 16)));
+            }
+        }
+    }
+    const std::int32_t protocol = protocol_by_name(type_name);
+    if(protocol < 0 || uid.empty() || uid.size() > 10) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    device->protocol = static_cast<std::uint32_t>(protocol);
+    if(device->uid_backing.value == 0) {
+        auto alloc = heap_->allocate(16, 4);
+        if(!alloc) return Result<void>::failure(alloc.error());
+        device->uid_backing = alloc.value();
+    }
+    std::vector<std::byte> uid_bytes(uid.size());
+    for(std::size_t i = 0; i < uid.size(); ++i) uid_bytes[i] = static_cast<std::byte>(uid[i]);
+    auto written = invocation.memory().write(device->uid_backing, std::span<const std::byte>(uid_bytes.data(), uid_bytes.size()));
+    if(!written) return Result<void>::failure(written.error());
+    device->uid_len = static_cast<std::uint32_t>(uid.size());
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::device_save_impl(ApiInvocation& invocation) {
+    auto device = object_from<DeviceObject>(*handles_, invocation);
+    const std::uint32_t path_ptr = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    if(!device || device->protocol >= protocol_count || path_ptr == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    std::string path;
+    for(std::uint32_t i = 0; i < 256; ++i) {
+        auto byte = invocation.memory().read(GuestPtr{path_ptr + i}, 1);
+        if(!byte || byte.value().empty() || byte.value()[0] == std::byte{0}) break;
+        path.push_back(static_cast<char>(byte.value()[0]));
+    }
+    auto resolved = vfs_->resolve(path);
+    if(!resolved) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto uid_bytes = device->uid_backing.value != 0
+        ? invocation.memory().read(device->uid_backing, device->uid_len)
+        : narval::Result<std::vector<std::byte>>::failure(Error::make(ErrorCode::InvalidArgument, "no uid"));
+    std::ostringstream content;
+    content << "Filetype: Flipper NFC device\nVersion: 4\n";
+    content << "Device type: " << protocol_names[device->protocol] << "\n";
+    content << "UID:";
+    if(uid_bytes) {
+        for(std::size_t i = 0; i < device->uid_len && i < uid_bytes.value().size(); ++i) {
+            char buffer[4];
+            std::snprintf(buffer, sizeof(buffer), " %02X", static_cast<unsigned>(uid_bytes.value()[i]));
+            content << buffer;
+        }
+    }
+    content << "\n";
+    std::ofstream stream(resolved.value());
+    if(!stream) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    stream << content.str();
+    invocation.set_result_u32(1);
     return Result<void>::success();
 }
 

@@ -273,10 +273,6 @@ Result<ApiCatalog> build_runtime_catalog() {
     registered = infrared.register_handlers(dispatcher);
     if(!registered) return Result<ApiCatalog>::failure(registered.error());
 
-    NfcService nfc{handles};
-    registered = nfc.register_handlers(dispatcher);
-    if(!registered) return Result<ApiCatalog>::failure(registered.error());
-
     BtService bt{handles};
     registered = bt.register_handlers(dispatcher);
     if(!registered) return Result<ApiCatalog>::failure(registered.error());
@@ -286,6 +282,11 @@ Result<ApiCatalog> build_runtime_catalog() {
     if(!registered) return Result<ApiCatalog>::failure(registered.error());
 
     VirtualFilesystem vfs{std::filesystem::temp_directory_path() / "narval-catalog-probe"};
+
+    NfcService nfc{handles, heap, vfs};
+    registered = nfc.register_handlers(dispatcher);
+    if(!registered) return Result<ApiCatalog>::failure(registered.error());
+
     StorageService storage{handles, vfs};
     registered = storage.register_handlers(dispatcher);
     if(!registered) return Result<ApiCatalog>::failure(registered.error());

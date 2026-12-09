@@ -445,7 +445,7 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
     auto infrared_registered = impl_->infrared->register_handlers(impl_->dispatcher);
     if(!infrared_registered) return infrared_registered;
 
-    impl_->nfc = std::make_unique<NfcService>(impl_->handles);
+    impl_->nfc = std::make_unique<NfcService>(impl_->handles, impl_->session->heap(), *impl_->vfs);
     auto nfc_registered = impl_->nfc->register_handlers(impl_->dispatcher);
     if(!nfc_registered) return nfc_registered;
 

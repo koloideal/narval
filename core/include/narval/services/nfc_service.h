@@ -5,7 +5,9 @@
 #include <vector>
 #include <narval/api/api_dispatcher.h>
 #include <narval/domain/error.h>
+#include <narval/memory/guest_heap.h>
 #include <narval/memory/handle_table.h>
+#include <narval/storage/virtual_filesystem.h>
 
 namespace narval {
 
@@ -22,7 +24,7 @@ namespace narval {
 // until then protocol data objects exist as opaque empty containers.
 class NfcService {
 public:
-    explicit NfcService(HandleTable& handles);
+    NfcService(HandleTable& handles, GuestHeap& heap, VirtualFilesystem& vfs);
 
     Result<void> register_handlers(ApiDispatcher& dispatcher);
 
@@ -43,6 +45,10 @@ private:
     };
     struct DeviceObject {
         std::uint32_t protocol = 0xffffffffu;
+        // uid backing lives in the guest heap because nfc_device_get_uid
+        // hands the application a direct memory pointer, not a copy.
+        GuestPtr uid_backing{0};
+        std::uint32_t uid_len = 0;
     };
 
     Result<void> nop(ApiInvocation& invocation);
@@ -75,10 +81,17 @@ private:
     Result<void> device_set_data(ApiInvocation& invocation);
     Result<void> device_get_data(ApiInvocation& invocation);
     Result<void> device_get_uid(ApiInvocation& invocation);
+    Result<void> device_set_uid(ApiInvocation& invocation);
+    Result<void> device_get_protocol_name(ApiInvocation& invocation);
+    Result<void> device_load(ApiInvocation& invocation);
+    Result<void> device_save_impl(ApiInvocation& invocation);
     Result<void> protocol_data_alloc(ApiInvocation& invocation);
     Result<void> protocol_data_free(ApiInvocation& invocation);
 
     HandleTable* handles_;
+    GuestHeap* heap_;
+    VirtualFilesystem* vfs_;
+    GuestPtr protocol_name_backings_[14] = {};
 };
 
 } // namespace narval

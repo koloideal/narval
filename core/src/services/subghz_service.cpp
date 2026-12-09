@@ -7,6 +7,9 @@ SubGhzService::SubGhzService(HandleTable& handles) : handles_(&handles) {
 
 Result<void> SubGhzService::register_handlers(ApiDispatcher& dispatcher) {
     const std::pair<const char*, Result<void> (SubGhzService::*)(ApiInvocation&)> handlers[] = {
+        {"subghz_devices_init", &SubGhzService::nop},
+        {"subghz_devices_deinit", &SubGhzService::nop},
+        {"subghz_devices_get_by_name", &SubGhzService::object_alloc},
         {"subghz_devices_begin", &SubGhzService::return_true},
         {"subghz_devices_end", &SubGhzService::nop},
         {"subghz_devices_reset", &SubGhzService::nop},
