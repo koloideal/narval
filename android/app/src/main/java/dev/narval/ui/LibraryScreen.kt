@@ -94,6 +94,8 @@ fun FapIcon(icon32: ByteArray?, modifier: Modifier = Modifier) {
 fun LibraryScreen(
     library: FapLibrary,
     onLaunch: (FapEntry) -> Unit,
+    onOpenSettings: (() -> Unit)? = null,
+    settings: dev.narval.settings.SettingsStore? = null,
 ) {
     var tab by remember { mutableIntStateOf(0) }
     val appContext = androidx.compose.ui.platform.LocalContext.current
@@ -151,6 +153,17 @@ fun LibraryScreen(
                 fontFamily = mono,
                 fontSize = 12.sp,
             )
+            if (onOpenSettings != null) {
+                Spacer(modifier = Modifier.width(14.dp))
+                Text(
+                    text = "set",
+                    color = FlipperOrange,
+                    fontFamily = mono,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    modifier = Modifier.clickable { onOpenSettings() },
+                )
+            }
         }
 
         // Tab row.

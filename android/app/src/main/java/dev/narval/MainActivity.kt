@@ -28,10 +28,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         pendingUri.value = intent?.data
         val library = FapLibrary(applicationContext)
+        val settings = dev.narval.settings.SettingsStore(applicationContext)
         setContent {
             NarvalTheme {
                 NarvalApp(
                     library = library,
+                    settings = settings,
                     initialUri = pendingUri.value,
                     lastPlayedStore = {
                         getSharedPreferences("narval", MODE_PRIVATE)
@@ -49,6 +51,8 @@ class MainActivity : ComponentActivity() {
 
 sealed interface AppState {
     data object Library : AppState
+    data object Settings : AppState
+    data object Onboarding : AppState
     data class Running(val runtime: NarvalRuntime, val entry: FapEntry) : AppState
     data class Error(val message: String) : AppState
 }
@@ -56,10 +60,15 @@ sealed interface AppState {
 @Composable
 fun NarvalApp(
     library: FapLibrary,
+    settings: dev.narval.settings.SettingsStore,
     initialUri: Uri? = null,
     lastPlayedStore: () -> android.content.SharedPreferences,
 ) {
-    var state by remember { mutableStateOf<AppState>(AppState.Library) }
+    var state by remember {
+        mutableStateOf<AppState>(
+            if (settings.onboardingSeen) AppState.Library else AppState.Onboarding,
+        )
+    }
     val context = androidx.compose.ui.platform.LocalContext.current
 
     fun launch(entry: FapEntry) {
@@ -102,10 +111,23 @@ fun NarvalApp(
             is AppState.Library -> LibraryScreen(
                 library = library,
                 onLaunch = ::launch,
+                onOpenSettings = { state = AppState.Settings },
+                settings = settings,
+            )
+            is AppState.Settings -> dev.narval.ui.SettingsScreen(
+                settings = settings,
+                onBack = { state = AppState.Library },
+            )
+            is AppState.Onboarding -> dev.narval.ui.OnboardingScreen(
+                onFinish = {
+                    settings.onboardingSeen = true
+                    state = AppState.Library
+                },
             )
             is AppState.Running -> EmulatorScreen(
                 runtime = current.runtime,
                 entry = current.entry,
+                settings = settings,
                 onExit = {
                     current.runtime.stop()
                     current.runtime.destroy()

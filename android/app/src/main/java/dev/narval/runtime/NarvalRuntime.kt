@@ -31,6 +31,32 @@ class NarvalRuntime {
 
     fun isFinished(): Boolean = nativeIsFinished(handle)
 
+    /**
+     * Drains one pending notification effect from the guest, or null.
+     * The native array packs [vibroCount, noteCount, (vibroStart, vibroDuration)*,
+     * (noteFrequency, noteVolume, noteStart, noteDuration)*] — timings in ms.
+     */
+    fun pollEffect(): NotificationEffect? {
+        val packed = nativePollEffect(handle) ?: return null
+        if (packed.size < 2) return null
+        val vibroCount = packed[0].toInt()
+        val noteCount = packed[1].toInt()
+        val pulses = ArrayList<NotificationEffect.Pulse>(vibroCount)
+        val notes = ArrayList<NotificationEffect.Note>(noteCount)
+        var at = 2
+        repeat(vibroCount) {
+            if (at + 1 >= packed.size) return null
+            pulses += NotificationEffect.Pulse(packed[at].toLong(), packed[at + 1].toLong())
+            at += 2
+        }
+        repeat(noteCount) {
+            if (at + 3 >= packed.size) return null
+            notes += NotificationEffect.Note(packed[at], packed[at + 1], packed[at + 2].toLong(), packed[at + 3].toLong())
+            at += 4
+        }
+        return NotificationEffect(pulses, notes)
+    }
+
     enum class InputKey { Up, Down, Right, Left, Ok, Back }
     enum class InputType { Press, Release, Short, Long, Repeat }
 
@@ -49,3 +75,13 @@ private external fun nativeDestroy(handle: Long)
 private external fun nativeFramebuffer(handle: Long): IntArray?
 private external fun nativeInjectInput(handle: Long, key: Int, type: Int)
 private external fun nativeIsFinished(handle: Long): Boolean
+private external fun nativePollEffect(handle: Long): FloatArray?
+
+/** Vibration/sound effect timeline decoded from a guest notification sequence. */
+data class NotificationEffect(
+    val pulses: List<Pulse>,
+    val notes: List<Note>,
+) {
+    data class Pulse(val startMs: Long, val durationMs: Long)
+    data class Note(val frequency: Float, val volume: Float, val startMs: Long, val durationMs: Long)
+}

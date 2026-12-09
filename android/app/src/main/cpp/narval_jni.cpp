@@ -168,4 +168,40 @@ JNIEXPORT jboolean JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeIsFinis
     return entry->host->finished() ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jfloatArray JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativePollEffect(
+    JNIEnv* env,
+    jobject,
+    jlong handle) {
+    auto entry = find(handle);
+    if(!entry) return nullptr;
+    std::optional<narval::NotificationEffect> effect;
+    {
+        std::lock_guard lock(entry->mutex);
+        effect = entry->host->poll_notification_effect();
+    }
+    if(!effect || effect->empty()) return nullptr;
+
+    const std::size_t vibro_count = effect->vibro_pulses.size();
+    const std::size_t note_count = effect->notes.size();
+    const std::size_t total = 2 + vibro_count * 2 + note_count * 4;
+    std::vector<jfloat> packed(total);
+    std::size_t at = 0;
+    packed[at++] = static_cast<jfloat>(vibro_count);
+    packed[at++] = static_cast<jfloat>(note_count);
+    for(const auto& pulse : effect->vibro_pulses) {
+        packed[at++] = static_cast<jfloat>(pulse.start_ms);
+        packed[at++] = static_cast<jfloat>(pulse.duration_ms);
+    }
+    for(const auto& note : effect->notes) {
+        packed[at++] = note.frequency;
+        packed[at++] = note.volume;
+        packed[at++] = static_cast<jfloat>(note.start_ms);
+        packed[at++] = static_cast<jfloat>(note.duration_ms);
+    }
+    jfloatArray out = env->NewFloatArray(static_cast<jsize>(total));
+    if(out == nullptr) return nullptr;
+    env->SetFloatArrayRegion(out, 0, static_cast<jsize>(total), packed.data());
+    return out;
+}
+
 } // extern "C"

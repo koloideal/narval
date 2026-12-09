@@ -232,6 +232,25 @@ GUI-виджеты обязаны следовать прошивочной фи
 не на Press), иначе один тап срабатывает дважды. В CLI typeless-токен скрипта означает realistic
 tap (press + release через два слайса); удержание моделируется явным `:press` без авто-release.
 
+### 4.3.2 Text rendering identity (u8g2 engine)
+
+Текст — это ABI. Приложения раскладывают UI через canvas_string_width и baseline-координаты,
+поэтому шрифтовой движок обязан быть попиксельно идентичным прошивочному u8g2, а не «похожим»:
+
+- Битмапы шрифтов — байт-в-байт из u8g2_fonts.c прошивки (helvB08=Primary, haxrcorp4089=Secondary,
+  profont11=Keyboard, profont22=BigNumbers), извлекаются tools/extract_u8g2_fonts.py в
+  core/src/services/u8g2_font_data.inc. Руками не править — только регенерация.
+- u8g2_font.cpp — точный порт декодера: LSB-first bit reader, offset-encoded signed поля,
+  RLE-раны с переносом по ширине глифа, baseline-семантика (target_y -= height + glyph_y),
+  utf8_width с финальной поправкой ink-width последнего глифа (u8g2 issues #16/#46).
+- Самодельные шрифты/фиксированные advance/«усреднённые» метрики запрещены — они и были
+  причиной налезания текста. Верификация — сравнение с официальными скриншотами каталога:
+  расхождения допустимы только в области игрового состояния/иконок, не в тексте.
+- Ротация ориентации реализуется в pixel sink (set_canvas_pixel), а не в шрифтовом движке —
+  это покрывает все примитивы единообразно.
+- Host-виджеты (submenu и др.) обязаны повторять layout прошивочных modules/*.c точно:
+  высоты строк, baseline offsets, selection boxes — по исходникам, не «на глаз».
+
 ### 4.4 Firmware services
 
 1. Services разделены по доменам: core/furi, gui/canvas, storage, notification, hardware.

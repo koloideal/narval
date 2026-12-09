@@ -145,14 +145,28 @@ private enum class PadZone { None, Up, Down, Left, Right, Ok, Back }
 fun EmulatorScreen(
     runtime: NarvalRuntime,
     entry: FapEntry? = null,
+    settings: dev.narval.settings.SettingsStore? = null,
     onExit: () -> Unit,
 ) {
     var pixels by remember { mutableStateOf<IntArray?>(null) }
     var pressedKey by remember { mutableStateOf<NarvalRuntime.InputKey?>(null) }
 
+    val backlightOn = settings?.lcdBacklight ?: true
+    val effectContext = LocalContext.current.applicationContext
+    val effectPlayer = remember(settings) {
+        settings?.let {
+            dev.narval.runtime.EffectPlayer(
+                effectContext,
+                vibrationEnabled = { it.vibrationEnabled },
+                soundEnabled = { it.soundEnabled },
+            )
+        }
+    }
+
     LaunchedEffect(runtime) {
         while (true) {
             pixels = runtime.framebuffer()
+            runtime.pollEffect()?.let { effectPlayer?.play(it) }
             if (runtime.isFinished()) {
                 // The guest application exited (back navigation or its own
                 // lifecycle) — the firmware would land back in the loader
@@ -250,7 +264,7 @@ fun EmulatorScreen(
         ) {
             val l = DeviceLayout(size)
             layout = l
-            drawDevice(l, pixels, pressedKey)
+            drawDevice(l, pixels, pressedKey, backlight = backlightOn)
         }
     }
 }
@@ -289,7 +303,12 @@ private fun DrawScope.drawFlipperMark(x: Float, y: Float, h: Float) {
     bar(cx, y + h, cx + slant, y); bar(cx + slant, y, cx + slant + w, y); bar(cx + slant + w, y, cx + slant * 0.5f + w, y + h * 0.5f); bar(cx + slant * 0.5f + w, y + h * 0.5f, cx + slant * 0.5f, y + h * 0.5f); bar(cx + slant * 0.4f, y + h * 0.55f, cx + w, y + h)
 }
 
-private fun DrawScope.drawDevice(l: DeviceLayout, pixels: IntArray?, pressedKey: NarvalRuntime.InputKey?) {
+private fun DrawScope.drawDevice(
+    l: DeviceLayout,
+    pixels: IntArray?,
+    pressedKey: NarvalRuntime.InputKey?,
+    backlight: Boolean = true,
+) {
     // Soft shadow beneath the shell, then the sculpted body with a vertical
     // plastic gradient and a thin darker seam along the bottom edge.
     drawRoundRect(
@@ -325,9 +344,15 @@ private fun DrawScope.drawDevice(l: DeviceLayout, pixels: IntArray?, pressedKey:
     )
     // Amber glowing panel: the backlight bleeds slightly toward the bottom,
     // exactly like the real st7567 behind the acrylic window.
+    val lcdColors = if (backlight) {
+        listOf(LcdAmber, LcdAmberDim)
+    } else {
+        // Unlit st7567: pale greenish-gray plastic, no glow.
+        listOf(Color(0xFF9AA48E), Color(0xFF7E8A72))
+    }
     drawRoundRect(
         brush = Brush.verticalGradient(
-            colors = listOf(LcdAmber, LcdAmberDim),
+            colors = lcdColors,
             startY = l.lcdTop,
             endY = l.lcdTop + l.lcdH,
         ),
