@@ -398,10 +398,23 @@ private fun CatalogTab(
         if (apps == null) refresh(force = false)
     }
 
+    // Category chips mirror the official store: the catalog tags every app
+    // with a category id, the distinct set becomes the filter row.
+    var categoryFilter by remember { mutableStateOf<String?>(null) }
+    var categoryNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(Unit) {
+        try {
+            categoryNames = CatalogClient.fetchCategories().associate { it.id to it.name }
+        } catch (_: Exception) {
+        }
+    }
+    val presentIds = apps?.map { it.category }?.distinct() ?: emptyList()
+    val categories = presentIds.sortedBy { categoryNames[it] ?: it }
     val filtered = apps?.filter {
-        query.isBlank() ||
-            it.name.contains(query, ignoreCase = true) ||
-            it.alias.contains(query, ignoreCase = true)
+        (categoryFilter == null || it.category == categoryFilter) &&
+            (query.isBlank() ||
+                it.name.contains(query, ignoreCase = true) ||
+                it.alias.contains(query, ignoreCase = true))
     }
 
     val picked = selected
@@ -442,6 +455,30 @@ private fun CatalogTab(
                     cursorColor = FlipperOrange,
                 ),
             )
+        }
+        if (categories.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .then(Modifier),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                androidx.compose.foundation.lazy.LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    item {
+                        CategoryChip("all", categoryFilter == null) { categoryFilter = null }
+                    }
+                    items(categories.size) { index ->
+                        val cat = categories[index]
+                        CategoryChip(categoryNames[cat] ?: cat.takeLast(4), categoryFilter == cat) {
+                            categoryFilter = if (categoryFilter == cat) null else cat
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
         }
         statusLine?.let { line ->
             Text(
@@ -591,3 +628,24 @@ private fun PixelGear(color: androidx.compose.ui.graphics.Color, modifier: Modif
         }
     }
 }
+
+@Composable
+private fun CategoryChip(label: String, active: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(if (active) FlipperOrange else FlipperDarkGray)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        Text(
+            text = label,
+            color = if (active) Color.Black else FlipperGray,
+            fontFamily = mono,
+            fontSize = 10.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+        )
+    }
+}
+
+

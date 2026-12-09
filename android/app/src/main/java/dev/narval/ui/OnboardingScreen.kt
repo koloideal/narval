@@ -19,10 +19,15 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -67,6 +72,26 @@ fun OnboardingScreen(onFinish: () -> Unit) {
     val pagerState = rememberPagerState(pageCount = { pages.size })
     val scope = rememberCoroutineScope()
 
+    // Dive-in progress: 0 while browsing, animates to 1 as the narwhal
+    // pitches nose-down and slips under the bottom edge of the screen.
+    val dive = remember { androidx.compose.animation.core.Animatable(0f) }
+    var diving by remember { androidx.compose.runtime.mutableStateOf(false) }
+
+    fun diveIn() {
+        if (diving) return
+        diving = true
+        scope.launch {
+            dive.animateTo(
+                1f,
+                animationSpec = androidx.compose.animation.core.tween(
+                    durationMillis = 900,
+                    easing = androidx.compose.animation.core.CubicBezierEasing(0.5f, 0f, 0.9f, 0.4f),
+                ),
+            )
+            onFinish()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -78,7 +103,10 @@ fun OnboardingScreen(onFinish: () -> Unit) {
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(modifier = Modifier.height(40.dp))
+            // The composition sits low on purpose: weighted void above, the
+            // brand block in the lower-middle band rather than glued to the
+            // status bar.
+            Spacer(modifier = Modifier.weight(0.9f))
             Text(
                 text = "NARVAL",
                 color = ShellOrange,
@@ -87,11 +115,23 @@ fun OnboardingScreen(onFinish: () -> Unit) {
                 fontWeight = FontWeight.Black,
                 letterSpacing = 4.sp,
             )
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(22.dp))
+            val diveProgress = dive.value
             Image(
                 painter = painterResource(R.drawable.narwhal_banner),
                 contentDescription = null,
-                modifier = Modifier.fillMaxWidth().height(110.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(110.dp)
+                    .graphicsLayer {
+                        // The dive: pitch nose-down, accelerate past the
+                        // bottom edge, shrink into the depth and fade.
+                        rotationZ = diveProgress * 100f
+                        translationY = diveProgress * diveProgress * 1500f
+                        scaleX = 1f - diveProgress * 0.35f
+                        scaleY = 1f - diveProgress * 0.35f
+                        alpha = 1f - diveProgress * diveProgress
+                    },
                 contentScale = ContentScale.Fit,
             )
             Spacer(modifier = Modifier.height(24.dp))
@@ -167,7 +207,7 @@ fun OnboardingScreen(onFinish: () -> Unit) {
                         if (pagerState.currentPage + 1 < pages.size) {
                             scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
                         } else {
-                            onFinish()
+                            diveIn()
                         }
                     },
                 )

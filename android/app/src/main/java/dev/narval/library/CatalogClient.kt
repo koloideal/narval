@@ -33,6 +33,12 @@ data class CatalogApp(
     val sdkApi: String,
 )
 
+data class CatalogCategory(
+    val id: String,
+    val name: String,
+    val priority: Int,
+)
+
 object CatalogClient {
     private const val BASE = "https://catalog.flipperzero.one/api/v0/0"
     // Narval targets the current stable firmware api line; catalog entries
@@ -101,6 +107,27 @@ object CatalogClient {
             }
             file.writeText(array.toString())
         }
+    }
+
+    private var categoriesCache: List<CatalogCategory>? = null
+
+    suspend fun fetchCategories(): List<CatalogCategory> = withContext(Dispatchers.IO) {
+        categoriesCache?.let { return@withContext it }
+        val json = httpGet("$BASE/category") ?: return@withContext emptyList()
+        val array = JSONArray(json)
+        val result = mutableListOf<CatalogCategory>()
+        for (i in 0 until array.length()) {
+            val obj = array.getJSONObject(i)
+            result.add(
+                CatalogCategory(
+                    id = obj.optString("_id"),
+                    name = obj.optString("name").lowercase(),
+                    priority = obj.optInt("priority"),
+                ),
+            )
+        }
+        categoriesCache = result.sortedBy { it.priority }
+        categoriesCache!!
     }
 
     suspend fun fetchApplications(limit: Int = 200, forceRefresh: Boolean = false): List<CatalogApp> = withContext(Dispatchers.IO) {
