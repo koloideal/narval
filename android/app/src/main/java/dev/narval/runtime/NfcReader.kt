@@ -1,0 +1,60 @@
+package dev.narval.runtime
+
+import android.app.Activity
+import android.nfc.NfcAdapter
+import android.nfc.Tag
+import android.util.Log
+
+/**
+ * Bridges real tags in the phone's nfc field into the runtime as flipper
+ * scanner detections. The mapping is rf-layer truthful: android reports
+ * the technology types it discovered, and those map onto the flipper
+ * base protocols one-to-one. Higher-level identification (ultralight vs
+ * classic vs desfire) belongs to the poller layer, which is the documented
+ * next slice — the scanner event honestly carries what the hardware saw.
+ */
+class NfcReader(
+    private val runtime: () -> NarvalRuntime?,
+) {
+    private var lastTagId: ByteArray? = null
+
+    private val callback = NfcAdapter.ReaderCallback { tag ->
+        val protocols = mapProtocols(tag)
+        if(protocols.isEmpty()) return@ReaderCallback
+        val id = tag.id ?: byteArrayOf()
+        if(id.contentEquals(lastTagId)) return@ReaderCallback
+        lastTagId = id
+        runtime()?.injectNfcTag(protocols)
+        Log.i("NfcReader", "tag injected: protocols=${protocols.joinToString()}")
+    }
+
+    fun enable(activity: Activity) {
+        val adapter = NfcAdapter.getDefaultAdapter(activity) ?: return
+        if(!adapter.isEnabled) return
+        val flags = NfcAdapter.FLAG_READER_NFC_A or
+            NfcAdapter.FLAG_READER_NFC_B or
+            NfcAdapter.FLAG_READER_NFC_F or
+            NfcAdapter.FLAG_READER_NFC_V or
+            NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK
+        adapter.enableReaderMode(activity, callback, flags, null)
+    }
+
+    fun disable(activity: Activity) {
+        NfcAdapter.getDefaultAdapter(activity)?.disableReaderMode(activity)
+        lastTagId = null
+    }
+
+    private fun mapProtocols(tag: Tag): IntArray {
+        // flipper protocol enum ordering from nfc_protocol.h
+        val out = mutableListOf<Int>()
+        for(tech in tag.techList) {
+            when(tech) {
+                "android.nfc.tech.NfcA" -> if(0 !in out) out.add(0) // iso14443-3a
+                "android.nfc.tech.NfcB" -> if(1 !in out) out.add(1) // iso14443-3b
+                "android.nfc.tech.NfcV" -> if(4 !in out) out.add(4) // iso15693-3
+                "android.nfc.tech.NfcF" -> if(5 !in out) out.add(5) // felica
+            }
+        }
+        return out.toIntArray()
+    }
+}

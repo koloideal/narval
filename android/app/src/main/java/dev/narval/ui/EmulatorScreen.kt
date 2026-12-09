@@ -171,6 +171,13 @@ fun EmulatorScreen(
         }
     }
     val irBlaster = remember { dev.narval.runtime.IrBlaster(effectContext) }
+    val nfcReader = remember { dev.narval.runtime.NfcReader { runtime } }
+
+    val nfcActivity = LocalContext.current as? android.app.Activity
+    DisposableEffect(runtime) {
+        nfcActivity?.let { nfcReader.enable(it) }
+        onDispose { nfcActivity?.let { nfcReader.disable(it) } }
+    }
 
     LaunchedEffect(runtime) {
         while (true) {

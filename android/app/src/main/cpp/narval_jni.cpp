@@ -177,6 +177,23 @@ JNIEXPORT jboolean JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeIsFinis
     return entry->host->finished() ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeInjectNfcTag(
+    JNIEnv* env,
+    jobject,
+    jlong handle,
+    jintArray protocols) {
+    auto entry = find(handle);
+    if(!entry || protocols == nullptr) return;
+    const jsize count = env->GetArrayLength(protocols);
+    std::vector<jint> values(static_cast<std::size_t>(count));
+    env->GetIntArrayRegion(protocols, 0, count, values.data());
+    std::vector<std::uint32_t> proto_list;
+    proto_list.reserve(values.size());
+    for(jint v : values) proto_list.push_back(static_cast<std::uint32_t>(v));
+    std::lock_guard lock(entry->mutex);
+    entry->host->notify_nfc_card(proto_list);
+}
+
 JNIEXPORT jlongArray JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativePollIr(
     JNIEnv* env,
     jobject,

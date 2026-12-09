@@ -283,7 +283,7 @@ Result<ApiCatalog> build_runtime_catalog() {
 
     VirtualFilesystem vfs{std::filesystem::temp_directory_path() / "narval-catalog-probe"};
 
-    NfcService nfc{handles, heap, vfs};
+    NfcService nfc{handles, heap, vfs, work_queue};
     registered = nfc.register_handlers(dispatcher);
     if(!registered) return Result<ApiCatalog>::failure(registered.error());
 

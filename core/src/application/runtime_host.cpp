@@ -445,7 +445,7 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
     auto infrared_registered = impl_->infrared->register_handlers(impl_->dispatcher);
     if(!infrared_registered) return infrared_registered;
 
-    impl_->nfc = std::make_unique<NfcService>(impl_->handles, impl_->session->heap(), *impl_->vfs);
+    impl_->nfc = std::make_unique<NfcService>(impl_->handles, impl_->session->heap(), *impl_->vfs, impl_->work_queue);
     auto nfc_registered = impl_->nfc->register_handlers(impl_->dispatcher);
     if(!nfc_registered) return nfc_registered;
 
@@ -732,6 +732,10 @@ bool RuntimeHost::loaded() const {
 std::optional<NotificationEffect> RuntimeHost::poll_notification_effect() {
     if(!impl_->notification) return std::nullopt;
     return impl_->notification->poll_effect();
+}
+
+void RuntimeHost::notify_nfc_card(const std::vector<std::uint32_t>& protocols) {
+    if(impl_ && impl_->nfc) impl_->nfc->notify_card_detected(protocols);
 }
 
 std::optional<IrTransmission> RuntimeHost::poll_ir_transmission() {

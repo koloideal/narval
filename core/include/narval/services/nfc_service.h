@@ -3,11 +3,13 @@
 #include <cstdint>
 #include <memory>
 #include <vector>
+#include <vector>
 #include <narval/api/api_dispatcher.h>
 #include <narval/domain/error.h>
 #include <narval/memory/guest_heap.h>
 #include <narval/memory/handle_table.h>
 #include <narval/storage/virtual_filesystem.h>
+#include <narval/runtime/guest_work_queue.h>
 
 namespace narval {
 
@@ -24,9 +26,16 @@ namespace narval {
 // until then protocol data objects exist as opaque empty containers.
 class NfcService {
 public:
-    NfcService(HandleTable& handles, GuestHeap& heap, VirtualFilesystem& vfs);
+    NfcService(HandleTable& handles, GuestHeap& heap, VirtualFilesystem& vfs, GuestWorkQueue& work_queue);
 
     Result<void> register_handlers(ApiDispatcher& dispatcher);
+
+    // Host bridge entry point: a real card entered the field (android reader
+    // mode). Synthesizes the firmware scanner detection path — running
+    // scanners receive a Detected event through the guest work queue with
+    // the protocol array backed in guest memory, exactly what the firmware
+    // scanner thread produces when rf hardware sees a card.
+    void notify_card_detected(const std::vector<std::uint32_t>& protocols);
 
 private:
     struct NfcObject {
@@ -92,6 +101,8 @@ private:
     GuestHeap* heap_;
     VirtualFilesystem* vfs_;
     GuestPtr protocol_name_backings_[14] = {};
+    GuestWorkQueue* work_queue_ = nullptr;
+    std::vector<std::uint32_t> scanner_handles_;
 };
 
 } // namespace narval

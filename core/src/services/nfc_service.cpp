@@ -17,8 +17,8 @@ std::shared_ptr<T> object_from(HandleTable& handles, ApiInvocation& invocation) 
 
 } // namespace
 
-NfcService::NfcService(HandleTable& handles, GuestHeap& heap, VirtualFilesystem& vfs)
-    : handles_(&handles), heap_(&heap), vfs_(&vfs) {
+NfcService::NfcService(HandleTable& handles, GuestHeap& heap, VirtualFilesystem& vfs, GuestWorkQueue& work_queue)
+    : handles_(&handles), heap_(&heap), vfs_(&vfs), work_queue_(&work_queue) {
 }
 
 Result<void> NfcService::register_handlers(ApiDispatcher& dispatcher) {
@@ -132,9 +132,51 @@ Result<void> NfcService::scanner_start(ApiInvocation& invocation) {
         scanner->callback = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
         scanner->context = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
         scanner->running = true;
+        const std::uint32_t handle = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+        if(handle != 0) scanner_handles_.push_back(handle);
     }
     invocation.set_result_u32(0);
     return Result<void>::success();
+}
+
+void NfcService::notify_card_detected(const std::vector<std::uint32_t>& protocols) {
+    if(protocols.empty() || work_queue_ == nullptr) return;
+    for(std::uint32_t handle : scanner_handles_) {
+        auto scanner = handles_->get<ScannerObject>(handle);
+        if(!scanner || !scanner->running || scanner->callback == 0) continue;
+
+        // protocols array backing in guest memory — the event carries a
+        // pointer into it, so it must outlive the callback.
+        auto alloc = heap_->allocate(protocols.size() * 4, 4);
+        if(!alloc) continue;
+        // note: backing memory write happens via the session memory at pump
+        // time — but heap allocations are inside mapped memory, so write
+        // through the heap's own memory is unavailable here. instead the
+        // array is packed into a stack_payload and copied by the work queue.
+        GuestWorkItem item;
+        item.function = GuestPtr{scanner->callback};
+        // NfcScannerEvent passed by value: 12 bytes in r0-r2, context in r3.
+        // type=Detected(0), num, ptr — but ptr must reference guest memory
+        // holding the protocol ids. the payload mechanism: the queue copies
+        // stack_payload and substitutes payload_arg_marker with its address.
+        item.args = {
+            0u, // NfcScannerEventTypeDetected
+            static_cast<std::uint32_t>(protocols.size()),
+            GuestWorkItem::payload_arg_marker,
+            scanner->context,
+        };
+        item.arg_count = 4;
+        item.stack_payload.resize(protocols.size() * 4);
+        for(std::size_t i = 0; i < protocols.size(); ++i) {
+            const std::uint32_t p = protocols[i];
+            item.stack_payload[i * 4 + 0] = static_cast<std::byte>(p & 0xff);
+            item.stack_payload[i * 4 + 1] = static_cast<std::byte>((p >> 8) & 0xff);
+            item.stack_payload[i * 4 + 2] = static_cast<std::byte>((p >> 16) & 0xff);
+            item.stack_payload[i * 4 + 3] = static_cast<std::byte>((p >> 24) & 0xff);
+        }
+        item.debug_name = "nfc scanner detected";
+        work_queue_->push(std::move(item));
+    }
 }
 
 Result<void> NfcService::scanner_stop(ApiInvocation& invocation) {
