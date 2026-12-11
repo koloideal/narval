@@ -5,8 +5,8 @@ package dev.narval.runtime
  * inside the bridge; the runtime executes on its own native thread once
  * started.
  */
-class NarvalRuntime {
-    private var handle: Long = nativeCreate()
+class NarvalRuntime(storagePath: String) {
+    private var handle: Long = nativeCreate(storagePath)
 
     val isValid: Boolean get() = handle != 0L
 
@@ -32,11 +32,6 @@ class NarvalRuntime {
     fun isFinished(): Boolean = nativeIsFinished(handle)
 
     /**
-     * Drains one pending notification effect from the guest, or null.
-     * The native array packs [vibroCount, noteCount, (vibroStart, vibroDuration)*,
-     * (noteFrequency, noteVolume, noteStart, noteDuration)*] — timings in ms.
-     */
-    /**
      * Drains one completed infrared transmission, or null. Packed as
      * [frequency, startFromMark, duration0, duration1, ...] microseconds.
      */
@@ -49,6 +44,11 @@ class NarvalRuntime {
     fun injectNfcTag(protocols: IntArray, uid: ByteArray, atqa: Int, sak: Int) =
         nativeInjectNfcTag(handle, protocols, uid, atqa, sak)
 
+    /**
+     * Drains one pending notification effect from the guest, or null.
+     * The native array packs [vibroCount, noteCount, (vibroStart, vibroDuration)*,
+     * (noteFrequency, noteVolume, noteStart, noteDuration)*] — timings in ms.
+     */
     fun pollEffect(): NotificationEffect? {
         val packed = nativePollEffect(handle) ?: return null
         if (packed.size < 2) return null
@@ -80,7 +80,7 @@ class NarvalRuntime {
     }
 }
 
-private external fun nativeCreate(): Long
+private external fun nativeCreate(storagePath: String): Long
 private external fun nativeLoadFap(handle: Long, bytes: ByteArray, appid: String): String?
 private external fun nativeStart(handle: Long): Boolean
 private external fun nativeStop(handle: Long)

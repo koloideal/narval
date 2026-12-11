@@ -55,6 +55,15 @@ object CatalogClient {
     private val detailsCache = java.util.concurrent.ConcurrentHashMap<String, CatalogDetail>()
     private val iconCacheDir = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
 
+    /** Drops every cached listing/detail/icon, in memory and on disk. */
+    fun clearCache() {
+        memoryCache = null
+        categoriesCache = null
+        detailsCache.clear()
+        iconCacheDir.clear()
+        diskCacheFile?.delete()
+    }
+
     /** Hands the client a cache directory; called once from the library owner. */
     fun initDiskCache(cacheDir: java.io.File) {
         diskCacheFile = java.io.File(cacheDir, "catalog_listing.json")

@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -96,6 +97,7 @@ fun LibraryScreen(
     onLaunch: (FapEntry) -> Unit,
     onOpenSettings: (() -> Unit)? = null,
     settings: dev.narval.settings.SettingsStore? = null,
+    onResetData: (() -> Unit)? = null,
 ) {
     var tab by remember { mutableIntStateOf(0) }
     val appContext = androidx.compose.ui.platform.LocalContext.current
@@ -127,6 +129,7 @@ fun LibraryScreen(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -219,6 +222,24 @@ fun LibraryScreen(
                 }
             },
         )
+    }
+
+    // Test-only affordance: full data wipe straight back into onboarding.
+    if (onResetData != null) {
+        Text(
+            text = "reset",
+            color = FlipperDarkGray,
+            fontFamily = mono,
+            fontSize = 9.sp,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(bottom = 20.dp, end = 20.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .border(1.dp, FlipperDarkGray.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                .clickable(onClick = onResetData)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+    }
     }
 }
 

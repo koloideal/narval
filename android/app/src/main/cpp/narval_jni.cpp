@@ -54,8 +54,20 @@ void runtime_loop(std::shared_ptr<RuntimeEntry> entry) {
 
 extern "C" {
 
-JNIEXPORT jlong JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeCreate(JNIEnv*, jobject) {
-    auto host_result = narval::RuntimeHost::create();
+JNIEXPORT jlong JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeCreate(
+    JNIEnv* env,
+    jobject,
+    jstring storage_path) {
+    narval::RuntimeHostOptions options;
+    if(storage_path != nullptr) {
+        const char* chars = env->GetStringUTFChars(storage_path, nullptr);
+        // Without an app-private root the runtime falls back to the system
+        // temp directory, which does not exist on Android — guest saves
+        // would silently go nowhere.
+        options.storage_root = chars;
+        env->ReleaseStringUTFChars(storage_path, chars);
+    }
+    auto host_result = narval::RuntimeHost::create(std::move(options));
     if(!host_result) return 0;
     auto entry = std::make_shared<RuntimeEntry>();
     entry->host = std::move(host_result.value());

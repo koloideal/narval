@@ -36,6 +36,9 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_ONBOARDING, false)
         set(value) = prefs.edit().putBoolean(KEY_ONBOARDING, value).apply()
 
+    /** Wipes every stored preference back to factory defaults. */
+    fun clearAll() = prefs.edit().clear().apply()
+
     var lcdBacklight: Boolean
         get() = prefs.getBoolean(KEY_BACKLIGHT, true)
         set(value) = prefs.edit().putBoolean(KEY_BACKLIGHT, value).apply()

@@ -79,7 +79,7 @@ fun NarvalApp(
             state = AppState.Error("cannot read ${entry.file.name}")
             return
         }
-        val runtime = NarvalRuntime()
+        val runtime = NarvalRuntime(java.io.File(context.filesDir, "vfs").absolutePath)
         val error = runtime.loadFap(bytes, entry.file.name.removeSuffix(".fap"))
         if (error != null) {
             state = AppState.Error(error)
@@ -115,6 +115,15 @@ fun NarvalApp(
                 onLaunch = ::launch,
                 onOpenSettings = { state = AppState.Settings },
                 settings = settings,
+                onResetData = {
+                    library.clear()
+                    dev.narval.library.CatalogClient.clearCache()
+                    settings.clearAll()
+                    context.getSharedPreferences("narval", android.content.Context.MODE_PRIVATE)
+                        .edit().clear().apply()
+                    java.io.File(context.filesDir, "vfs").deleteRecursively()
+                    state = AppState.Onboarding
+                },
             )
             is AppState.Settings -> dev.narval.ui.SettingsScreen(
                 settings = settings,

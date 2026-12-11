@@ -1,6 +1,6 @@
 package dev.narval.ui
 
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -13,23 +13,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -71,24 +76,30 @@ private val pages = listOf(
 fun OnboardingScreen(onFinish: () -> Unit) {
     val pagerState = rememberPagerState(pageCount = { pages.size })
     val scope = rememberCoroutineScope()
+    val narwhalBitmap = ImageBitmap.imageResource(R.drawable.narwhal_banner)
 
-    // Dive-in progress: 0 while browsing, animates to 1 as the narwhal
-    // pitches nose-down and slips under the bottom edge of the screen.
-    val dive = remember { androidx.compose.animation.core.Animatable(0f) }
-    var diving by remember { androidx.compose.runtime.mutableStateOf(false) }
+    // The narwhal is never laid out as a widget: a placeholder box measures
+    // where it belongs, and the full-screen overlay canvas draws the swimming
+    // body there. That is what lets the dive escape the layout flow and cross
+    // the whole screen without a handoff discontinuity.
+    val scene = remember { NarwhalSwimScene() }
+    var frameTick by remember { mutableLongStateOf(0L) }
+    var fishRect by remember { mutableStateOf<Rect?>(null) }
+    var finishFired by remember { mutableStateOf(false) }
 
-    fun diveIn() {
-        if (diving) return
-        diving = true
-        scope.launch {
-            dive.animateTo(
-                1f,
-                animationSpec = androidx.compose.animation.core.tween(
-                    durationMillis = 900,
-                    easing = androidx.compose.animation.core.CubicBezierEasing(0.5f, 0f, 0.9f, 0.4f),
-                ),
-            )
+    fun fireFinish() {
+        if (!finishFired) {
+            finishFired = true
             onFinish()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            withFrameNanos { now ->
+                scene.onFrame(now, onFinished = ::fireFinish)
+                frameTick = now
+            }
         }
     }
 
@@ -100,7 +111,13 @@ fun OnboardingScreen(onFinish: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 24.dp),
+                .padding(horizontal = 24.dp)
+                .graphicsLayer {
+                    // frameTick invalidates every frame; the content is gone
+                    // by the time the narwhal hits its stride.
+                    val tick = frameTick
+                    alpha = 1f - smoothstep(scene.diveU / 0.30f)
+                },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // The composition sits low on purpose: weighted void above, the
@@ -116,29 +133,18 @@ fun OnboardingScreen(onFinish: () -> Unit) {
                 letterSpacing = 4.sp,
             )
             Spacer(modifier = Modifier.height(22.dp))
-            val diveProgress = dive.value
-            Image(
-                painter = painterResource(R.drawable.narwhal_banner),
-                contentDescription = null,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(110.dp)
-                    .graphicsLayer {
-                        // The dive: pitch nose-down, accelerate past the
-                        // bottom edge, shrink into the depth and fade.
-                        rotationZ = diveProgress * 100f
-                        translationY = diveProgress * diveProgress * 1500f
-                        scaleX = 1f - diveProgress * 0.35f
-                        scaleY = 1f - diveProgress * 0.35f
-                        alpha = 1f - diveProgress * diveProgress
-                    },
-                contentScale = ContentScale.Fit,
+                    .onGloballyPositioned { fishRect = it.boundsInRoot() },
             )
             Spacer(modifier = Modifier.height(24.dp))
 
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.weight(1f),
+                userScrollEnabled = !scene.diving,
             ) { pageIndex ->
                 val page = pages[pageIndex]
                 Column(
@@ -195,7 +201,7 @@ fun OnboardingScreen(onFinish: () -> Unit) {
                     borderColor = AmberDim,
                     textColor = AmberDim,
                     modifier = Modifier.weight(1f),
-                    onClick = onFinish,
+                    onClick = { if (!scene.diving) fireFinish() },
                 )
                 OnboardButton(
                     label = if (pagerState.currentPage + 1 < pages.size) "next" else "dive in",
@@ -207,11 +213,16 @@ fun OnboardingScreen(onFinish: () -> Unit) {
                         if (pagerState.currentPage + 1 < pages.size) {
                             scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
                         } else {
-                            diveIn()
+                            scene.startDive()
                         }
                     },
                 )
             }
+        }
+
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val tick = frameTick
+            fishRect?.let { scene.draw(this, narwhalBitmap, it) }
         }
     }
 }

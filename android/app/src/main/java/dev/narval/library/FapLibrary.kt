@@ -147,6 +147,11 @@ class FapLibrary(private val context: Context) {
         entry.file.delete()
     }
 
+    /** Removes every installed application; used by the data reset. */
+    fun clear() {
+        dir.listFiles()?.forEach { it.delete() }
+    }
+
     fun readBytes(entry: FapEntry): ByteArray? =
         try { entry.file.readBytes() } catch (e: Exception) { null }
 }
