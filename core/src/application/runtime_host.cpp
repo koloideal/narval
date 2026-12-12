@@ -186,6 +186,9 @@ void register_bus_variables(ApiCatalog& catalog) {
         {"gpio_pins_count", 4},
         {"input_pins", 96}, // 6 InputPin * 16 bytes
         {"input_pins_count", 4},
+        {"usb_hid", 128},
+        {"usb_cdc", 128},
+        {"usb_serial", 128},
         {"furi_hal_spi_preset_2edge_low_8m", 40},
         {"furi_hal_spi_preset_1edge_low_8m", 40},
         {"furi_hal_spi_preset_1edge_low_4m", 40},

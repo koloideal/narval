@@ -121,6 +121,7 @@ Result<void> StorageService::register_handlers(ApiDispatcher& dispatcher) {
         {"flipper_format_read_float", &StorageService::flipper_format_read_float},
         {"flipper_format_write_float", &StorageService::flipper_format_write_float},
         {"flipper_format_rewind", &StorageService::flipper_format_rewind},
+        {"flipper_format_get_raw_stream", &StorageService::flipper_format_get_raw_stream},
         {"flipper_format_delete_key", &StorageService::flipper_format_delete_key},
     };
     for(const auto& [name, method] : handlers) {
@@ -356,17 +357,12 @@ Result<void> StorageService::dir_open(ApiInvocation& invocation) {
     for(const auto& entry : std::filesystem::directory_iterator(resolved.value(), error)) {
         dir->entries.emplace_back(entry.path().filename().string(), entry.is_directory());
     }
-    // directories reuse the file object slot through a side table keyed by the same handle
+    // The FileObject handle stays live across dir_open/dir_close pairs —
+    // firmware File* is reused for sequential directory scans.
     auto handle = arg(invocation, 0);
-    handles_->remove(handle.value());
-    const std::uint32_t new_handle = handles_->insert(dir);
-    // Keep ABI: the guest keeps using the original handle value, so reinsert at same id is impossible.
-    // Instead store the directory entries inside the file object itself.
     file.value()->error = fse_ok;
     invocation.set_result_u32(1);
-    // Save entries in the file object through a parallel map keyed by path.
     dir_entries_[handle.value()] = std::move(dir);
-    (void)new_handle;
     return Result<void>::success();
 }
 
@@ -1077,6 +1073,24 @@ Result<void> StorageService::flipper_format_write_float(ApiInvocation& invocatio
     }
     format->dirty = true;
     invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::flipper_format_get_raw_stream(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid format"));
+    if(format->raw_stream_handle == 0) {
+        auto stream = std::make_shared<StreamObject>();
+        const auto joined = join_lines(format->lines);
+        stream->buffer.reserve(joined.size());
+        for(char c : joined) stream->buffer.push_back(static_cast<std::byte>(c));
+        stream->writable = format->writable;
+        stream->open = true;
+        format->raw_stream_handle = handles_->insert(stream);
+    }
+    invocation.set_result_u32(format->raw_stream_handle);
     return Result<void>::success();
 }
 

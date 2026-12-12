@@ -302,6 +302,26 @@ struct UnicornCpuEngine::Impl {
     uc_hook mem_invalid_hook_handle = 0;
     GuestPtr api_thunk_base{0};
     std::size_t api_thunk_size = 0;
+    // Debug watchpoint (NARVAL_WATCH_ADDR): fires on every write into the
+    // watched 4-byte window, printing the writing pc and value.
+    uc_hook watch_hook_handle = 0;
+    std::uint32_t watch_addr = 0;
+
+    static void watch_hook(
+        uc_engine* uc,
+        int /*type*/,
+        std::uint64_t address,
+        int size,
+        std::int64_t value,
+        void* user_data) {
+        auto* impl = static_cast<Impl*>(user_data);
+        if(address > impl->watch_addr || address + static_cast<std::uint32_t>(size) <= impl->watch_addr)
+            return;
+        std::uint32_t pc = 0;
+        (void)uc_reg_read(uc, UC_ARM_REG_PC, &pc);
+        fprintf(stderr, "[watch] pc=0x%08x write 0x%llx @0x%08x size=%d\n",
+            pc, static_cast<unsigned long long>(value), impl->watch_addr, size);
+    }
 
     ~Impl() {
         if(uc != nullptr) {
@@ -389,6 +409,20 @@ Result<std::unique_ptr<UnicornCpuEngine>> UnicornCpuEngine::create() {
         0);
     if(error == UC_ERR_OK) {
         engine->impl_->mem_invalid_hook_handle = invalid_handle;
+    }
+
+    if(const char* watch = std::getenv("NARVAL_WATCH_ADDR")) {
+        engine->impl_->watch_addr = static_cast<std::uint32_t>(std::strtoul(watch, nullptr, 0));
+        uc_hook watch_handle = 0;
+        error = uc_hook_add(
+            uc,
+            &watch_handle,
+            UC_HOOK_MEM_WRITE,
+            reinterpret_cast<void*>(&Impl::watch_hook),
+            engine->impl_.get(),
+            1,
+            0);
+        if(error == UC_ERR_OK) engine->impl_->watch_hook_handle = watch_handle;
     }
 
     return Result<std::unique_ptr<UnicornCpuEngine>>::success(std::move(engine));

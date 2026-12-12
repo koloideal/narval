@@ -156,6 +156,9 @@ private:
     // Shared flag word backing furi_thread_flags_*: the cooperative scheduler
     // gives every context one pseudo id, so all ids alias this object.
     std::uint32_t shared_thread_flags_handle_ = 0;
+    // Currently installed usb interface (furi_hal_usb_set_config/get_config
+    // on the empty backend echo each other).
+    std::uint32_t usb_current_config_ = 0;
 
 
 

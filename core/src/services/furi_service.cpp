@@ -1998,12 +1998,23 @@ Result<void> FuriService::expansion_control(ApiInvocation& invocation) {
 
 
 Result<void> FuriService::hal_usb_set_config(ApiInvocation& invocation) {
-    invocation.set_result_u32(0);
+    // Firmware semantics: returns false only when usb is locked or args are
+    // invalid. With an empty backend the config swap always "succeeds";
+    // remember the interface so get_config reports it back.
+    auto new_mode = arg(invocation, 0);
+    auto old_mode_out = arg(invocation, 1);
+    if(old_mode_out && old_mode_out.value() != 0) {
+        auto bytes = std::array<std::byte, 4>{};
+        std::memcpy(bytes.data(), &usb_current_config_, 4);
+        (void)invocation.memory().write(GuestPtr{old_mode_out.value()}, bytes);
+    }
+    usb_current_config_ = new_mode ? new_mode.value() : 0;
+    invocation.set_result_u32(1);
     return Result<void>::success();
 }
 
 Result<void> FuriService::hal_usb_get_config(ApiInvocation& invocation) {
-    invocation.set_result_u32(0);
+    invocation.set_result_u32(usb_current_config_);
     return Result<void>::success();
 }
 

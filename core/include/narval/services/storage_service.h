@@ -128,6 +128,7 @@ private:
     Result<void> stream_read_line(ApiInvocation& invocation);
     Result<void> stream_rewind(ApiInvocation& invocation);
     Result<void> stream_write_char(ApiInvocation& invocation);
+    Result<void> flipper_format_get_raw_stream(ApiInvocation& invocation);
     Result<void> stream_write_cstring(ApiInvocation& invocation);
     Result<void> stream_copy(ApiInvocation& invocation);
     Result<void> file_stream_alloc(ApiInvocation& invocation);
@@ -151,6 +152,9 @@ private:
         // String-backed formats (flipper_format_string_alloc) flush into the
         // furi string on free instead of the filesystem.
         std::uint32_t string_handle = 0;
+        // Backing StreamObject for flipper_format_get_raw_stream — callers
+        // (totp secrets loading) rewind/seek the raw stream directly.
+        std::uint32_t raw_stream_handle = 0;
     };
 
     StringWriter string_writer_;
