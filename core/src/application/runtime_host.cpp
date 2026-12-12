@@ -133,7 +133,24 @@ void register_gpio_ext_pins(ApiCatalog& catalog) {
             "gpio_ext_pb2",
             "gpio_ext_pb7",
             "gpio_ext_pc5",
-            "gpio_ext_pc4"}) {
+            "gpio_ext_pc4",
+            // Firmware resource GpioPin objects (furi_hal_resources.c) — apps
+            // dereference them for raw MMIO and bit-bang drivers.
+            "gpio_button_up", "gpio_button_down", "gpio_button_right",
+            "gpio_button_left", "gpio_button_ok", "gpio_button_back",
+            "gpio_swdio", "gpio_swclk", "gpio_vibro", "gpio_ibutton",
+            "gpio_cc1101_g0", "gpio_rf_sw_0", "gpio_subghz_cs",
+            "gpio_display_cs", "gpio_display_rst_n", "gpio_display_di",
+            "gpio_sdcard_cs", "gpio_sdcard_cd", "gpio_nfc_cs",
+            "gpio_spi_d_miso", "gpio_spi_d_mosi", "gpio_spi_d_sck",
+            "gpio_spi_r_miso", "gpio_spi_r_mosi", "gpio_spi_r_sck",
+            "gpio_nfc_irq_rfid_pull", "gpio_rfid_carrier_out",
+            "gpio_rfid_data_in", "gpio_rfid_carrier",
+            "gpio_infrared_rx", "gpio_infrared_tx",
+            "gpio_usart_tx", "gpio_usart_rx",
+            "gpio_i2c_power_sda", "gpio_i2c_power_scl",
+            "gpio_speaker", "gpio_periph_power",
+            "gpio_usb_dm", "gpio_usb_dp"}) {
         ApiSymbolDescription pin;
         pin.name = pin_name;
         pin.kind = ApiSymbolKind::Variable;

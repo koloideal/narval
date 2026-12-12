@@ -541,6 +541,58 @@ Result<void> PeripheralService::populate_variables(const LoadedFapImage& image, 
         } else if(name == "gpio_pins_count" || name == "input_pins_count") {
             if(placement.backing_size < 4) continue;
             (void)w32(at, name == "gpio_pins_count" ? 15u : 6u);
+        } else if(name.rfind("gpio_", 0) == 0 && placement.backing_size >= 8) {
+            // Imported GpioPin objects — firmware {GPIO_TypeDef* port, u16 pin}
+            // written inline into the variable backing. Apps bit-bang through
+            // pin->port->BSRR (+0x18) etc, so port must be the real STM32 base
+            // for the MMIO model to absorb the write.
+            constexpr std::uint32_t gpiod = 0x48000C00;
+            constexpr std::uint32_t gpioe = 0x48001000;
+            constexpr std::uint32_t gpioh = 0x48001C00;
+            constexpr std::uint32_t gpioc = 0x48000800;
+            static const std::pair<const char*, std::pair<std::uint32_t, std::uint16_t>> table[] = {
+                {"gpio_button_up", {gpiob, 1u << 10}}, {"gpio_button_down", {gpioc, 1u << 6}},
+                {"gpio_button_right", {gpiob, 1u << 12}}, {"gpio_button_left", {gpiob, 1u << 11}},
+                {"gpio_button_ok", {gpioh, 1u << 3}}, {"gpio_button_back", {gpioc, 1u << 13}},
+                {"gpio_swdio", {gpioa, 1u << 13}}, {"gpio_swclk", {gpioa, 1u << 14}},
+                {"gpio_vibro", {gpioa, 1u << 8}}, {"gpio_ibutton", {gpiob, 1u << 14}},
+                {"gpio_cc1101_g0", {gpioa, 1u << 1}}, {"gpio_rf_sw_0", {gpioc, 1u << 4}},
+                {"gpio_subghz_cs", {gpiod, 1u << 0}},
+                {"gpio_display_cs", {gpioc, 1u << 11}}, {"gpio_display_rst_n", {gpiob, 1u << 0}},
+                {"gpio_display_di", {gpiob, 1u << 1}},
+                {"gpio_sdcard_cs", {gpioc, 1u << 12}}, {"gpio_sdcard_cd", {gpioc, 1u << 10}},
+                {"gpio_nfc_cs", {gpioe, 1u << 4}},
+                {"gpio_spi_d_miso", {gpioc, 1u << 2}}, {"gpio_spi_d_mosi", {gpiob, 1u << 15}},
+                {"gpio_spi_d_sck", {gpiod, 1u << 1}},
+                {"gpio_spi_r_miso", {gpiob, 1u << 4}}, {"gpio_spi_r_mosi", {gpiob, 1u << 5}},
+                {"gpio_spi_r_sck", {gpioa, 1u << 5}},
+                {"gpio_nfc_irq_rfid_pull", {gpioa, 1u << 2}}, {"gpio_rfid_carrier_out", {gpiob, 1u << 13}},
+                {"gpio_rfid_data_in", {gpioc, 1u << 5}}, {"gpio_rfid_carrier", {gpioa, 1u << 15}},
+                {"gpio_infrared_rx", {gpioa, 1u << 0}}, {"gpio_infrared_tx", {gpiob, 1u << 9}},
+                {"gpio_usart_tx", {gpiob, 1u << 6}}, {"gpio_usart_rx", {gpiob, 1u << 7}},
+                {"gpio_i2c_power_sda", {gpioa, 1u << 10}}, {"gpio_i2c_power_scl", {gpioa, 1u << 9}},
+                {"gpio_speaker", {gpiob, 1u << 8}}, {"gpio_periph_power", {gpioa, 1u << 3}},
+                {"gpio_usb_dm", {gpioa, 1u << 11}}, {"gpio_usb_dp", {gpioa, 1u << 12}},
+                {"gpio_ext_pa4", {gpioa, 1u << 4}}, {"gpio_ext_pa6", {gpioa, 1u << 6}},
+                {"gpio_ext_pa7", {gpioa, 1u << 7}},
+                {"gpio_ext_pb2", {gpiob, 1u << 2}}, {"gpio_ext_pb3", {gpiob, 1u << 3}},
+                {"gpio_ext_pb7", {gpiob, 1u << 7}}, {"gpio_ext_pb13", {gpiob, 1u << 13}},
+                {"gpio_ext_pb14", {gpiob, 1u << 14}},
+                {"gpio_ext_pc0", {gpioc, 1u << 0}}, {"gpio_ext_pc1", {gpioc, 1u << 1}},
+                {"gpio_ext_pc3", {gpioc, 1u << 3}}, {"gpio_ext_pc4", {gpioc, 1u << 4}},
+                {"gpio_ext_pc5", {gpioc, 1u << 5}},
+            };
+            for(const auto& [pin_name, spec] : table) {
+                if(name == pin_name) {
+                    (void)w32(at, spec.first);
+                    const std::vector<std::byte> pin_bytes{
+                        static_cast<std::byte>(spec.second & 0xffu),
+                        static_cast<std::byte>((spec.second >> 8u) & 0xffu),
+                        std::byte{0}, std::byte{0}};
+                    (void)memory.write(GuestPtr{at.value + 4}, pin_bytes);
+                    break;
+                }
+            }
         }
     }
     return Result<void>::success();
