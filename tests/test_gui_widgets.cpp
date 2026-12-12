@@ -117,6 +117,8 @@ TEST(ByteInputTest, NibbleEditWritesBackToGuestBuffer) {
     ASSERT_TRUE(f.call("view_dispatcher_add_view", {dispatcher, 1, view}).has_value());
     ASSERT_TRUE(f.call("view_dispatcher_switch_to_view", {dispatcher, 1}).has_value());
     const std::uint32_t buffer = 0x20010000;
+    ASSERT_TRUE(f.write_byte(narval::GuestPtr{buffer}, 0));
+    ASSERT_TRUE(f.write_byte(narval::GuestPtr{buffer + 1}, 0));
     // set_result_callback(input, cb, changed_cb, ctx, bytes, count) —
     // bytes and count ride the stack (args 4/5).
     (void)f.call_result("byte_input_set_result_callback",
@@ -155,6 +157,7 @@ TEST(MenuTest, GetViewYieldsHostWidgetView) {
     ASSERT_NE(view, 0u);
     // add_item(menu, label, icon, index, callback, context)
     ASSERT_TRUE(f.write_byte(narval::GuestPtr{0x20020000}, 'A'));
+    ASSERT_TRUE(f.write_byte(narval::GuestPtr{0x20020001}, 0));
     ASSERT_TRUE(f.call_result("menu_add_item", {menu, 0x20020000, 0, 7}, {0x10002000, 0x55}) == 0u);
 }
 

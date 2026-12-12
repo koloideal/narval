@@ -305,6 +305,22 @@ saved r4 → "invalid view dispatcher" на невинном вызове). Layo
 цикл уходит в 4G итераций и читает за границу backing. COUNT=1 с одной зануленной записью
 (sentinel) корректно завершает оба варианта итерации.
 
+### 4.4.2 Dirty-memory semantics (подтверждено dcf77_clock_spoof)
+
+Heap и stacks НЕ зануляются: GuestHeap::create и runtime_session заполняют регионы 0xCD.
+На устройстве RAM всегда грязная — приложения, работающие на железе, уже терпимы к мусору в
+uninit slack. Занулённая память — нереалистичная роскошь, создающая краши, которых на железе нет:
+dcf77 читает ldrb за границей 8-байтного DateTime (`[struct+8]`, куда `update_offset_datetime`
+копирует u16 из хвоста stack-буфера) и индексирует таблицу имён дней `(byte-1) % 7` — при byte=0
+получается -1 и чтение `WEEKDAYS[-1]`. Любой ненулевой байт даёт валидный индекс 0..6.
+
+Смежное правило для dispatch-таблиц: НЕЛЬЗЯ привязывать handler с out-параметром к имени функции
+с другой сигнатурой «для заполнения таблицы». `furi_hal_spi_release` был привязан к
+`hal_usb_set_config`, которая писала `usb_current_config_` по arg1 — т.е. по произвольному мусору
+в r1 гостя. Вызов `spi_release` попал на r1 = указатель в кадр caller'а и затёр saved r4 —
+corruption, невидимая watchpoint'ам записи (запись шла через host handler напрямую). Void-функции —
+`accept_noop`/`return_zero`/`return_one`, не чужой handler.
+
 ### 4.5 Storage
 
 1. `/ext` и `/int` — virtual namespaces, backed by app-private host storage.

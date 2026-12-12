@@ -83,7 +83,9 @@ Result<void> SegmentedGuestMemory::write(GuestPtr address, std::span<const std::
         const std::uint32_t current = address.value + static_cast<std::uint32_t>(written);
         Segment* segment = find_segment(current);
         if(segment == nullptr) {
-            return Result<void>::failure(memory_error(ErrorCode::OutOfBounds, "write to unmapped guest memory"));
+            return Result<void>::failure(memory_error(
+                ErrorCode::OutOfBounds,
+                "write to unmapped guest memory at 0x" + std::to_string(current)));
         }
         if(!has_permission(segment->permissions, MemoryPermission::Write)) {
             return Result<void>::failure(memory_error(
@@ -109,8 +111,9 @@ Result<std::vector<std::byte>> SegmentedGuestMemory::read(GuestPtr address, std:
         const std::uint32_t current = address.value + static_cast<std::uint32_t>(read);
         const Segment* segment = find_segment(current);
         if(segment == nullptr) {
-            return Result<std::vector<std::byte>>::failure(
-                memory_error(ErrorCode::OutOfBounds, "read from unmapped guest memory"));
+            return Result<std::vector<std::byte>>::failure(memory_error(
+                ErrorCode::OutOfBounds,
+                "read from unmapped guest memory at 0x" + std::to_string(current)));
         }
         if(!has_permission(segment->permissions, MemoryPermission::Read)) {
             return Result<std::vector<std::byte>>::failure(memory_error(

@@ -221,6 +221,7 @@ private:
 
     Result<void> accept_noop(ApiInvocation& invocation);
     Result<void> return_zero(ApiInvocation& invocation);
+    Result<void> return_one(ApiInvocation& invocation);
     Result<void> mutex_alloc(ApiInvocation& invocation);
     Result<void> mutex_free(ApiInvocation& invocation);
     Result<void> mutex_acquire(ApiInvocation& invocation);
@@ -346,6 +347,8 @@ private:
     Result<void> bit_buffer_append_byte(ApiInvocation& invocation);
     Result<void> log_set_level(ApiInvocation& invocation);
     Result<void> datetime_to_timestamp(ApiInvocation& invocation);
+    Result<void> datetime_timestamp_to_datetime(ApiInvocation& invocation);
+    Result<void> locale_format_date(ApiInvocation& invocation);
     Result<void> locale_enum(ApiInvocation& invocation);
     Result<void> pseudo_thread_id(ApiInvocation& invocation);
 

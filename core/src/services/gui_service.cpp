@@ -1274,19 +1274,10 @@ void GuiService::attach_framebuffer_mirror(GuestWorkItem& item) {
     auto previous = std::move(item.prepare);
     item.prepare = [this, previous = std::move(previous)]() {
         if(previous) previous();
-        auto& memory = heap_->memory();
-        draw_fb_snapshot_.assign(framebuffer_.bytes().begin(), framebuffer_.bytes().end());
-        (void)memory.write(guest_canvas_buffer_,
-            std::span<const std::byte>(framebuffer_.bytes().data(), MonoFramebuffer::byte_size));
+        sync_guest_canvas_buffer(heap_->memory(), true);
     };
     item.finish = [this](GuestMemory& memory) {
-        auto raw = memory.read(guest_canvas_buffer_, MonoFramebuffer::byte_size);
-        if(!raw || raw.value().size() < MonoFramebuffer::byte_size) return;
-        auto& host = framebuffer_.bytes_mut();
-        const auto& mirror = raw.value();
-        for(std::size_t i = 0; i < MonoFramebuffer::byte_size; ++i) {
-            if(mirror[i] != draw_fb_snapshot_[i]) host[i] = mirror[i];
-        }
+        sync_guest_canvas_buffer(memory, false);
     };
 }
 
@@ -5212,14 +5203,23 @@ void GuiService::sync_guest_canvas_buffer(GuestMemory& memory, bool to_guest) {
         if(!allocation) return;
         guest_canvas_buffer_ = allocation.value();
     }
+    auto& host = framebuffer_.bytes_mut();
     if(to_guest) {
         (void)memory.write(guest_canvas_buffer_,
             std::span<const std::byte>(framebuffer_.bytes().data(), MonoFramebuffer::byte_size));
+        guest_fb_baseline_.assign(host.begin(), host.end());
     } else {
+        // Diff-merge, never blind-copy: the guest mirror only covers bytes the
+        // guest itself touched since the last publish. A full memcpy would
+        // erase host-side canvas_* drawing with stale mirror bytes.
+        if(guest_fb_baseline_.empty()) return;
         auto raw = memory.read(guest_canvas_buffer_, MonoFramebuffer::byte_size);
-        if(raw) {
-            std::memcpy(framebuffer_.bytes_mut().data(), raw.value().data(), MonoFramebuffer::byte_size);
+        if(!raw || raw.value().size() < MonoFramebuffer::byte_size) return;
+        const auto& mirror = raw.value();
+        for(std::size_t i = 0; i < MonoFramebuffer::byte_size; ++i) {
+            if(mirror[i] != guest_fb_baseline_[i]) host[i] = mirror[i];
         }
+        guest_fb_baseline_.assign(host.begin(), host.end());
     }
 }
 

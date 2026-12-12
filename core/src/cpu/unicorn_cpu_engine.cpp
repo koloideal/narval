@@ -64,6 +64,7 @@ int fp_register(std::size_t index) {
 // Shared NARVAL_WATCH_ADDR target so host-side GuestMemory::write can report
 // stores that bypass Unicorn's execution-time mem hook.
 std::uint32_t g_watch_addr = 0;
+std::uint32_t g_watch_value = 0;
 
 class UnicornGuestMemory final : public GuestMemory {
 public:
@@ -163,7 +164,19 @@ public:
     Result<void> write(GuestPtr address, std::span<const std::byte> bytes) override {
         // Host-side writes bypass Unicorn mem hooks; mirror NARVAL_WATCH_ADDR here
         // so host stores to the watched address are also reported.
-        if(g_watch_addr != 0 && bytes.size() != 0 &&
+        if(g_watch_value != 0) {
+            for(std::size_t off = 0; off + 4 <= bytes.size(); ++off) {
+                std::uint32_t v = 0;
+                std::memcpy(&v, bytes.data() + off, 4);
+                if(v == g_watch_value) {
+                    std::fprintf(stderr,
+                        "[watch-host] write 0x%x @0x%08x (+%zu of %u)\n",
+                        g_watch_value, address.value + off, off,
+                        static_cast<unsigned>(bytes.size()));
+                    break;
+                }
+            }
+        } else if(g_watch_addr != 0 && bytes.size() != 0 &&
            address.value <= g_watch_addr &&
            g_watch_addr < address.value + static_cast<std::uint32_t>(bytes.size())) {
             const std::size_t off = g_watch_addr - address.value;
@@ -181,7 +194,9 @@ public:
             const std::uint32_t current = address.value + static_cast<std::uint32_t>(written);
             RegionRecord* region = find_region_containing(current);
             if(region == nullptr) {
-                return Result<void>::failure(validation_error(ErrorCode::OutOfBounds, "write to unmapped guest memory"));
+                return Result<void>::failure(validation_error(
+                    ErrorCode::OutOfBounds,
+                    "write to unmapped guest memory at 0x" + std::to_string(current)));
             }
             if(!has_permission(region->permissions, MemoryPermission::Write)) {
                 return Result<void>::failure(validation_error(
@@ -207,8 +222,9 @@ public:
             const std::uint32_t current = address.value + static_cast<std::uint32_t>(read);
             const RegionRecord* region = find_region_containing(current);
             if(region == nullptr) {
-                return Result<std::vector<std::byte>>::failure(
-                    validation_error(ErrorCode::OutOfBounds, "read from unmapped guest memory"));
+                return Result<std::vector<std::byte>>::failure(validation_error(
+                    ErrorCode::OutOfBounds,
+                    "read from unmapped guest memory at 0x" + std::to_string(current)));
             }
             if(!has_permission(region->permissions, MemoryPermission::Read)) {
                 return Result<std::vector<std::byte>>::failure(validation_error(
@@ -325,6 +341,39 @@ struct UnicornCpuEngine::Impl {
     // watched 4-byte window, printing the writing pc and value.
     uc_hook watch_hook_handle = 0;
     std::uint32_t watch_addr = 0;
+    std::uint32_t watch_value = 0;
+    // Debug flow trace (NARVAL_TRACE_FLOW): ring buffer of recent guest PCs,
+    // dumped into the diagnostic on memory fault.
+    bool trace_flow = std::getenv("NARVAL_TRACE_FLOW") != nullptr;
+    static constexpr std::size_t kFlowRingSize = 64;
+    std::array<std::uint32_t, kFlowRingSize> flow_ring{};
+    std::size_t flow_ring_pos = 0;
+
+    std::uint32_t watch_read_addr = 0;
+    uc_hook watch_read_hook_handle = 0;
+    // NARVAL_POLL_ADDR: read the word every guest instruction and report the
+    // pc at which it changes — catches corruption invisible to mem hooks.
+    std::uint32_t poll_addr = 0;
+    std::uint32_t poll_last = 0;
+
+    static void watch_read_hook(
+        uc_engine* uc,
+        int /*type*/,
+        std::uint64_t address,
+        int size,
+        std::int64_t value,
+        void* user_data) {
+        auto* impl = static_cast<Impl*>(user_data);
+        if(address >= impl->watch_read_addr + 0x40 ||
+           address + static_cast<std::uint32_t>(size) <= impl->watch_read_addr)
+            return;
+        std::uint32_t pc = 0;
+        (void)uc_reg_read(uc, UC_ARM_REG_PC, &pc);
+        std::uint32_t word = 0;
+        (void)uc_mem_read(uc, address, &word, 4);
+        fprintf(stderr, "[watch-read] pc=0x%08x read @0x%llx size=%d -> 0x%08x\n",
+            pc, static_cast<unsigned long long>(address), size, word);
+    }
 
     static void watch_hook(
         uc_engine* uc,
@@ -334,12 +383,30 @@ struct UnicornCpuEngine::Impl {
         std::int64_t value,
         void* user_data) {
         auto* impl = static_cast<Impl*>(user_data);
-        if(address > impl->watch_addr || address + static_cast<std::uint32_t>(size) <= impl->watch_addr)
-            return;
+        if(impl->watch_value != 0) {
+            // Value mode (NARVAL_WATCH_VALUE): fire when the value appears
+            // inside the stored bytes (catches strd-style wide stores).
+            bool hit = false;
+            for(int off = 0; off + 4 <= size; ++off) {
+                if(static_cast<std::uint32_t>(
+                       (value >> (8u * static_cast<unsigned>(off))) & 0xffffffffull) ==
+                   impl->watch_value) {
+                    hit = true;
+                    break;
+                }
+            }
+            if(!hit) return;
+        } else {
+            // Window: watch_addr .. watch_addr+0x40 (covers a pushed-reg frame).
+            if(address >= impl->watch_addr + 0x40 ||
+               address + static_cast<std::uint32_t>(size) <= impl->watch_addr)
+                return;
+        }
         std::uint32_t pc = 0;
         (void)uc_reg_read(uc, UC_ARM_REG_PC, &pc);
-        fprintf(stderr, "[watch] pc=0x%08x write 0x%llx @0x%08x size=%d\n",
-            pc, static_cast<unsigned long long>(value), impl->watch_addr, size);
+        fprintf(stderr, "[watch] pc=0x%08x write 0x%llx @0x%llx size=%d\n",
+            pc, static_cast<unsigned long long>(value),
+            static_cast<unsigned long long>(address), size);
     }
 
     ~Impl() {
@@ -354,6 +421,18 @@ void UnicornCpuEngine::code_hook(uc_engine* uc, std::uint64_t address, std::uint
     auto* impl = static_cast<UnicornCpuEngine::Impl*>(user_data);
     ++impl->instructions_executed;
     impl->last_hook_pc = static_cast<std::uint32_t>(address);
+    if(impl->trace_flow) {
+        impl->flow_ring[impl->flow_ring_pos] = static_cast<std::uint32_t>(address);
+        impl->flow_ring_pos = (impl->flow_ring_pos + 1) % Impl::kFlowRingSize;
+    }
+    if(impl->poll_addr != 0) {
+        std::uint32_t word = 0;
+        if(uc_mem_read(uc, impl->poll_addr, &word, 4) == UC_ERR_OK && word != impl->poll_last) {
+            fprintf(stderr, "[poll] @0x%08x: %08x -> %08x at pc=0x%08x\n",
+                impl->poll_addr, impl->poll_last, word, impl->last_hook_pc);
+            impl->poll_last = word;
+        }
+    }
     if(impl->api_thunk_size != 0 &&
        address >= impl->api_thunk_base.value &&
        address < static_cast<std::uint64_t>(impl->api_thunk_base.value) + impl->api_thunk_size) {
@@ -430,9 +509,17 @@ Result<std::unique_ptr<UnicornCpuEngine>> UnicornCpuEngine::create() {
         engine->impl_->mem_invalid_hook_handle = invalid_handle;
     }
 
-    if(const char* watch = std::getenv("NARVAL_WATCH_ADDR")) {
-        engine->impl_->watch_addr = static_cast<std::uint32_t>(std::strtoul(watch, nullptr, 0));
+    const char* watchv = std::getenv("NARVAL_WATCH_VALUE");
+    const char* watch = std::getenv("NARVAL_WATCH_ADDR");
+    if(watchv != nullptr) {
+        engine->impl_->watch_value = static_cast<std::uint32_t>(std::strtoul(watchv, nullptr, 0));
+    }
+    if(watch != nullptr || watchv != nullptr) {
+        if(watch != nullptr) {
+            engine->impl_->watch_addr = static_cast<std::uint32_t>(std::strtoul(watch, nullptr, 0));
+        }
         g_watch_addr = engine->impl_->watch_addr;
+        g_watch_value = engine->impl_->watch_value;
         uc_hook watch_handle = 0;
         error = uc_hook_add(
             uc,
@@ -443,6 +530,26 @@ Result<std::unique_ptr<UnicornCpuEngine>> UnicornCpuEngine::create() {
             1,
             0);
         if(error == UC_ERR_OK) engine->impl_->watch_hook_handle = watch_handle;
+    }
+
+    if(const char* polla = std::getenv("NARVAL_POLL_ADDR")) {
+        engine->impl_->poll_addr =
+            static_cast<std::uint32_t>(std::strtoul(polla, nullptr, 0));
+    }
+
+    if(const char* watchr = std::getenv("NARVAL_WATCH_READ")) {
+        engine->impl_->watch_read_addr =
+            static_cast<std::uint32_t>(std::strtoul(watchr, nullptr, 0));
+        uc_hook rhook = 0;
+        error = uc_hook_add(
+            uc,
+            &rhook,
+            UC_HOOK_MEM_READ,
+            reinterpret_cast<void*>(&Impl::watch_read_hook),
+            engine->impl_.get(),
+            1,
+            0);
+        if(error == UC_ERR_OK) engine->impl_->watch_read_hook_handle = rhook;
     }
 
     return Result<std::unique_ptr<UnicornCpuEngine>>::success(std::move(engine));
@@ -604,6 +711,42 @@ Result<RunOutcome> UnicornCpuEngine::run_slice(RunBudget budget) {
             " r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x lr=%08x sp=%08x",
             rv[0], rv[1], rv[2], rv[3], rv[4], rv[5], rv[6], rv[7]);
         diagnostic += regs;
+        {
+            // Dump stack words around sp — catches corrupted saved-reg slots.
+            char membuf[256];
+            std::size_t pos = 0;
+            for(std::uint32_t off = 0; off < 0x40; off += 4) {
+                std::uint32_t word = 0;
+                if(uc_mem_read(impl_->uc, rv[7] + off, &word, 4) == UC_ERR_OK &&
+                   pos + 24 < sizeof(membuf)) {
+                    pos += static_cast<std::size_t>(snprintf(
+                        membuf + pos, sizeof(membuf) - pos,
+                        " %08x:%08x", rv[7] + off, word));
+                }
+            }
+            diagnostic += " stack:";
+            diagnostic += membuf;
+            if(impl_->mem_fault_address != 0) {
+                std::uint32_t word = 0;
+                char addrbuf[64];
+                if(uc_mem_read(impl_->uc, 0x3000ff88, &word, 4) == UC_ERR_OK) {
+                    (void)snprintf(addrbuf, sizeof(addrbuf),
+                        " mem@ff88=%08x", word);
+                    diagnostic += addrbuf;
+                }
+            }
+        }
+        if(impl_->trace_flow) {
+            diagnostic += " flow:";
+            for(std::size_t i = 0; i < Impl::kFlowRingSize; ++i) {
+                const std::size_t idx =
+                    (impl_->flow_ring_pos + i) % Impl::kFlowRingSize;
+                if(impl_->flow_ring[idx] == 0) continue;
+                char pcbuf[12];
+                (void)snprintf(pcbuf, sizeof(pcbuf), " %x", impl_->flow_ring[idx]);
+                diagnostic += pcbuf;
+            }
+        }
     }
     outcome.diagnostic = diagnostic;
     if(impl_->mem_fault_seen) outcome.fault_address = impl_->mem_fault_address;

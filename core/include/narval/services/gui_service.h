@@ -701,7 +701,10 @@ private:
     // Per-draw mirror bookkeeping: the draw item's prepare hook snapshots the
     // host framebuffer into the guest mirror; the finish hook copies back
     // only the bytes the guest modified.
-    std::vector<std::byte> draw_fb_snapshot_;
+    // Last framebuffer state published into the guest mirror buffer; the
+    // from_guest sync diff-merges against it so stale mirror bytes never
+    // clobber host-side canvas_* drawing.
+    std::vector<std::byte> guest_fb_baseline_;
     std::uint32_t input_sequence_ = 0;
     std::uint32_t active_input_viewport_ = 0;
     // Synthetic-thunk addresses planted in materialized dispatcher ViewPorts.

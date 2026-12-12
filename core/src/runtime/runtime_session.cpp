@@ -76,7 +76,6 @@ Result<std::unique_ptr<RuntimeSession>> RuntimeSession::create(
         FapImageLoader::unload(image, memory);
         return Result<std::unique_ptr<RuntimeSession>>::failure(stack_mapped.error());
     }
-
     auto callback_stack_mapped = memory.map(
         memory_options.callback_stack_base,
         memory_options.callback_stack_size,
@@ -88,7 +87,6 @@ Result<std::unique_ptr<RuntimeSession>> RuntimeSession::create(
         FapImageLoader::unload(image, memory);
         return Result<std::unique_ptr<RuntimeSession>>::failure(callback_stack_mapped.error());
     }
-
     // STM32WB55 system-memory data page: unique device id + flash/package
     // engineering bytes. Apps read them raw for identity (device_info,
     // wav_recorder). Plain read-only RAM seeded with plausible constants.
@@ -256,6 +254,9 @@ Result<RuntimeSliceResult> RuntimeSession::execute_context(CpuContext& context, 
             context,
             *memory_);
         if(!dispatched) return Result<RuntimeSliceResult>::failure(dispatched.error());
+        if(trace_api_enabled() && std::getenv("NARVAL_TRACE_RESULTS") != nullptr) {
+            fprintf(stderr, "  -> r0=%08x\n", context.r[0]);
+        }
 
         if(dispatched.value().block_requested) {
             result.status = RuntimeSliceStatus::Blocked;

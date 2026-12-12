@@ -129,24 +129,24 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_delay_us", &FuriService::delay_us},
         {"furi_hal_rtc_get_timestamp", &FuriService::rtc_get_timestamp},
         {"furi_hal_speaker_is_mine", &FuriService::hal_speaker_is_mine},
-        {"furi_hal_usb_unlock", &FuriService::hal_usb_set_config},
-        {"furi_hal_usb_lock", &FuriService::hal_usb_set_config},
-        {"furi_hal_serial_tx_wait_complete", &FuriService::hal_usb_set_config},
+        {"furi_hal_usb_unlock", &FuriService::accept_noop},
+        {"furi_hal_usb_lock", &FuriService::accept_noop},
+        {"furi_hal_serial_tx_wait_complete", &FuriService::accept_noop},
         {"furi_hal_version_get_name_ptr", &FuriService::hal_version_get_name_ptr},
         {"memmgr_get_free_heap", &FuriService::memmgr_get_free_heap},
         {"memmgr_get_total_heap", &FuriService::memmgr_get_free_heap},
         {"memmgr_get_minimum_free_heap", &FuriService::memmgr_get_free_heap},
-        {"furi_hal_spi_acquire", &FuriService::hal_speaker_acquire},
-        {"furi_hal_spi_release", &FuriService::hal_usb_set_config},
-        {"bt_profile_restore_default", &FuriService::hal_usb_set_config},
-        {"bt_profile_start", &FuriService::hal_usb_set_config},
-        {"bt_disconnect", &FuriService::hal_usb_set_config},
-        {"furi_hal_power_suppress_charge_enter", &FuriService::hal_usb_set_config},
-        {"furi_hal_power_suppress_charge_exit", &FuriService::hal_usb_set_config},
+        {"furi_hal_spi_acquire", &FuriService::accept_noop},
+        {"furi_hal_spi_release", &FuriService::accept_noop},
+        {"bt_profile_restore_default", &FuriService::return_one},
+        {"bt_profile_start", &FuriService::generic_alloc},
+        {"bt_disconnect", &FuriService::accept_noop},
+        {"furi_hal_power_suppress_charge_enter", &FuriService::accept_noop},
+        {"furi_hal_power_suppress_charge_exit", &FuriService::accept_noop},
         {"furi_hal_random_fill_buf", &FuriService::hal_random_fill_buf},
         {"furi_hal_usb_get_config", &FuriService::hal_usb_get_config},
-        {"furi_hal_usb_enable", &FuriService::hal_usb_set_config},
-        {"furi_hal_usb_disable", &FuriService::hal_usb_set_config},
+        {"furi_hal_usb_enable", &FuriService::return_one},
+        {"furi_hal_usb_disable", &FuriService::accept_noop},
         {"expansion_disable", &FuriService::expansion_control},
         {"furi_kernel_get_tick_frequency", &FuriService::kernel_tick_frequency},
         {"furi_thread_set_callback", &FuriService::thread_set_callback},
@@ -236,6 +236,8 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_thread_get_appid", &FuriService::pseudo_thread_id},
         {"furi_thread_set_signal_callback", &FuriService::accept_noop},
         {"datetime_datetime_to_timestamp", &FuriService::datetime_to_timestamp},
+        {"datetime_timestamp_to_datetime", &FuriService::datetime_timestamp_to_datetime},
+        {"locale_format_date", &FuriService::locale_format_date},
         {"locale_get_time_format", &FuriService::locale_enum},
         {"locale_get_date_format", &FuriService::locale_enum},
         {"locale_get_measurement_unit", &FuriService::locale_enum},
@@ -301,6 +303,11 @@ Result<void> FuriService::accept_noop(ApiInvocation& invocation) {
 
 Result<void> FuriService::return_zero(ApiInvocation& invocation) {
     invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::return_one(ApiInvocation& invocation) {
+    invocation.set_result_u32(1);
     return Result<void>::success();
 }
 
@@ -1890,19 +1897,19 @@ Result<void> FuriService::rtc_get_datetime(ApiInvocation& invocation) {
     std::tm tm_value{};
     localtime_r(&now, &tm_value);
     // DateTime (lib/datetime/datetime.h): u8 hour, u8 minute, u8 second,
-    // u8 day, u8 month, u16 year, u8 weekday — 8 bytes total. Callers may
-    // overlay the buffer on saved registers; writing past it corrupts the
-    // caller's stacked r4.
-    std::array<std::byte, 8> bytes{};
+    // u8 day, u8 month, u16 year, u8 weekday — C layout pads year to offset 6
+    // and puts weekday at offset 8: 10 bytes total. Callers may overlay the
+    // buffer on saved registers; writing past it corrupts the caller's stack.
+    std::array<std::byte, 10> bytes{};
     bytes[0] = static_cast<std::byte>(tm_value.tm_hour);
     bytes[1] = static_cast<std::byte>(tm_value.tm_min);
     bytes[2] = static_cast<std::byte>(tm_value.tm_sec);
     bytes[3] = static_cast<std::byte>(tm_value.tm_mday);
     bytes[4] = static_cast<std::byte>(tm_value.tm_mon + 1);
     const std::uint16_t year = static_cast<std::uint16_t>(tm_value.tm_year + 1900);
-    bytes[5] = static_cast<std::byte>(year & 0xff);
-    bytes[6] = static_cast<std::byte>((year >> 8) & 0xff);
-    bytes[7] = static_cast<std::byte>(tm_value.tm_wday == 0 ? 7 : tm_value.tm_wday);
+    bytes[6] = static_cast<std::byte>(year & 0xff);
+    bytes[7] = static_cast<std::byte>((year >> 8) & 0xff);
+    bytes[8] = static_cast<std::byte>(tm_value.tm_wday == 0 ? 7 : tm_value.tm_wday);
     auto written = invocation.memory().write(GuestPtr{ptr.value()}, std::span<const std::byte>(bytes.data(), bytes.size()));
     if(!written) return Result<void>::failure(written.error());
     invocation.set_result_u32(0);
@@ -2429,20 +2436,85 @@ Result<void> FuriService::log_set_level(ApiInvocation& invocation) {
 }
 
 Result<void> FuriService::datetime_to_timestamp(ApiInvocation& invocation) {
-    // DateTime layout: uint8 hour/min/sec, pad, uint16 year, uint8 month/day/weekday.
+    // DateTime (lib/datetime/datetime.h): u8 hour, u8 minute, u8 second,
+    // u8 day, u8 month, u16 year at offset 6 (aligned), u8 weekday at 8 —
+    // 10 bytes.
     auto ptr = arg(invocation, 0);
     if(!ptr) return Result<void>::failure(ptr.error());
-    auto raw = invocation.memory().read(GuestPtr{ptr.value()}, 12);
+    auto raw = invocation.memory().read(GuestPtr{ptr.value()}, 10);
     if(!raw) return Result<void>::failure(raw.error());
     const auto* b = raw.value().data();
     std::tm tm{};
     tm.tm_hour = static_cast<int>(b[0]);
     tm.tm_min = static_cast<int>(b[1]);
     tm.tm_sec = static_cast<int>(b[2]);
-    tm.tm_year = static_cast<int>(b[5]) * 256 + static_cast<int>(b[4]) - 1900;
-    tm.tm_mon = static_cast<int>(b[6]) - 1;
-    tm.tm_mday = static_cast<int>(b[7]);
+    tm.tm_mday = static_cast<int>(b[3]);
+    tm.tm_mon = static_cast<int>(b[4]) - 1;
+    tm.tm_year = static_cast<int>(b[6]) + static_cast<int>(b[7]) * 256 - 1900;
     invocation.set_result_u32(static_cast<std::uint32_t>(std::mktime(&tm)));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::datetime_timestamp_to_datetime(ApiInvocation& invocation) {
+    auto ts = arg(invocation, 0);
+    auto ptr = arg(invocation, 1);
+    if(!ts) return Result<void>::failure(ts.error());
+    if(!ptr) return Result<void>::failure(ptr.error());
+    const std::time_t t = static_cast<std::time_t>(ts.value());
+    std::tm tm_value{};
+    gmtime_r(&t, &tm_value);
+    std::array<std::byte, 10> bytes{};
+    bytes[0] = static_cast<std::byte>(tm_value.tm_hour);
+    bytes[1] = static_cast<std::byte>(tm_value.tm_min);
+    bytes[2] = static_cast<std::byte>(tm_value.tm_sec);
+    bytes[3] = static_cast<std::byte>(tm_value.tm_mday);
+    bytes[4] = static_cast<std::byte>(tm_value.tm_mon + 1);
+    const std::uint16_t year = static_cast<std::uint16_t>(tm_value.tm_year + 1900);
+    bytes[6] = static_cast<std::byte>(year & 0xff);
+    bytes[7] = static_cast<std::byte>((year >> 8) & 0xff);
+    bytes[8] = static_cast<std::byte>(tm_value.tm_wday == 0 ? 7 : tm_value.tm_wday);
+    auto written = invocation.memory().write(GuestPtr{ptr.value()}, std::span<const std::byte>(bytes.data(), bytes.size()));
+    if(!written) return Result<void>::failure(written.error());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::locale_format_date(ApiInvocation& invocation) {
+    // locale_format_date(FuriString*, const DateTime*, LocaleDateFormat, const char* sep)
+    auto handle = arg(invocation, 0);
+    auto ptr = arg(invocation, 1);
+    auto format = arg(invocation, 2);
+    auto sep_ptr = arg(invocation, 3);
+    if(!handle) return Result<void>::failure(handle.error());
+    if(!ptr) return Result<void>::failure(ptr.error());
+    if(!format) return Result<void>::failure(format.error());
+    if(!sep_ptr) return Result<void>::failure(sep_ptr.error());
+    auto raw = invocation.memory().read(GuestPtr{ptr.value()}, 10);
+    if(!raw) return Result<void>::failure(raw.error());
+    const auto* b = raw.value().data();
+    const unsigned day = static_cast<unsigned>(b[3]);
+    const unsigned month = static_cast<unsigned>(b[4]);
+    const unsigned year = static_cast<unsigned>(b[6]) + static_cast<unsigned>(b[7]) * 256;
+    std::string sep = "-";
+    if(sep_ptr.value() != 0) {
+        auto s = read_guest_cstring(invocation.memory(), GuestPtr{sep_ptr.value()});
+        if(s) sep = std::move(s.value());
+    }
+    char buf[24];
+    switch(format.value()) {
+    case 1: // MDY
+        std::snprintf(buf, sizeof(buf), "%02u%s%02u%s%04u", month, sep.c_str(), day, sep.c_str(), year);
+        break;
+    case 2: // YMD
+        std::snprintf(buf, sizeof(buf), "%04u%s%02u%s%02u", year, sep.c_str(), month, sep.c_str(), day);
+        break;
+    default: // DMY
+        std::snprintf(buf, sizeof(buf), "%02u%s%02u%s%04u", day, sep.c_str(), month, sep.c_str(), year);
+        break;
+    }
+    auto written = write_string_object(handle.value(), buf, invocation.memory());
+    if(!written) return Result<void>::failure(written.error());
+    invocation.set_result_u32(0);
     return Result<void>::success();
 }
 
