@@ -454,6 +454,30 @@ Result<void> PeripheralService::populate_variables(const LoadedFapImage& image, 
         } else if(name == "furi_hal_i2c_bus_external" || name == "furi_hal_i2c_bus_power") {
             if(placement.backing_size < 12) continue;
             (void)w32(at, name == "furi_hal_i2c_bus_power" ? i2c1 : i2c3);
+        } else if(name == "usb_hid" || name == "usb_cdc" || name == "usb_serial") {
+            // Firmware exports these as FuriHalUsbInterface structs. Apps
+            // clone them into their own interface and patch descriptor bytes
+            // (dev_descr/cfg_descr/str_*_descr pointers at +0x10..+0x20), so
+            // each must point at a real writable buffer; callback slots at
+            // +0..+0xc get the noop thunk in case an app passes the stock
+            // interface itself to furi_hal_usb_set_config.
+            if(placement.backing_size < 0x2c) continue;
+            (void)w32(at, usbd_noop_thunk_);
+            (void)w32(at + 4, usbd_noop_thunk_);
+            (void)w32(at + 8, usbd_noop_thunk_);
+            (void)w32(at + 0xc, usbd_noop_thunk_);
+            (void)w32(at + 0x10, alloc_struct(0x20)); // dev_descr
+            (void)w32(at + 0x14, alloc_struct(0x40)); // cfg_descr
+            (void)w32(at + 0x18, alloc_struct(0x20)); // str_man_descr
+            (void)w32(at + 0x1c, alloc_struct(0x20)); // str_prod_descr
+            (void)w32(at + 0x20, alloc_struct(0x20)); // str_serial_descr
+        } else if(name.rfind("usbd_", 0) == 0) {
+            // usbd_devfs etc. are struct usbd_driver vtables — every slot a
+            // function pointer the guest tail-calls.
+            if(usbd_noop_thunk_ == 0) continue;
+            for(std::uint32_t off = 0; off + 4 <= placement.backing_size; off += 4) {
+                (void)w32(at + off, usbd_noop_thunk_);
+            }
         } else if(name == "gpio_pins" || name == "input_pins") {
             // Firmware resource tables apps iterate directly (12/16-byte
             // records). GpioPinRecord {pin, name, channel u8, pwm u8, number
@@ -1188,6 +1212,12 @@ Result<void> PeripheralService::register_handlers(ApiDispatcher& dispatcher) {
             [this, handler](ApiInvocation& invocation) { return (this->*handler)(invocation); });
         if(!registered) return registered;
     }
+    // Synthetic thunk for materialized usbd_* driver tables: firmware exports
+    // them as data symbols (struct usbd_driver vtables) that guests store into
+    // usbd_device fields and tail-call through. Slots must be guest-executable
+    // addresses, so the table is filled with this no-op thunk.
+    usbd_noop_thunk_ = dispatcher.register_synthetic_thunk(
+        "usbd_driver_noop", [this](ApiInvocation& i) { return return_zero(i); }).value;
     return Result<void>::success();
 }
 

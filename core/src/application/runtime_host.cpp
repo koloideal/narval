@@ -206,6 +206,9 @@ void register_bus_variables(ApiCatalog& catalog) {
         {"usb_hid", 128},
         {"usb_cdc", 128},
         {"usb_serial", 128},
+        // usbd_devfs is an exported struct usbd_driver vtable (data symbol),
+        // not a function — populated with noop thunks in populate_variables.
+        {"usbd_devfs", 64},
         {"furi_hal_spi_preset_2edge_low_8m", 40},
         {"furi_hal_spi_preset_1edge_low_8m", 40},
         {"furi_hal_spi_preset_1edge_low_4m", 40},

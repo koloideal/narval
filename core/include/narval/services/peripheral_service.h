@@ -113,6 +113,7 @@ private:
     HandleTable* handles_;
     GuestHeap* heap_;
     GuestWorkQueue* work_queue_;
+    std::uint32_t usbd_noop_thunk_ = 0;
 
     WindowDevice peripheral_window_;
     WindowDevice ppb_window_;

@@ -118,7 +118,9 @@ Loader pipeline
 4. Структуры, которые guest читает напрямую, должны физически лежать в guest memory с точным
    ARM32 layout, packing, alignment и endianness.
 5. Null page не mapped; null dereference должен диагностироваться сразу.
-6. `.text`/`.rodata`/`.data`/`.bss` имеют разные permissions там, где engine/platform это позволяет.
+6. `.text` получает Read|Execute; все не-exec loadable секции — Read|Write. На железе весь образ
+   fap живёт в RAM и loader НЕ ставит MPU-защиту на `.rodata`: приложения валидно самопатчат
+   дескрипторные таблицы в формально-readonly секциях (fmf2usb_midi, midiocarina).
 7. `.bss` всегда зануляется.
 8. `malloc/calloc/realloc/free` выделяют память только в guest heap.
 9. Чтение/запись за границами mapped memory — structured error, не silent corruption.
@@ -334,7 +336,18 @@ corruption, невидимая watchpoint'ам записи (запись шла
   out-pointer. Firmware вызывает `new_if->init(&udev, new_if, ctx)` **синхронно** до возврата
   (api_lock). Воспроизведено: request_block на внутреннем EventFlagObject + finish-хук work
   item'а. `udev[0]` = usbd_driver* — таблица fn-ptr'ов, которую init-колбэк хвостово вызывает
-  (`bx [drv+8]`): все слоты = synthetic no-op thunk.
+  (`bx [drv+8]`): все слоты = synthetic no-op thunk. Init-колбэк вызывается только если
+  `new_if[0]` — указатель в диапазоне loaded image (0x10000000..0x1fffffff): часть приложений
+  передаёт в set_config не-интерфейсные структуры/thunk-адреса, и [0] у них — мусор.
+- `usbd_devfs` (и прочие `usbd_*`) — DATA symbol: `struct usbd_driver` vtable, все слоты —
+  fn-ptr'ы. Должен резолвиться как variable backing, заполненный noop-thunk'ами; иначе
+  приложение пишет thunk-адрес в `dev->driver` и прыгает в байты thunk-стаба (0xde01de =
+  `udf #0/udf #1` соседнего thunk'а — диагностическая сигнатура «дереференснули function thunk
+  как структуру»).
+- `usb_hid`/`usb_cdc`/`usb_serial` — экспортируемые `FuriHalUsbInterface` структуры, не
+  буферы байт: +0..+0xc init/deinit/wakeup/suspend (noop thunk), +0x10 dev_descr,
+  +0x14 cfg_descr, +0x18..+0x20 str_*_descr — указатели на writable буферы, приложения
+  патчат VID/PID прямо в них (ldtoypad).
 - `struct ViewPort` подтверждённый layout: `+0x10 draw_cb, +0x14 draw_ctx, +0x18 input_cb,
   +0x1c input_ctx` (приложения читают сохранённые колбэки по этим офсетам и chain'ятся;
   +0x14/+0x1c = dispatcher ptr как context).

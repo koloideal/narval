@@ -64,6 +64,11 @@ Result<MemoryLayoutPlan> MemoryLayoutPlanner::plan(
         }
         if((section.flags & shf_execinstr) != 0) {
             permissions = permissions | MemoryPermission::Execute;
+        } else {
+            // On device the whole fap image lives in RAM and the loader does
+            // not MPU-protect .rodata — firmware-internal apps self-patch
+            // descriptor tables stored in nominally-readonly sections.
+            permissions = permissions | MemoryPermission::Write;
         }
 
         plan.placements.push_back(SectionPlacement{

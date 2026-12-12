@@ -178,6 +178,7 @@ void register_bus_variables(ApiCatalog& catalog) {
         {"furi_hal_spi_preset_1edge_low_4m", 40},
         {"furi_hal_spi_preset_1edge_low_16m", 40},
         {"furi_hal_spi_preset_1edge_low_2m", 40},
+        {"usbd_devfs", 64},
     };
     for(const auto& [name, size] : sizes) {
         ApiSymbolDescription variable;

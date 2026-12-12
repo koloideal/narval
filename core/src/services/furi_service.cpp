@@ -2094,7 +2094,12 @@ Result<void> FuriService::hal_usb_set_config(ApiInvocation& invocation) {
     usb_current_config_ = new_mode ? new_mode.value() : 0;
     if(new_mode && new_mode.value() != 0) {
         auto init_ptr = invocation.memory().read_u32(GuestPtr{new_mode.value()});
-        if(init_ptr && init_ptr.value() != 0) {
+        // Only call init when it is a plausible guest code pointer in the
+        // loaded image — some apps pass imported-variable stubs or unrelated
+        // structs whose first word is not a function pointer.
+        const bool plausible = init_ptr && init_ptr.value() >= 0x10000000u &&
+                               init_ptr.value() < 0x20000000u;
+        if(plausible) {
             std::uint32_t udev_ptr = 0;
             // usbd_device[0] is a usbd_driver* whose slots are function
             // pointers the init callback tail-calls (e.g. ldr r3,[dev];
