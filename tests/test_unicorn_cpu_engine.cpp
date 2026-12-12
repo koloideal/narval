@@ -26,7 +26,7 @@ struct EngineFixture {
     }
 };
 
-TEST(UnicornCpuEngineTest, MemoryAdapterPreservesExactRegionSemantics) {
+TEST(UnicornCpuEngineTest, MemoryAdapterPreservesMappedPageSemantics) {
     auto engine = EngineFixture::make();
     ASSERT_NE(engine, nullptr);
 
@@ -37,7 +37,15 @@ TEST(UnicornCpuEngineTest, MemoryAdapterPreservesExactRegionSemantics) {
     auto read = memory.read(code_base, bytes.size());
     ASSERT_TRUE(read) << read.error().message;
     EXPECT_EQ(read.value(), std::vector<std::byte>(bytes.begin(), bytes.end()));
-    EXPECT_FALSE(memory.is_mapped(code_base + 16));
+    // uc_mem_map is page-granular: the slack inside the mapped page is
+    // guest-visible (guest loads/stores succeed there), so the host adapter
+    // reports and serves it too. The true unmapped boundary is the page end.
+    EXPECT_TRUE(memory.is_mapped(code_base + 16));
+    EXPECT_TRUE(memory.is_mapped(code_base + 0xfff));
+    EXPECT_FALSE(memory.is_mapped(code_base + 0x1000));
+    auto slack = memory.read(code_base + 16, 4);
+    ASSERT_TRUE(slack) << slack.error().message;
+    EXPECT_EQ(slack.value(), std::vector<std::byte>(4, std::byte{0}));
 
     ASSERT_TRUE(memory.protect(code_base, 16, MemoryPermission::Read | MemoryPermission::Execute));
     EXPECT_FALSE(memory.write(code_base, bytes));

@@ -204,8 +204,8 @@ public:
                     "write to non-writable region '" + region->name + "'"));
             }
 
-            const std::size_t offset = static_cast<std::size_t>(current - region->base.value);
-            const std::size_t chunk = std::min(region->size - offset, bytes.size() - written);
+            const std::size_t offset = static_cast<std::size_t>(current - region->aligned_base);
+            const std::size_t chunk = std::min(region->aligned_size - offset, bytes.size() - written);
             const uc_err error = uc_mem_write(uc_, current, bytes.data() + written, chunk);
             if(error != UC_ERR_OK) {
                 return Result<void>::failure(unicorn_error(ErrorCode::IoFailure, "uc_mem_write", error));
@@ -232,8 +232,8 @@ public:
                     "read from non-readable region '" + region->name + "'"));
             }
 
-            const std::size_t offset = static_cast<std::size_t>(current - region->base.value);
-            const std::size_t chunk = std::min(region->size - offset, size - read);
+            const std::size_t offset = static_cast<std::size_t>(current - region->aligned_base);
+            const std::size_t chunk = std::min(region->aligned_size - offset, size - read);
             const uc_err error = uc_mem_read(uc_, current, output.data() + read, chunk);
             if(error != UC_ERR_OK) {
                 return Result<std::vector<std::byte>>::failure(
@@ -290,8 +290,20 @@ private:
             return static_cast<std::uint64_t>(base.value) + size;
         }
 
+        std::uint64_t aligned_end() const {
+            return static_cast<std::uint64_t>(aligned_base) + aligned_size;
+        }
+
         bool contains(std::uint32_t address) const {
             return address >= base.value && static_cast<std::uint64_t>(address) < end();
+        }
+
+        // Page slack inside the uc_mem_map'd range is guest-visible RAM: guest
+        // accesses hit Unicorn's page mapping directly, so host-side reads and
+        // writes must accept the same span. Aligned ranges can never overlap
+        // (uc_mem_map rejects them), so first-match order is safe.
+        bool contains_in_mapped_page(std::uint32_t address) const {
+            return address >= aligned_base && static_cast<std::uint64_t>(address) < aligned_end();
         }
     };
 
@@ -303,14 +315,14 @@ private:
 
     RegionRecord* find_region_containing(std::uint32_t address) {
         for(auto& region : regions_) {
-            if(region.contains(address)) return &region;
+            if(region.contains_in_mapped_page(address)) return &region;
         }
         return nullptr;
     }
 
     const RegionRecord* find_region_containing(std::uint32_t address) const {
         for(const auto& region : regions_) {
-            if(region.contains(address)) return &region;
+            if(region.contains_in_mapped_page(address)) return &region;
         }
         return nullptr;
     }

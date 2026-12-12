@@ -46,6 +46,10 @@ void MonoFramebuffer::clear() {
     bytes_.fill(std::byte{0});
 }
 
+void MonoFramebuffer::or_from(const MonoFramebuffer& other) {
+    for(std::size_t i = 0; i < byte_size; ++i) bytes_[i] |= other.bytes_[i];
+}
+
 void MonoFramebuffer::set_pixel(std::int32_t x, std::int32_t y, std::uint32_t color) {
     if(x < 0 || y < 0 || x >= static_cast<std::int32_t>(width) || y >= static_cast<std::int32_t>(height)) return;
     const std::size_t index = static_cast<std::size_t>(x) + static_cast<std::size_t>(y / 8) * width;
@@ -116,6 +120,9 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"canvas_reset", &GuiService::canvas_reset},
         {"icon_get_width", &GuiService::icon_get_width},
         {"icon_get_height", &GuiService::icon_get_width},
+        {"icon_get_frame_count", &GuiService::icon_get_frame_count},
+        {"icon_get_frame_data", &GuiService::icon_get_frame_data},
+        {"icon_get_data", &GuiService::icon_get_frame_data},
         {"elements_string_fit_width", &GuiService::elements_string_fit_width},
         {"elements_text_box", &GuiService::elements_text_box},
         {"button_menu_alloc", &GuiService::button_menu_alloc},
@@ -321,6 +328,10 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"canvas_draw_disc", &GuiService::canvas_draw_disc},
         {"canvas_draw_rbox", &GuiService::canvas_draw_rbox},
         {"canvas_draw_xbm", &GuiService::canvas_draw_xbm},
+        // Firmware canvas_draw_bitmap decompresses its input via
+        // compress_icon_decode (same flag+heatshrink format as icon frames)
+        // before blitting — NOT the same as canvas_draw_xbm.
+        {"canvas_draw_bitmap", &GuiService::canvas_draw_bitmap},
         {"canvas_get_font_params", &GuiService::canvas_get_font_params},
         {"canvas_glyph_width", &GuiService::canvas_glyph_width},
         {"canvas_string_width", &GuiService::canvas_string_width},
@@ -435,7 +446,7 @@ Result<void> GuiService::view_port_draw_callback_set(ApiInvocation& invocation) 
     // anything requests it; without a nudge here the first frame only appears
     // after the app's first explicit update, which timer-driven apps may
     // defer arbitrarily long.
-    enqueue_view_port_draw(view_port.value());
+    if(raw) enqueue_view_port_draw(raw.value(), view_port.value());
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -797,29 +808,24 @@ Result<void> GuiService::view_port_enabled_set(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
-void GuiService::enqueue_view_port_draw(const std::shared_ptr<ViewPortObject>& view_port) {
+void GuiService::enqueue_view_port_draw(
+    std::uint32_t handle,
+    const std::shared_ptr<ViewPortObject>& view_port) {
     if(!view_port->enabled || view_port->draw_callback == 0) return;
-    if(!work_queue_->empty()) return;
-    const std::uint32_t orientation = view_port->orientation;
-    GuestWorkItem item;
-    item.function = GuestPtr{view_port->draw_callback};
-    item.args = {canvas_arg(), view_port->draw_context, 0, 0};
-    item.arg_count = 2;
-    item.debug_name = "view-port-draw";
-    item.prepare = [this, orientation]() {
-        framebuffer_.clear();
-        if(auto canvas = handles_->get<CanvasObject>(canvas_handle_)) {
-            canvas->orientation = orientation;
-        }
-    };
-    attach_framebuffer_mirror(item);
-    work_queue_->push(std::move(item));
+    if(std::none_of(attached_view_ports_.begin(), attached_view_ports_.end(),
+        [handle](const auto& e) { return e.second == handle; })) {
+        attached_view_ports_.emplace_back(view_port->layer, handle);
+        std::stable_sort(attached_view_ports_.begin(), attached_view_ports_.end(),
+            [](const auto& a, const auto& b) { return a.first < b.first; });
+    }
+    gui_pass_requested_ = true;
 }
 
 Result<void> GuiService::view_port_update(ApiInvocation& invocation) {
     auto view_port = view_port_from(invocation, 0);
     if(!view_port) return Result<void>::failure(view_port.error());
-    enqueue_view_port_draw(view_port.value());
+    auto handle = arg(invocation, 0);
+    enqueue_view_port_draw(handle ? handle.value() : 0, view_port.value());
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -831,13 +837,23 @@ Result<void> GuiService::gui_add_view_port(ApiInvocation& invocation) {
     auto view_port = view_port_from(invocation, 1);
     if(view_port) {
         view_port.value()->enabled = true;
-        enqueue_view_port_draw(view_port.value());
+        auto handle = arg(invocation, 1);
+        auto layer = arg(invocation, 2);
+        view_port.value()->layer = layer ? layer.value() : 0;
+        enqueue_view_port_draw(handle ? handle.value() : 0, view_port.value());
     }
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
 
 Result<void> GuiService::gui_remove_view_port(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 1);
+    if(handle) {
+        std::erase_if(attached_view_ports_,
+            [h = handle.value()](const auto& e) { return e.second == h; });
+    }
+    auto view_port = view_port_from(invocation, 1);
+    if(view_port) view_port.value()->enabled = false;
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -988,6 +1004,10 @@ Result<void> GuiService::canvas_draw_str(ApiInvocation& invocation) {
         read_guest_cstring(invocation.memory(),GuestPtr{ptr.value()}) :
         Result<std::string>::success(std::string{});
     if(!text) return Result<void>::failure(text.error());
+    if(std::getenv("NARVAL_DEBUG_STR")) {
+        fprintf(stderr, "[str] x=%d y=%d len=%zu \"%s\"\n",
+            (int)x.value(), (int)y.value(), text.value().size(), text.value().c_str());
+    }
     draw_text(*canvas.value(),static_cast<std::int32_t>(x.value()),static_cast<std::int32_t>(y.value()),text.value());
     invocation.set_result_u32(0);
     return Result<void>::success();
@@ -1424,6 +1444,29 @@ Result<void> GuiService::canvas_draw_rbox(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+// Firmware canvas_draw_u8g2_bitmap: set bits draw in the current color;
+// cleared bits draw in the inverse color unless bitmap_transparency is on.
+void GuiService::draw_u8g2_bitmap(
+    CanvasObject& canvas, std::int32_t x, std::int32_t y,
+    std::uint32_t w, std::uint32_t h, const std::vector<std::uint8_t>& data) {
+    const std::uint32_t stride = (w + 7u) / 8u;
+    const std::uint32_t color = canvas.color;
+    const std::uint32_t ncolor = color == 0 ? 1u : 0u;
+    for(std::uint32_t yy = 0; yy < h; ++yy) {
+        for(std::uint32_t xx = 0; xx < w; ++xx) {
+            const std::uint32_t byte_index = yy * stride + xx / 8u;
+            if(byte_index >= data.size()) return;
+            const bool set = (data[byte_index] >> (xx % 8u)) & 1u;
+            if(!set && canvas.bitmap_transparency != 0) continue;
+            canvas.color = set ? color : ncolor;
+            set_canvas_pixel(canvas,
+                x + static_cast<std::int32_t>(xx),
+                y + static_cast<std::int32_t>(yy));
+        }
+    }
+    canvas.color = color;
+}
+
 Result<void> GuiService::canvas_draw_xbm(ApiInvocation& invocation) {
     auto canvas = canvas_from(invocation);
     if(!canvas) return Result<void>::failure(canvas.error());
@@ -1435,22 +1478,83 @@ Result<void> GuiService::canvas_draw_xbm(ApiInvocation& invocation) {
     if(!x || !y || !w || !h || !bits) {
         return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "canvas_draw_xbm args"));
     }
+    if(std::getenv("NARVAL_DEBUG_XBM")) {
+        fprintf(stderr, "[xbm] x=%u y=%u w=%u h=%u bits=%08x\n",
+            x.value(), y.value(), w.value(), h.value(), bits.value());
+    }
     const std::uint32_t stride = (w.value() + 7u) / 8u;
     const std::uint32_t byte_count = stride * h.value();
     auto data = invocation.memory().read(GuestPtr{bits.value()}, byte_count);
     if(!data) return Result<void>::failure(data.error());
-    for(std::uint32_t yy = 0; yy < h.value(); ++yy) {
-        for(std::uint32_t xx = 0; xx < w.value(); ++xx) {
-            const std::uint32_t byte_index = yy * stride + xx / 8u;
-            if(byte_index >= data.value().size()) break;
-            const bool set = (static_cast<std::uint8_t>(data.value()[byte_index]) >> (xx % 8u)) & 1u;
-            if(set) {
-                set_canvas_pixel(*canvas.value(),
-                    static_cast<std::int32_t>(x.value()) + static_cast<std::int32_t>(xx),
-                    static_cast<std::int32_t>(y.value()) + static_cast<std::int32_t>(yy));
-            }
-        }
+    if(std::getenv("NARVAL_DEBUG_XBM")) {
+        std::size_t ones = 0;
+        for(auto b : data.value()) ones += __builtin_popcount(static_cast<unsigned char>(b));
+        fprintf(stderr, "[xbm] data-ones=%zu/%u\n", ones, byte_count);
     }
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve(data.value().size());
+    for(auto b : data.value()) bytes.push_back(static_cast<std::uint8_t>(b));
+    draw_u8g2_bitmap(*canvas.value(),
+        static_cast<std::int32_t>(x.value()), static_cast<std::int32_t>(y.value()),
+        w.value(), h.value(), bytes);
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::canvas_draw_bitmap(ApiInvocation& invocation) {
+    // Firmware canvas_draw_bitmap: the bitmap_data argument is in the
+    // compress-icon format — a flag byte, then either raw XBM bytes
+    // (flag == 0) or a u16 stream size + heatshrink window=8/lookahead=4
+    // stream. Decompress first, then blit like canvas_draw_xbm.
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto x = invocation.arg32(1);
+    auto y = invocation.arg32(2);
+    auto w = invocation.arg32(3);
+    auto h = invocation.arg32(4);
+    auto bits = invocation.arg32(5);
+    if(!x || !y || !w || !h || !bits) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "canvas_draw_bitmap args"));
+    }
+    if(bits.value() == 0 || w.value() == 0 || h.value() == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    if(std::getenv("NARVAL_DEBUG_XBM")) {
+        fprintf(stderr, "[bitmap] x=%u y=%u w=%u h=%u bits=%08x\n",
+            x.value(), y.value(), w.value(), h.value(), bits.value());
+    }
+    auto header = invocation.memory().read(GuestPtr{bits.value()}, 4);
+    if(!header) return Result<void>::failure(header.error());
+    const bool is_compressed = static_cast<std::uint8_t>(header.value()[0]) != 0;
+
+    const std::uint32_t stride = (w.value() + 7u) / 8u;
+    const std::size_t raw_size = stride * h.value();
+    std::vector<std::uint8_t> bytes;
+    if(is_compressed) {
+        const std::uint32_t stream_size =
+            static_cast<std::uint8_t>(header.value()[2]) |
+            (static_cast<std::uint32_t>(static_cast<std::uint8_t>(header.value()[3])) << 8u);
+        auto stream = invocation.memory().read(GuestPtr{bits.value() + 4u}, stream_size);
+        if(!stream) return Result<void>::failure(stream.error());
+        std::vector<std::uint8_t> input;
+        input.reserve(stream.value().size());
+        for(auto b : stream.value()) input.push_back(static_cast<std::uint8_t>(b));
+        HeatshrinkDecoder decoder(input.data(), input.size());
+        bytes = decoder.decode(raw_size);
+    } else {
+        auto raw = invocation.memory().read(GuestPtr{bits.value() + 1u}, raw_size);
+        if(!raw) return Result<void>::failure(raw.error());
+        for(auto b : raw.value()) bytes.push_back(static_cast<std::uint8_t>(b));
+    }
+    if(std::getenv("NARVAL_DEBUG_XBM")) {
+        std::size_t ones = 0;
+        for(auto b : bytes) ones += __builtin_popcount(b);
+        fprintf(stderr, "[bitmap] data-ones=%zu/%zu compressed=%d\n", ones, bytes.size(), is_compressed ? 1 : 0);
+    }
+    draw_u8g2_bitmap(*canvas.value(),
+        static_cast<std::int32_t>(x.value()), static_cast<std::int32_t>(y.value()),
+        w.value(), h.value(), bytes);
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -1529,104 +1633,125 @@ void GuiService::push_active_view_draw() {
     work_queue_->push(std::move(item));
 }
 
+// Draws one view through whichever path it uses: host-side widget renderer
+// for module views (submenu, text_input, ...) or a queued guest draw callback
+// for plain Views. Returns true when something was drawn or queued — and on
+// false the framebuffer is left untouched (a missing view must not erase the
+// last completed frame). composite=false gives the view sole-frame semantics
+// (host draws self-clear; queued guest items clear in prepare); composite=true
+// layers the view over the existing frame for view-stack bottom-to-top
+// rendering — host draws run on a scratch then OR-merge back, queued items
+// skip the prepare clear.
+bool GuiService::dispatch_view_draw(const std::shared_ptr<ViewObject>& view, bool composite) {
+    if(!view) return false;
+    if(std::getenv("NARVAL_DEBUG_VDRAW")) {
+        fprintf(stderr, "[vdraw] kind=%u wh=%08x cb=%08x comp=%d\n",
+            view->host_widget_kind, view->host_widget_handle, view->draw_callback, composite ? 1 : 0);
+    }
+    auto run_host_draw = [&](auto&& draw_fn) -> bool {
+        if(!composite) {
+            draw_fn();
+            return true;
+        }
+        MonoFramebuffer below = framebuffer_;
+        draw_fn(); // draw_*_host fns self-clear, leaving only this layer
+        framebuffer_.or_from(below);
+        return true;
+    };
+    if(view->host_widget_kind == 14) {
+        auto stack = handles_->get<ViewStackObject>(view->host_widget_handle);
+        if(stack) {
+            dispatch_view_stack_draw(*stack, composite);
+            return true;
+        }
+    }
+    if(view->host_widget_kind == 13) {
+        auto browser = handles_->get<FileBrowserObject>(view->host_widget_handle);
+        if(browser) return run_host_draw([&] { draw_file_browser_host(*browser); });
+    }
+    if(view->host_widget_kind == 12) {
+        auto menu = handles_->get<MenuObject>(view->host_widget_handle);
+        if(menu) return run_host_draw([&] { draw_menu_host(*menu); });
+    }
+    if(view->host_widget_kind == 15) {
+        auto menu = handles_->get<ButtonMenuObject>(view->host_widget_handle);
+        if(menu) return run_host_draw([&] { draw_button_menu_host(*menu); });
+    }
+    if(view->host_widget_kind == 16) {
+        if(!composite) framebuffer_.clear();
+        return true;
+    }
+    if(view->host_widget_kind == 11) {
+        auto input = handles_->get<NumberInputObject>(view->host_widget_handle);
+        if(input) return run_host_draw([&] { draw_number_input_host(*input); });
+    }
+    if(view->host_widget_kind == 10) {
+        auto input = handles_->get<ByteInputObject>(view->host_widget_handle);
+        if(input) return run_host_draw([&] { draw_byte_input_host(*input); });
+    }
+    if(view->host_widget_kind == 9) {
+        return run_host_draw([&] { draw_loading_host(); });
+    }
+    if(view->host_widget_kind == 8) {
+        auto dialog = handles_->get<DialogExObject>(view->host_widget_handle);
+        if(dialog) return run_host_draw([&] { draw_dialog_ex_host(*dialog); });
+    }
+    if(view->host_widget_kind == 7) {
+        auto box = handles_->get<TextBoxObjectT>(view->host_widget_handle);
+        if(box) return run_host_draw([&] { draw_text_box_host(*box); });
+    }
+    if(view->host_widget_kind == 6) {
+        auto popup = handles_->get<PopupObject>(resolve_popup_handle(view->host_widget_handle));
+        if(std::getenv("NARVAL_DEBUG_VDRAW")) {
+            fprintf(stderr, "[vdraw] popup=%p text='%s' hdr='%s'\n",
+                (void*)popup.get(), popup ? popup->text.c_str() : "?",
+                popup ? popup->header.c_str() : "?");
+        }
+        if(popup) return run_host_draw([&] { draw_popup_host(*popup); });
+    }
+    if(view->host_widget_kind == 5) {
+        auto browser = handles_->get<FileBrowserObject>(view->host_widget_handle);
+        if(browser) return run_host_draw([&] { draw_file_browser_host(*browser); });
+    }
+    if(view->host_widget_kind == 4) {
+        auto input = handles_->get<TextInputObject>(view->host_widget_handle);
+        if(input) return run_host_draw([&] { draw_text_input_host(*input); });
+    }
+    if(view->host_widget_kind == 3) {
+        auto list = handles_->get<VariableItemListObject>(view->host_widget_handle);
+        if(list) return run_host_draw([&] { draw_variable_item_list_host(*list); });
+    }
+    if(view->host_widget_kind == 2) {
+        auto widget = handles_->get<WidgetObject>(view->host_widget_handle);
+        if(widget) return run_host_draw([&] { draw_widget_host(*widget); });
+    }
+    if(view->host_widget_kind == 1) {
+        auto submenu = handles_->get<SubmenuObject>(resolve_submenu_handle(view->host_widget_handle));
+        if(submenu) return run_host_draw([&] { draw_submenu_host(*submenu); });
+    }
+    if(view->draw_callback == 0) return false;
+    const std::uint32_t orientation = view->orientation;
+    GuestWorkItem item;
+    item.function = GuestPtr{view->draw_callback};
+    item.args = {canvas_arg(), view->model_ptr, 0, 0};
+    item.arg_count = 2;
+    item.debug_name = "view-draw";
+    item.prepare = [this, composite, orientation]() {
+        if(!composite) framebuffer_.clear();
+        if(auto canvas = handles_->get<CanvasObject>(canvas_handle_)) {
+            canvas->orientation = orientation;
+        }
+    };
+    attach_framebuffer_mirror(item);
+    work_queue_->push(std::move(item));
+    return true;
+}
+
 void GuiService::dispatch_current_view_draw(const std::shared_ptr<ViewDispatcherObject>& dispatcher) {
     auto view_it = dispatcher->views.find(dispatcher->current_view);
     if(view_it != dispatcher->views.end()) {
-        auto view = resolve_view(view_it->second);
-        if(view && view->host_widget_kind == 14) {
-            auto stack = handles_->get<ViewStackObject>(view->host_widget_handle);
-            if(stack) {
-                dispatch_view_stack_draw(*stack);
-                return;
-            }
-        }
-        if(view && view->host_widget_kind == 13) {
-            auto browser = handles_->get<FileBrowserObject>(view->host_widget_handle);
-            if(browser) {
-                draw_file_browser_host(*browser);
-                return;
-            }
-        }
-        if(view && view->host_widget_kind == 12) {
-            auto menu = handles_->get<MenuObject>(view->host_widget_handle);
-            if(menu) {
-                draw_menu_host(*menu);
-                return;
-            }
-        }
-        if(view && view->host_widget_kind == 15) {
-            auto menu = handles_->get<ButtonMenuObject>(view->host_widget_handle);
-            if(menu) {
-                draw_button_menu_host(*menu);
-                return;
-            }
-        }
-        if(view && view->host_widget_kind == 16) {
-            framebuffer_.clear();
-            return;
-        }
-        if(view && view->host_widget_kind == 9) {
-            draw_loading_host();
-            return;
-        }
-        if(view && view->host_widget_kind == 8) {
-            auto dialog = handles_->get<DialogExObject>(view->host_widget_handle);
-            if(dialog) {
-                draw_dialog_ex_host(*dialog);
-                return;
-            }
-        }
-        if(view && view->host_widget_kind == 7) {
-            auto box = handles_->get<TextBoxObjectT>(view->host_widget_handle);
-            if(box) {
-                draw_text_box_host(*box);
-                return;
-            }
-        }
-        if(view && view->host_widget_kind == 6) {
-            auto popup = handles_->get<PopupObject>(view->host_widget_handle);
-            if(popup) {
-                draw_popup_host(*popup);
-                return;
-            }
-        }
-        if(view && view->host_widget_kind == 5) {
-            auto browser = handles_->get<FileBrowserObject>(view->host_widget_handle);
-            if(browser) {
-                draw_file_browser_host(*browser);
-                return;
-            }
-        }
-        if(view && view->host_widget_kind == 4) {
-            auto input = handles_->get<TextInputObject>(view->host_widget_handle);
-            if(input) {
-                draw_text_input_host(*input);
-                return;
-            }
-        }
-        if(view && view->host_widget_kind == 3) {
-            auto list = handles_->get<VariableItemListObject>(view->host_widget_handle);
-            if(list) {
-                draw_variable_item_list_host(*list);
-                return;
-            }
-        }
-        if(view && view->host_widget_kind == 2) {
-            auto widget = handles_->get<WidgetObject>(view->host_widget_handle);
-            if(widget) {
-                draw_widget_host(*widget);
-                return;
-            }
-        }
-        if(view && view->host_widget_kind == 1) {
-            auto submenu = handles_->get<SubmenuObject>(view->host_widget_handle);
-            if(submenu) {
-                draw_submenu_host(*submenu);
-                return;
-            }
-        }
+        if(dispatch_view_draw(resolve_view(view_it->second), /*composite=*/false)) return;
     }
-
     push_active_view_draw();
 }
 
@@ -1699,6 +1824,32 @@ void GuiService::pump_redraw(std::uint32_t current_tick) {
         published_frame_ = framebuffer_;
         has_published_frame_ = true;
         return;
+    }
+    if(gui_pass_requested_ && work_queue_->empty() && !attached_view_ports_.empty()) {
+        // One compositor pass: clear once, then every enabled viewport draws
+        // onto the same canvas in layer order — matching firmware gui.
+        bool first = true;
+        for(const auto& [layer, handle] : attached_view_ports_) {
+            auto vp = handles_->get<ViewPortObject>(handle);
+            if(!vp || !vp->enabled || vp->draw_callback == 0) continue;
+            const std::uint32_t orientation = vp->orientation;
+            GuestWorkItem item;
+            item.function = GuestPtr{vp->draw_callback};
+            item.args = {canvas_arg(), vp->draw_context, 0, 0};
+            item.arg_count = 2;
+            item.debug_name = "view-port-draw";
+            const bool clear = first;
+            item.prepare = [this, clear, orientation]() {
+                if(clear) framebuffer_.clear();
+                if(auto canvas = handles_->get<CanvasObject>(canvas_handle_)) {
+                    canvas->orientation = orientation;
+                }
+            };
+            attach_framebuffer_mirror(item);
+            work_queue_->push(std::move(item));
+            first = false;
+        }
+        gui_pass_requested_ = false;
     }
     if(!framebuffer_callbacks_.empty() && work_queue_->empty()) {
         // Compositor framebuffer callbacks run once per frame independent of
@@ -2660,6 +2811,35 @@ Result<void> GuiService::icon_get_width(ApiInvocation& invocation) {
                 (static_cast<std::uint32_t>(static_cast<std::uint8_t>(bytes.value()[1])) << 8u);
     }
     invocation.set_result_u32(value);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::icon_get_frame_count(ApiInvocation& invocation) {
+    auto icon_ptr = arg(invocation, 0);
+    if(!icon_ptr) return Result<void>::failure(icon_ptr.error());
+    std::uint32_t count = 0;
+    auto byte = invocation.memory().read(GuestPtr{icon_ptr.value() + 4u}, 1);
+    if(byte && !byte.value().empty()) count = static_cast<std::uint8_t>(byte.value()[0]);
+    invocation.set_result_u32(count);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::icon_get_frame_data(ApiInvocation& invocation) {
+    // Icon layout: u16 w, u16 h, u8 frame_count, u8 frame_rate, pad4,
+    // const uint8_t* const* frames @+8. Firmware returns frames[frame]
+    // raw — compress-format bytes that canvas_draw_bitmap decodes.
+    auto icon_ptr = arg(invocation, 0);
+    if(!icon_ptr) return Result<void>::failure(icon_ptr.error());
+    auto frame = arg(invocation, 1);
+    const std::uint32_t frame_index = frame ? frame.value() : 0;
+    std::uint32_t data_ptr = 0;
+    auto frames_array = invocation.memory().read_u32(GuestPtr{icon_ptr.value() + 8u});
+    if(frames_array && frames_array.value() != 0) {
+        auto entry = invocation.memory().read_u32(
+            GuestPtr{frames_array.value() + frame_index * 4u});
+        if(entry) data_ptr = entry.value();
+    }
+    invocation.set_result_u32(data_ptr);
     return Result<void>::success();
 }
 
@@ -3642,10 +3822,13 @@ Result<void> GuiService::variable_item_list_get_selected_item_index(ApiInvocatio
 }
 
 Result<void> GuiService::canvas_set_bitmap_mode(ApiInvocation& invocation) {
-    // u8g2 bitmap mode controls whether glyph background cells erase existing
-    // content. Narval renders fonts transparent-mode always, which matches
-    // mode=true exactly and is what monochrome flipper apps practically
-    // depend on; the call is accepted so bitmap-mode users link and run.
+    // u8g2_SetBitmapMode(1) = transparent: cleared bitmap bits are skipped
+    // instead of erasing in the inverse color.
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto alpha = arg(invocation, 1);
+    if(!alpha) return Result<void>::failure(alpha.error());
+    canvas.value()->bitmap_transparency = alpha.value() != 0 ? 1u : 0u;
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -6055,27 +6238,18 @@ Result<void> GuiService::view_stack_remove_view(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
-void GuiService::dispatch_view_stack_draw(ViewStackObject& stack) {
+void GuiService::dispatch_view_stack_draw(ViewStackObject& stack, bool composite) {
     if(work_queue_->size() > 0) return;
-    for(auto it = stack.views.rbegin(); it != stack.views.rend(); ++it) {
-        auto view = resolve_view(*it);
-        if(view && view->draw_callback != 0) {
-            const std::uint32_t orientation = view->orientation;
-            GuestWorkItem item;
-            item.function = GuestPtr{view->draw_callback};
-            item.args = {canvas_arg(), view->model_ptr, 0, 0};
-            item.arg_count = 2;
-            item.debug_name = "view-stack-draw";
-            item.prepare = [this, orientation]() {
-                framebuffer_.clear();
-                if(auto canvas = handles_->get<CanvasObject>(canvas_handle_)) {
-                    canvas->orientation = orientation;
-                }
-            };
-            attach_framebuffer_mirror(item);
-            work_queue_->push(std::move(item));
-            break;
-        }
+    // Firmware ViewStack draws every view bottom-to-top onto the same canvas —
+    // stacks routinely nest module views (submenu/text_input) under an
+    // input-only View, so the top-first "first drawable wins" loop used to
+    // render nothing at all. Layers after the first composite over the frame.
+    bool first_drawn = false;
+    for(auto handle : stack.views) {
+        auto view = resolve_view(handle);
+        if(!view || (view->draw_callback == 0 && view->host_widget_kind == 0)) continue;
+        dispatch_view_draw(view, composite || first_drawn);
+        first_drawn = true;
     }
     if(auto dispatcher = active_dispatcher()) dispatcher->redraw_pending = false;
 }

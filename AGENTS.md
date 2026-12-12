@@ -130,8 +130,13 @@ Loader pipeline
 10. Эмулятор не обязан воспроизводить точные адреса Flipper RAM. Важны ABI и layout, не физический
     адресный план оригинального MCU.
 11. Unicorn-backed memory работает page-granular. Поэтому executable/data regions, требующие разных
-    permissions, должны выделяться с page-separated starts при использовании этого backend. Логический
-    `GuestMemory` интерфейс остаётся byte-exact, даже если backing map округляется до страниц.
+    permissions, должны выделяться с page-separated starts при использовании этого backend.
+    Доступ (read/write/is_mapped) проверяется по **page-aligned границам** региона
+    (`RegionRecord::aligned_base`/`aligned_size`), не по byte-exact `size`: Unicorn реально
+    замапил всю страницу, и guest-код может валидно читать slack после конца секции — на
+    железе fap-образ лежит в одном непрерывном RAM-блоке с хвостом до конца страницы.
+    Доказано pet_your_dolphin: bitmap `_I_*_mask` физически начинается в .rodata и уходит
+    за его byte-size в хвост страницы.
 
 Условная guest memory map:
 
@@ -639,6 +644,22 @@ input идут host-side в `GuiService` без guest callbacks. Правила:
 - Отрисовка происходит в `pump_redraw` — у неё нет guest memory. Guest-структуры (icon bitmaps)
   декодируются один раз при конфигурировании (`menu_add_item` → `decode_icon_frame`) и хранятся
   в host-объекте.
+- GUI pass — это **композитор**: firmware `gui_draw_view_port` вызывается для КАЖДОГО enabled
+  viewport в порядке слоёв на одном canvas'е после ОДНОГО clear. Narval воспроизводит это
+  batch'ем: `enqueue_view_port_draw` только записывает (layer, handle) в
+  `attached_view_ports_` и ставит `gui_pass_requested_`; `pump_redraw` делает один push:
+  clear один раз → все enabled viewports по порядку слоёв. Модель «один WorkItem = один
+  viewport + clear» стирает ранние viewports последним (пустым) — mdc1200 рисовал 0 ink.
+- `view_stack` рисует ВСЕ view стека bottom→top на одном canvas (firmware ViewStack draw),
+  включая host-widget view'ы без draw_callback (submenu/text_input/popup внутри стека).
+  Dispatch host_widget_kind вынесен в `dispatch_view_draw(view, composite)` — единый путь для
+  current_view, view_stack views и dispatcher hooks. composite=false = sole-frame (host draw
+  self-clear, queued item clear в prepare); composite=true = слой поверх кадра (host draw на
+  scratch + `MonoFramebuffer::or_from`, queued item без clear). `dispatch_view_draw` обязан
+  НЕ трогать framebuffer при return false — иначе missing-view стирает последний valid кадр
+  (регрессия blinker/net_calculator/tonuino_writer: eager clear перед host-widget lookup).
+  `host_widget_handle` в *get_view может хранить raw guest struct ptr — lookup объектов идёт
+  через resolve_*_handle (embedded-struct map), не сырой handles_->get.
 - Back-навигация единая: `emit_back_navigation(dispatcher)` — navigation callback через
   GuestWorkItem с CallbackResult, иначе `should_exit`.
 - `canvas_get_buffer` отдаёт guest-указатель на зеркало framebuffer в guest heap; `canvas_commit`
@@ -875,6 +896,18 @@ ctest --test-dir build/debug --output-on-failure
   lookahead 4, MSB-first, backref index+count biased +1). Несжатые кадры: bitmap сразу после
   флага (offset 1). Декодер проверен на unit-test векторах прошивки байт в байт.
 - XBM bitmap: row-major, LSB-first внутри байта, row stride = ceil(width/8).
+- `canvas_draw_bitmap` ≠ `canvas_draw_xbm`: bitmap принимает compress-format данные
+  (тот же flag+heatshrink формат, что icon frame — flag=1 → u16 stream size @+2, поток @+4;
+  flag=0 → raw XBM байты @+1) и декодирует перед блитом. `canvas_draw_xbm` — raw XBM без
+  заголовка. Алиас одного на другое — semantic bug (space_invaders: null data → crash;
+  pet_your_dolphin: сдвиг на 1 байт → мусорный спрайт).
+- `icon_get_frame_data(icon, frame)` возвращает `frames[frame]` — raw compress-format
+  указатель включая 4-байтный заголовок. `icon_get_frame_count` → u8 @+4.
+  `icon_get_data(icon)` = frame 0.
+- u8g2 `bitmap_transparency` (через `canvas_set_bitmap_mode(bool alpha)`): установленные
+  биты bitmap рисуются текущим цветом; при transparency=0 (дефолт!) сброшенные биты
+  рисуются инверсным цветом (erase), при transparency=1 — пропускаются. Игнорирование
+  этого поля — renderer gap: приложения с bitmap_mode(0) не могут стирать.
 - `elements_multiline_text_aligned` реализован по firmware семантике: split по \n, width-wrap,
   vertical block adjust (bottom/center), Align enum: Left=0 Right=1 Top=2 Bottom=3 Center=4.
 - Экспорт framebuffer в CLI — настоящий PBM P4: row-major, байт = 8 горизонтальных пикселей

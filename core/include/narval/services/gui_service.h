@@ -28,6 +28,9 @@ public:
     void clear();
     void set_pixel(std::int32_t x, std::int32_t y, std::uint32_t color);
     bool pixel(std::uint32_t x, std::uint32_t y) const;
+    // OR-composite: set bits of other are merged into this frame. Used by
+    // view-stack draws where each layer renders over the previous one.
+    void or_from(const MonoFramebuffer& other);
     const std::array<std::byte, byte_size>& bytes() const;
     std::array<std::byte, byte_size>& bytes_mut() { return bytes_; }
 
@@ -72,6 +75,9 @@ private:
         std::uint32_t color = 1;
         std::uint32_t font = 0;
         std::uint32_t orientation = 0;
+        // u8g2 bitmap_transparency: 0 = cleared bitmap bits erase (inverse
+        // color), 1 = transparent. Firmware default is 0.
+        std::uint32_t bitmap_transparency = 0;
     };
     struct ViewPortObject {
         std::uint32_t draw_callback = 0;
@@ -79,6 +85,7 @@ private:
         std::uint32_t input_callback = 0;
         std::uint32_t input_context = 0;
         std::uint32_t orientation = 0;
+        std::uint32_t layer = 0;
         bool enabled = true;
     };
     struct ViewObject {
@@ -372,6 +379,8 @@ private:
     Result<void> submenu_remove_item(ApiInvocation& invocation);
     Result<void> canvas_reset(ApiInvocation& invocation);
     Result<void> icon_get_width(ApiInvocation& invocation);
+    Result<void> icon_get_frame_data(ApiInvocation& invocation);
+    Result<void> icon_get_frame_count(ApiInvocation& invocation);
     Result<void> elements_string_fit_width(ApiInvocation& invocation);
     Result<void> dialog_message_set_icon(ApiInvocation& invocation);
     Result<void> button_menu_alloc(ApiInvocation& invocation);
@@ -562,7 +571,7 @@ private:
     bool handle_number_input_key(NumberInputObject& input, InputKey key, InputType type);
     void draw_menu_host(MenuObject& menu);
     bool handle_menu_input_host(MenuObject& menu, InputKey key, InputType type);
-    void dispatch_view_stack_draw(ViewStackObject& stack);
+    void dispatch_view_stack_draw(ViewStackObject& stack, bool composite = false);
     bool handle_view_stack_key(ViewStackObject& stack, InputKey key, InputType type);
     void invoke_navigation();
     struct IconFrameInfo {
@@ -604,6 +613,12 @@ private:
     Result<void> canvas_draw_disc(ApiInvocation& invocation);
     Result<void> canvas_draw_rbox(ApiInvocation& invocation);
     Result<void> canvas_draw_xbm(ApiInvocation& invocation);
+    Result<void> canvas_draw_bitmap(ApiInvocation& invocation);
+    // Shared u8g2 bitmap blit honoring bitmap_transparency (canvas_draw_xbm
+    // raw data and canvas_draw_bitmap decompressed data both end here).
+    void draw_u8g2_bitmap(
+        CanvasObject& canvas, std::int32_t x, std::int32_t y,
+        std::uint32_t w, std::uint32_t h, const std::vector<std::uint8_t>& data);
     Result<void> canvas_get_font_params(ApiInvocation& invocation);
     Result<void> canvas_glyph_width(ApiInvocation& invocation);
     Result<void> canvas_string_width(ApiInvocation& invocation);
@@ -627,9 +642,22 @@ private:
     Result<void> dispatcher_view_port_draw_thunk(ApiInvocation& invocation);
     Result<void> dispatcher_view_port_input_thunk(ApiInvocation& invocation);
     void dispatch_current_view_draw(const std::shared_ptr<ViewDispatcherObject>& dispatcher);
+    // Draws a single view via its host widget renderer or queued guest draw
+    // callback. composite=true draws onto the existing frame (view-stack
+    // layers after the first); composite=false gives sole-frame semantics.
+    // Returns false without touching the framebuffer when nothing draws.
+    bool dispatch_view_draw(const std::shared_ptr<ViewObject>& view, bool composite);
     Result<bool> handle_dispatcher_input(std::shared_ptr<ViewDispatcherObject> dispatcher,
                                          InputKey key, InputType type, GuestMemory& memory);
-    void enqueue_view_port_draw(const std::shared_ptr<ViewPortObject>& view_port);
+    void enqueue_view_port_draw(std::uint32_t handle, const std::shared_ptr<ViewPortObject>& view_port);
+    // gui-attached viewports, drawn bottom-to-top in one compositor pass:
+    // firmware clears the framebuffer once per gui frame and invokes every
+    // enabled viewport's draw callback on the shared canvas. Per-viewport
+    // work items must NOT clear individually — the last one to run would
+    // erase everything earlier viewports painted (mdc1200's second viewport
+    // bails on an uninitialised mutex and wiped the real UI).
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> attached_view_ports_; // (layer, handle)
+    bool gui_pass_requested_ = false;
     std::shared_ptr<FileBrowserObject> modal_file_browser_;
     // dialog_message_show is the blocking dialogs-service API: the guest waits
     // on WaitReason::DialogMessage until a key maps to a DialogMessageButton.
