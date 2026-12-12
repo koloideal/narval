@@ -205,19 +205,46 @@ Result<RuntimeSliceResult> RuntimeSession::execute_context(CpuContext& context, 
             return Result<RuntimeSliceResult>::success(result);
         }
         if(run.value().reason != RunStopReason::ApiThunkHit) {
-            const std::string diagnostic =
+            std::string diagnostic =
                 std::string("guest execution stopped: ") + to_string(run.value().reason) +
                 " at pc " + hex32(run.value().pc) +
                 (run.value().diagnostic ? " (" + *run.value().diagnostic + ")" : "");
+            if(run.value().fault_address != 0) {
+                // Nearest variable placement below the fault — catches reads
+                // past a variable backing's end as well as hits inside it.
+                const ApiImportPlacement* nearest = nullptr;
+                for(const auto& placement : image_.api_import_plan.placements) {
+                    const std::uint32_t base = placement.resolved_address.value;
+                    if(base <= run.value().fault_address &&
+                       (nearest == nullptr || base > nearest->resolved_address.value)) {
+                        nearest = &placement;
+                    }
+                }
+                if(nearest != nullptr &&
+                   run.value().fault_address - nearest->resolved_address.value < 0x800) {
+                    diagnostic += " [nearest import '" + nearest->name + "' +0x" +
+                        hex32(run.value().fault_address - nearest->resolved_address.value).substr(2) + "]";
+                }
+            }
             return Result<RuntimeSliceResult>::failure(runtime_error(ErrorCode::IoFailure, diagnostic));
         }
 
         if(trace_api_enabled()) {
+            static const bool dump_imports = std::getenv("NARVAL_DUMP_IMPORTS") != nullptr;
+            if(dump_imports) {
+                for(const auto& p : image_.api_import_plan.placements) {
+                    if(p.kind == ApiSymbolKind::Variable) {
+                        fprintf(stderr, "[var] %s @0x%08x size=%u\n",
+                            p.name.c_str(), p.resolved_address.value, p.backing_size);
+                    }
+                }
+            }
             for(const auto& placement : image_.api_import_plan.placements) {
                 const std::uint32_t even = placement.resolved_address.value & ~1u;
                 if(even == (run.value().pc & ~1u)) {
-                    fprintf(stderr, "[api] %s r0=%08x r1=%08x r2=%08x r3=%08x\n",
-                        placement.name.c_str(), context.r[0], context.r[1], context.r[2], context.r[3]);
+                    fprintf(stderr, "[api] %s r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x lr=%08x sp=%08x\n",
+                        placement.name.c_str(), context.r[0], context.r[1], context.r[2], context.r[3],
+                        context.r[4], context.r[5], context.lr, context.sp);
                     break;
                 }
             }

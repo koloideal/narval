@@ -61,6 +61,10 @@ int fp_register(std::size_t index) {
     return UC_ARM_REG_S0 + static_cast<int>(index);
 }
 
+// Shared NARVAL_WATCH_ADDR target so host-side GuestMemory::write can report
+// stores that bypass Unicorn's execution-time mem hook.
+std::uint32_t g_watch_addr = 0;
+
 class UnicornGuestMemory final : public GuestMemory {
 public:
     explicit UnicornGuestMemory(uc_engine* uc) : uc_(uc) {}
@@ -157,6 +161,21 @@ public:
     }
 
     Result<void> write(GuestPtr address, std::span<const std::byte> bytes) override {
+        // Host-side writes bypass Unicorn mem hooks; mirror NARVAL_WATCH_ADDR here
+        // so host stores to the watched address are also reported.
+        if(g_watch_addr != 0 && bytes.size() != 0 &&
+           address.value <= g_watch_addr &&
+           g_watch_addr < address.value + static_cast<std::uint32_t>(bytes.size())) {
+            const std::size_t off = g_watch_addr - address.value;
+            std::uint64_t value = 0;
+            const std::size_t avail = std::min<std::size_t>(8, bytes.size() - off);
+            std::memcpy(&value, bytes.data() + off, avail);
+            std::fprintf(
+                stderr,
+                "[watch-host] write 0x%llx @0x%08x size=%u\n",
+                static_cast<unsigned long long>(value), g_watch_addr,
+                static_cast<unsigned>(bytes.size()));
+        }
         std::size_t written = 0;
         while(written < bytes.size()) {
             const std::uint32_t current = address.value + static_cast<std::uint32_t>(written);
@@ -413,6 +432,7 @@ Result<std::unique_ptr<UnicornCpuEngine>> UnicornCpuEngine::create() {
 
     if(const char* watch = std::getenv("NARVAL_WATCH_ADDR")) {
         engine->impl_->watch_addr = static_cast<std::uint32_t>(std::strtoul(watch, nullptr, 0));
+        g_watch_addr = engine->impl_->watch_addr;
         uc_hook watch_handle = 0;
         error = uc_hook_add(
             uc,
@@ -586,6 +606,7 @@ Result<RunOutcome> UnicornCpuEngine::run_slice(RunBudget budget) {
         diagnostic += regs;
     }
     outcome.diagnostic = diagnostic;
+    if(impl_->mem_fault_seen) outcome.fault_address = impl_->mem_fault_address;
     return Result<RunOutcome>::success(outcome);
 }
 

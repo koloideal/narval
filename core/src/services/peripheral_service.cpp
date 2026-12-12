@@ -541,6 +541,15 @@ Result<void> PeripheralService::populate_variables(const LoadedFapImage& image, 
         } else if(name == "gpio_pins_count" || name == "input_pins_count") {
             if(placement.backing_size < 4) continue;
             (void)w32(at, name == "gpio_pins_count" ? 15u : 6u);
+        } else if(name.size() > 6 &&
+                  name.rfind("FLIPPER_", 0) == 0 &&
+                  name.compare(name.size() - 6, 6, "_COUNT") == 0) {
+            // Firmware app-registry counts. Apps iterate `i <= count - 1` —
+            // with a real zero count that loops 4G times and reads past the
+            // table backing. One zeroed sentinel entry satisfies both
+            // `i < count` and `i <= count-1` iteration shapes.
+            if(placement.backing_size < 4) continue;
+            (void)w32(at, 1u);
         } else if(name.rfind("gpio_", 0) == 0 && placement.backing_size >= 8) {
             // Imported GpioPin objects — firmware {GPIO_TypeDef* port, u16 pin}
             // written inline into the variable backing. Apps bit-bang through
@@ -732,14 +741,45 @@ Result<void> PeripheralService::version_uid(ApiInvocation& invocation) {
 }
 
 Result<void> PeripheralService::version_get_ble_mac(ApiInvocation& invocation) {
-    auto out = arg(invocation, 0);
-    if(out && out.value() != 0) {
+    // Returns `const uint8_t*` to the device BLE MAC on newer firmware —
+    // callers dereference the result directly.
+    if(ble_mac_ptr_.value == 0) {
+        auto allocation = heap_->allocate(8, 4);
+        if(!allocation) {
+            invocation.set_result_u32(0);
+            return Result<void>::success();
+        }
+        ble_mac_ptr_ = allocation.value();
         const std::array<std::byte, 6> mac{
             std::byte{0x80}, std::byte{0xE1}, std::byte{0x26},
             std::byte{0xAA}, std::byte{0xBB}, std::byte{0xCC}};
-        (void)invocation.memory().write(GuestPtr{out.value()}, mac);
+        (void)invocation.memory().write(ble_mac_ptr_, mac);
     }
-    invocation.set_result_u32(0);
+    invocation.set_result_u32(ble_mac_ptr_.value);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::ble_glue_get_c2_info(ApiInvocation& invocation) {
+    // Firmware returns const BleGlueC2Info* — callers read stack/FUS version
+    // fields off it directly. Layout (ble_glue.h): 10 u8 version/memory
+    // fields, u8 StackType, char StackTypeString[20], 6 u8 FUS fields.
+    if(ble_c2_info_ptr_.value == 0) {
+        auto allocation = heap_->allocate(0x30, 4);
+        if(!allocation) {
+            invocation.set_result_u32(0);
+            return Result<void>::success();
+        }
+        ble_c2_info_ptr_ = allocation.value();
+        std::vector<std::byte> body(0x30, std::byte{0});
+        body[0] = std::byte{1}; // VersionMajor
+        body[1] = std::byte{4}; // VersionMinor
+        const char* stack = "Narval BLE";
+        for(std::size_t i = 0; i < 10; ++i) {
+            body[11 + i] = static_cast<std::byte>(stack[i]);
+        }
+        (void)invocation.memory().write(ble_c2_info_ptr_, body);
+    }
+    invocation.set_result_u32(ble_c2_info_ptr_.value);
     return Result<void>::success();
 }
 
@@ -930,6 +970,10 @@ Result<void> PeripheralService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_hal_pwm_is_running", &PeripheralService::return_one},
         {"furi_hal_random_init", &PeripheralService::return_zero},
         {"furi_hal_version_get_ble_mac", &PeripheralService::version_get_ble_mac},
+        {"ble_glue_get_c2_info", &PeripheralService::ble_glue_get_c2_info},
+        {"ble_glue_get_c2_status", &PeripheralService::return_zero},
+        {"ble_glue_get_hardfault_info", &PeripheralService::return_zero},
+        {"ble_glue_wait_for_c2_start", &PeripheralService::return_one},
         {"furi_hal_version_get_ble_local_device_name_ptr", &PeripheralService::version_get_device_name},
         {"furi_hal_version_get_device_name_ptr", &PeripheralService::version_get_device_name},
         {"furi_hal_version_uid", &PeripheralService::version_uid},

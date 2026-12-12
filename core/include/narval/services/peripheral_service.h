@@ -86,6 +86,7 @@ private:
     Result<void> power_get_info(ApiInvocation& invocation);
     Result<void> version_uid(ApiInvocation& invocation);
     Result<void> version_get_ble_mac(ApiInvocation& invocation);
+    Result<void> ble_glue_get_c2_info(ApiInvocation& invocation);
     Result<void> version_get_device_name(ApiInvocation& invocation);
     Result<void> cortex_timer_is_expired(ApiInvocation& invocation);
     Result<void> serial_dma_rx(ApiInvocation& invocation);
@@ -122,6 +123,9 @@ private:
     std::unordered_map<std::uint32_t, TimerState> timers_;
     std::unordered_map<std::uint32_t, GuestPtr> cached_strings_;
     std::uint32_t time_ms_ = 0;
+    // Materialized BLE MAC block returned by furi_hal_version_get_ble_mac.
+    GuestPtr ble_mac_ptr_{0};
+    GuestPtr ble_c2_info_ptr_{0};
 };
 
 } // namespace narval

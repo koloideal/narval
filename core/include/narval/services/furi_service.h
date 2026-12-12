@@ -159,6 +159,12 @@ private:
     // Currently installed usb interface (furi_hal_usb_set_config/get_config
     // on the empty backend echo each other).
     std::uint32_t usb_current_config_ = 0;
+    // Materialized `struct Bt` record ptr — firmware-internal settings apps
+    // dereference bt->message_queue at +0x18 for request/response RPC.
+    std::uint32_t bt_record_ptr_ = 0;
+    std::uint32_t desktop_record_ptr_ = 0;
+    std::uint32_t serial_handle_ptr_ = 0;
+    std::uint32_t version_name_ptr_ = 0;
 
 
 

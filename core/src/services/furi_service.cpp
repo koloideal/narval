@@ -895,6 +895,53 @@ Result<void> FuriService::record_open(ApiInvocation& invocation) {
         invocation.set_result_u32(notification_record_ptr_);
         return Result<void>::success();
     }
+    if(name.value() == "desktop") {
+        // Firmware-internal settings apps dereference the record as
+        // struct Desktop. Materialize a generously sized block whose every
+        // u32 slot points at a shared zeroed filler region, so any pointer
+        // field read lands in mapped memory instead of faulting on null.
+        if(desktop_record_ptr_ == 0) {
+            auto record = heap_->allocate(0x400, 4);
+            auto filler = heap_->allocate(0x200, 4);
+            if(record && filler) {
+                desktop_record_ptr_ = record.value().value;
+                const std::uint32_t filler_ptr = filler.value().value;
+                std::vector<std::byte> body(0x400, std::byte{0});
+                for(std::uint32_t off = 0; off < 0x400; off += 4) {
+                    for(int i = 0; i < 4; ++i) {
+                        body[off + i] = static_cast<std::byte>((filler_ptr >> (8u * i)) & 0xffu);
+                    }
+                }
+                (void)invocation.memory().write(GuestPtr{desktop_record_ptr_}, body);
+            }
+        }
+        invocation.set_result_u32(desktop_record_ptr_);
+        return Result<void>::success();
+    }
+    if(name.value() == "bt") {
+        // struct Bt (bt_i.h): firmware-internal settings apps read
+        // bt->message_queue at +0x18 and do request/response puts+gets on it.
+        // Materialize with a real MessageQueueObject: puts succeed, the
+        // response wait blocks idle — matching a firmware without the bt
+        // stack running.
+        if(bt_record_ptr_ == 0) {
+            auto queue = std::make_shared<MessageQueueObject>();
+            queue->capacity = 8;
+            queue->message_size = 24;
+            const std::uint32_t queue_handle = handles_->insert(queue);
+            auto record = heap_->allocate(0x60, 4);
+            if(record) {
+                bt_record_ptr_ = record.value().value;
+                std::vector<std::byte> body(0x60, std::byte{0});
+                for(int i = 0; i < 4; ++i) {
+                    body[0x18 + i] = static_cast<std::byte>((queue_handle >> (8u * i)) & 0xffu);
+                }
+                (void)invocation.memory().write(GuestPtr{bt_record_ptr_}, body);
+            }
+        }
+        invocation.set_result_u32(bt_record_ptr_);
+        return Result<void>::success();
+    }
     auto guest_record = guest_records_.find(name.value());
     if(guest_record != guest_records_.end()) {
         // Firmware returns the data pointer registered by furi_record_create;
@@ -1746,7 +1793,13 @@ Result<void> FuriService::stream_buffer_receive(ApiInvocation& invocation) {
     auto length = arg(invocation, 2);
     if(!handle || !data_ptr || !length) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "stream receive args"));
     auto stream = handles_->get<StreamBufferObject>(handle.value());
-    if(!stream) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid stream"));
+    if(!stream) {
+        // Serial-less backend: apps poll a stream that was never wired up
+        // (uart rx is an empty backend). Report no data instead of killing
+        // the whole app on a field it never initialized.
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
 
     if(stream->length < stream->trigger_level) {
         WaitDescriptor wait;
@@ -1836,20 +1889,20 @@ Result<void> FuriService::rtc_get_datetime(ApiInvocation& invocation) {
     const std::time_t now = std::time(nullptr);
     std::tm tm_value{};
     localtime_r(&now, &tm_value);
-    // FuriHalRtcDateTime packed little-endian u16 fields:
-    // hour, minute, second, weekday, day, month, year.
-    std::vector<std::byte> bytes(14, std::byte{0});
-    auto put16 = [&](std::size_t offset, std::uint16_t value) {
-        bytes[offset] = static_cast<std::byte>(value & 0xff);
-        bytes[offset + 1] = static_cast<std::byte>((value >> 8) & 0xff);
-    };
-    put16(0, static_cast<std::uint16_t>(tm_value.tm_hour));
-    put16(2, static_cast<std::uint16_t>(tm_value.tm_min));
-    put16(4, static_cast<std::uint16_t>(tm_value.tm_sec));
-    put16(6, static_cast<std::uint16_t>(tm_value.tm_wday == 0 ? 7 : tm_value.tm_wday));
-    put16(8, static_cast<std::uint16_t>(tm_value.tm_mday));
-    put16(10, static_cast<std::uint16_t>(tm_value.tm_mon + 1));
-    put16(12, static_cast<std::uint16_t>(tm_value.tm_year + 1900));
+    // DateTime (lib/datetime/datetime.h): u8 hour, u8 minute, u8 second,
+    // u8 day, u8 month, u16 year, u8 weekday — 8 bytes total. Callers may
+    // overlay the buffer on saved registers; writing past it corrupts the
+    // caller's stacked r4.
+    std::array<std::byte, 8> bytes{};
+    bytes[0] = static_cast<std::byte>(tm_value.tm_hour);
+    bytes[1] = static_cast<std::byte>(tm_value.tm_min);
+    bytes[2] = static_cast<std::byte>(tm_value.tm_sec);
+    bytes[3] = static_cast<std::byte>(tm_value.tm_mday);
+    bytes[4] = static_cast<std::byte>(tm_value.tm_mon + 1);
+    const std::uint16_t year = static_cast<std::uint16_t>(tm_value.tm_year + 1900);
+    bytes[5] = static_cast<std::byte>(year & 0xff);
+    bytes[6] = static_cast<std::byte>((year >> 8) & 0xff);
+    bytes[7] = static_cast<std::byte>(tm_value.tm_wday == 0 ? 7 : tm_value.tm_wday);
     auto written = invocation.memory().write(GuestPtr{ptr.value()}, std::span<const std::byte>(bytes.data(), bytes.size()));
     if(!written) return Result<void>::failure(written.error());
     invocation.set_result_u32(0);
@@ -1901,7 +1954,25 @@ Result<void> FuriService::hal_gpio_read(ApiInvocation& invocation) {
 }
 
 Result<void> FuriService::hal_serial_control_acquire(ApiInvocation& invocation) {
-    invocation.set_result_u32(1);
+    // Firmware returns FuriHalSerialHandle* — struct {FuriHalSerialId id;
+    // bool in_use} — and UART drivers dereference it directly.
+    auto serial_id = arg(invocation, 0);
+    if(serial_handle_ptr_ == 0) {
+        auto allocation = heap_->allocate(8, 4);
+        if(!allocation) {
+            invocation.set_result_u32(0);
+            return Result<void>::success();
+        }
+        serial_handle_ptr_ = allocation.value().value;
+    }
+    const std::uint32_t id = serial_id ? serial_id.value() : 0;
+    std::vector<std::byte> body(8, std::byte{0});
+    for(int i = 0; i < 4; ++i) {
+        body[i] = static_cast<std::byte>((id >> (8u * i)) & 0xffu);
+    }
+    body[4] = std::byte{1};
+    (void)invocation.memory().write(GuestPtr{serial_handle_ptr_}, body);
+    invocation.set_result_u32(serial_handle_ptr_);
     return Result<void>::success();
 }
 
@@ -2057,7 +2128,17 @@ Result<void> FuriService::hal_speaker_is_mine(ApiInvocation& invocation) {
 }
 
 Result<void> FuriService::hal_version_get_name_ptr(ApiInvocation& invocation) {
-    invocation.set_result_u32(0);
+    // Firmware returns const char* (user-set device name or NULL). Apps
+    // strlcpy the result unconditionally, so NULL crashes them.
+    if(version_name_ptr_ == 0) {
+        auto allocation = heap_->allocate(16, 4);
+        if(allocation) {
+            version_name_ptr_ = allocation.value().value;
+            (void)write_guest_cstring(
+                invocation.memory(), GuestPtr{version_name_ptr_}, "Narval", 16);
+        }
+    }
+    invocation.set_result_u32(version_name_ptr_);
     return Result<void>::success();
 }
 

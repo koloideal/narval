@@ -150,6 +150,8 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"view_dispatcher_set_input_event_callback", &GuiService::view_dispatcher_set_input_event_callback},
         {"view_dispatcher_send_custom_event", &GuiService::view_dispatcher_send_custom_event},
         {"view_set_previous_callback", &GuiService::view_set_previous_callback},
+        {"view_set_custom_callback", &GuiService::view_set_custom_callback},
+        {"view_set_update_callback", &GuiService::view_set_update_callback},
         {"submenu_alloc", &GuiService::submenu_alloc},
         {"submenu_free", &GuiService::submenu_free},
         {"submenu_add_item", &GuiService::submenu_add_item},
@@ -319,6 +321,7 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"canvas_draw_disc", &GuiService::canvas_draw_disc},
         {"canvas_draw_rbox", &GuiService::canvas_draw_rbox},
         {"canvas_draw_xbm", &GuiService::canvas_draw_xbm},
+        {"canvas_get_font_params", &GuiService::canvas_get_font_params},
         {"canvas_glyph_width", &GuiService::canvas_glyph_width},
         {"canvas_string_width", &GuiService::canvas_string_width},
     };
@@ -354,6 +357,14 @@ Result<std::shared_ptr<GuiService::CanvasObject>> GuiService::canvas_from(ApiInv
     if(!handle) return Result<std::shared_ptr<CanvasObject>>::failure(handle.error());
     auto canvas = handles_->get<CanvasObject>(handle.value());
     if(canvas == nullptr) {
+        // Some apps copy the materialized struct Canvas onto their stack/heap
+        // and pass the copy back. Any plausible guest pointer that isn't a
+        // handle resolves to the shared compositor canvas.
+        if(handle.value() >= 0x20000000u && handle.value() < 0x40000000u &&
+           canvas_handle_ != 0) {
+            return Result<std::shared_ptr<CanvasObject>>::success(
+                handles_->get<CanvasObject>(canvas_handle_));
+        }
         return Result<std::shared_ptr<CanvasObject>>::failure(Error::make(ErrorCode::InvalidArgument, "invalid canvas handle"));
     }
     return Result<std::shared_ptr<CanvasObject>>::success(canvas);
@@ -456,7 +467,7 @@ Result<bool> GuiService::handle_dispatcher_input(std::shared_ptr<ViewDispatcherO
                                                  InputKey key, InputType type, GuestMemory& memory) {
         auto view_it = dispatcher->views.find(dispatcher->current_view);
         if(view_it != dispatcher->views.end()) {
-            auto view = handles_->get<ViewObject>(view_it->second);
+            auto view = resolve_view(view_it->second);
             if(view && view->host_widget_kind == 14) {
                 auto stack = handles_->get<ViewStackObject>(view->host_widget_handle);
                 if(stack) {
@@ -695,7 +706,7 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory&
     }
     if(view_holder_ && view_holder_->attached && !active_dispatcher() &&
        type == InputType::Short) {
-        auto view = handles_->get<ViewObject>(view_holder_->view_handle);
+        auto view = resolve_view(view_holder_->view_handle);
         if(view && view->input_callback != 0) {
             std::vector<std::byte> payload(8, std::byte{0});
             const std::uint32_t sequence = input_sequence_++;
@@ -968,7 +979,10 @@ Result<void> GuiService::canvas_draw_str(ApiInvocation& invocation) {
     auto x=arg(invocation,1); if(!x) return Result<void>::failure(x.error());
     auto y=arg(invocation,2); if(!y) return Result<void>::failure(y.error());
     auto ptr=arg(invocation,3); if(!ptr) return Result<void>::failure(ptr.error());
-    auto text=read_guest_cstring(invocation.memory(),GuestPtr{ptr.value()});
+    // A null/bad string pointer draws nothing rather than failing the run.
+    auto text=ptr.value()!=0 ?
+        read_guest_cstring(invocation.memory(),GuestPtr{ptr.value()}) :
+        Result<std::string>::success(std::string{});
     if(!text) return Result<void>::failure(text.error());
     draw_text(*canvas.value(),static_cast<std::int32_t>(x.value()),static_cast<std::int32_t>(y.value()),text.value());
     invocation.set_result_u32(0);
@@ -983,7 +997,9 @@ Result<void> GuiService::canvas_draw_str_aligned(ApiInvocation& invocation) {
     auto horizontal=arg(invocation,3); if(!horizontal) return Result<void>::failure(horizontal.error());
     auto vertical=arg(invocation,4); if(!vertical) return Result<void>::failure(vertical.error());
     auto ptr=arg(invocation,5); if(!ptr) return Result<void>::failure(ptr.error());
-    auto text=read_guest_cstring(invocation.memory(),GuestPtr{ptr.value()});
+    auto text=ptr.value()!=0 ?
+        read_guest_cstring(invocation.memory(),GuestPtr{ptr.value()}) :
+        Result<std::string>::success(std::string{});
     if(!text) return Result<void>::failure(text.error());
     // Firmware canvas_draw_str_aligned: horizontal Right/Center shift by the
     // u8g2 string width, vertical Top/Center shift by the font reference
@@ -1412,6 +1428,33 @@ Result<void> GuiService::canvas_draw_xbm(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+Result<void> GuiService::canvas_get_font_params(ApiInvocation& invocation) {
+    // CanvasFontParameters: {u8 leading_default, u8 leading_min, u8 height,
+    // u8 descender}. Firmware returns a pointer callers read directly.
+    auto font_enum = arg(invocation, 1);
+    const std::uint32_t font_id = font_enum ? font_enum.value() : 0;
+    auto it = font_params_ptrs_.find(font_id);
+    if(it == font_params_ptrs_.end()) {
+        auto allocation = heap_->allocate(4, 4);
+        if(!allocation) {
+            invocation.set_result_u32(0);
+            return Result<void>::success();
+        }
+        const u8g2::Font font = resolve_font(font_id);
+        const std::uint32_t height = static_cast<std::uint32_t>(std::max<std::int32_t>(font.max_char_height(), 1));
+        const std::uint32_t descender = static_cast<std::uint32_t>(std::max<std::int32_t>(-font.descent(), 0));
+        const std::array<std::byte, 4> body{
+            static_cast<std::byte>(std::min<std::uint32_t>(height + 2, 0xff)),
+            static_cast<std::byte>(std::min<std::uint32_t>(height, 0xff)),
+            static_cast<std::byte>(std::min<std::uint32_t>(height, 0xff)),
+            static_cast<std::byte>(std::min<std::uint32_t>(descender, 0xff))};
+        (void)invocation.memory().write(allocation.value(), body);
+        it = font_params_ptrs_.emplace(font_id, allocation.value().value).first;
+    }
+    invocation.set_result_u32(it->second);
+    return Result<void>::success();
+}
+
 Result<void> GuiService::canvas_glyph_width(ApiInvocation& invocation) {
     auto canvas = canvas_from(invocation);
     std::int32_t width = 0;
@@ -1439,7 +1482,7 @@ void GuiService::push_active_view_draw() {
     if(!dispatcher) return;
     auto view_it = dispatcher->views.find(dispatcher->current_view);
     if(view_it == dispatcher->views.end()) return;
-    auto view = handles_->get<ViewObject>(view_it->second);
+    auto view = resolve_view(view_it->second);
     if(!view || view->draw_callback == 0) return;
     if(!work_queue_->empty()) return;
 
@@ -1462,7 +1505,7 @@ void GuiService::push_active_view_draw() {
 void GuiService::dispatch_current_view_draw(const std::shared_ptr<ViewDispatcherObject>& dispatcher) {
     auto view_it = dispatcher->views.find(dispatcher->current_view);
     if(view_it != dispatcher->views.end()) {
-        auto view = handles_->get<ViewObject>(view_it->second);
+        auto view = resolve_view(view_it->second);
         if(view && view->host_widget_kind == 14) {
             auto stack = handles_->get<ViewStackObject>(view->host_widget_handle);
             if(stack) {
@@ -1598,7 +1641,7 @@ void GuiService::pump_redraw(std::uint32_t current_tick) {
     auto dispatcher = active_dispatcher();
     if(view_holder_ && view_holder_->attached && (!dispatcher || !dispatcher->running) &&
        !modal_file_browser_ && !modal_dialog_message_ && work_queue_->empty()) {
-        auto view = handles_->get<ViewObject>(view_holder_->view_handle);
+        auto view = resolve_view(view_holder_->view_handle);
         if(view && view->draw_callback != 0 && view_holder_->dirty) {
             const std::uint32_t orientation = view->orientation;
             GuestWorkItem item;
@@ -1766,16 +1809,23 @@ std::optional<std::uint32_t> GuiService::try_satisfy_wait(const WaitDescriptor& 
 }
 
 Result<void> GuiService::view_alloc(ApiInvocation& invocation) {
-    invocation.set_result_u32(handles_->insert(std::make_shared<ViewObject>()));
+    invocation.set_result_u32(publish_view(std::make_shared<ViewObject>(), invocation));
     return Result<void>::success();
 }
 
 Result<void> GuiService::view_free(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
-    auto view = handles_->get<ViewObject>(handle.value());
+    auto view = resolve_view(handle.value());
     if(view && view->model_ptr != 0) (void)heap_->free(GuestPtr{view->model_ptr});
-    handles_->remove(handle.value());
+    std::uint32_t real_handle = handle.value();
+    if(view && view->guest_struct.value != 0) {
+        auto it = view_ptr_map_.find(handle.value());
+        if(it != view_ptr_map_.end()) real_handle = it->second;
+        view_ptr_map_.erase(view->guest_struct.value);
+        (void)heap_->free(view->guest_struct);
+    }
+    handles_->remove(real_handle);
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -1783,11 +1833,12 @@ Result<void> GuiService::view_free(ApiInvocation& invocation) {
 Result<void> GuiService::view_set_draw_callback(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
-    auto view = handles_->get<ViewObject>(handle.value());
+    auto view = resolve_view(handle.value());
     if(!view) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view handle"));
     auto callback = arg(invocation, 1);
     if(!callback) return Result<void>::failure(callback.error());
     view->draw_callback = callback.value();
+    sync_view_struct(*view, invocation);
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -1795,11 +1846,12 @@ Result<void> GuiService::view_set_draw_callback(ApiInvocation& invocation) {
 Result<void> GuiService::view_set_input_callback(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
-    auto view = handles_->get<ViewObject>(handle.value());
+    auto view = resolve_view(handle.value());
     if(!view) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view handle"));
     auto callback = arg(invocation, 1);
     if(!callback) return Result<void>::failure(callback.error());
     view->input_callback = callback.value();
+    sync_view_struct(*view, invocation);
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -1807,11 +1859,12 @@ Result<void> GuiService::view_set_input_callback(ApiInvocation& invocation) {
 Result<void> GuiService::view_set_context(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
-    auto view = handles_->get<ViewObject>(handle.value());
+    auto view = resolve_view(handle.value());
     if(!view) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view handle"));
     auto context = arg(invocation, 1);
     if(!context) return Result<void>::failure(context.error());
     view->context = context.value();
+    sync_view_struct(*view, invocation);
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -1819,7 +1872,7 @@ Result<void> GuiService::view_set_context(ApiInvocation& invocation) {
 Result<void> GuiService::view_allocate_model(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
-    auto view = handles_->get<ViewObject>(handle.value());
+    auto view = resolve_view(handle.value());
     if(!view) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view handle"));
     auto size = arg(invocation, 2);
     if(!size) return Result<void>::failure(size.error());
@@ -1828,6 +1881,8 @@ Result<void> GuiService::view_allocate_model(ApiInvocation& invocation) {
     if(!allocation) return Result<void>::failure(allocation.error());
     view->model_ptr = allocation.value().value;
     view->model_size = size.value();
+    if(auto type = arg(invocation, 1)) view->model_type = type.value();
+    sync_view_struct(*view, invocation);
     std::vector<std::byte> zeroes(size.value(), std::byte{0});
     (void)invocation.memory().write(allocation.value(), zeroes);
     invocation.set_result_u32(0);
@@ -1837,7 +1892,7 @@ Result<void> GuiService::view_allocate_model(ApiInvocation& invocation) {
 Result<void> GuiService::view_get_model(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
-    auto view = handles_->get<ViewObject>(handle.value());
+    auto view = resolve_view(handle.value());
     if(!view) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view handle"));
     invocation.set_result_u32(view->model_ptr);
     return Result<void>::success();
@@ -1854,13 +1909,48 @@ Result<void> GuiService::view_commit_model(ApiInvocation& invocation) {
 Result<void> GuiService::view_set_orientation(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
-    auto view = handles_->get<ViewObject>(handle.value());
+    auto view = resolve_view(handle.value());
     if(!view) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid view handle"));
     auto orientation = arg(invocation, 1);
     if(!orientation) return Result<void>::failure(orientation.error());
     view->orientation = orientation.value();
+    sync_view_struct(*view, invocation);
     invocation.set_result_u32(0);
     return Result<void>::success();
+}
+
+std::shared_ptr<GuiService::ViewObject> GuiService::resolve_view(std::uint32_t value) {
+    auto it = view_ptr_map_.find(value);
+    return handles_->get<ViewObject>(it != view_ptr_map_.end() ? it->second : value);
+}
+
+void GuiService::sync_view_struct(ViewObject& view, ApiInvocation& invocation) {
+    if(view.guest_struct.value == 0) return;
+    // struct View (view_i.h): draw, input, custom, model_type, previous,
+    // enter, exit, orientation, update_cb, update_ctx, model, context.
+    const std::uint32_t fields[] = {
+        view.draw_callback, view.input_callback, view.custom_callback,
+        view.model_type, view.previous_callback, view.enter_callback,
+        view.exit_callback, view.orientation, view.update_callback,
+        view.update_callback_context, view.model_ptr, view.context};
+    const std::size_t count = sizeof(fields) / sizeof(fields[0]);
+    std::vector<std::byte> body(count * 4, std::byte{0});
+    for(std::size_t i = 0; i < count; ++i) {
+        for(int b = 0; b < 4; ++b) {
+            body[i * 4 + b] = static_cast<std::byte>((fields[i] >> (8u * b)) & 0xffu);
+        }
+    }
+    (void)invocation.memory().write(view.guest_struct, body);
+}
+
+std::uint32_t GuiService::publish_view(std::shared_ptr<ViewObject> view, ApiInvocation& invocation) {
+    const std::uint32_t handle = handles_->insert(view);
+    auto allocation = heap_->allocate(0x30, 4);
+    if(!allocation) return handle;
+    view->guest_struct = allocation.value();
+    view_ptr_map_[view->guest_struct.value] = handle;
+    sync_view_struct(*view, invocation);
+    return view->guest_struct.value;
 }
 
 std::shared_ptr<GuiService::ViewDispatcherObject> GuiService::resolve_dispatcher(std::uint32_t value) {
@@ -1976,7 +2066,7 @@ Result<void> GuiService::view_dispatcher_switch_to_view(ApiInvocation& invocatio
 
     auto old_it = dispatcher->views.find(dispatcher->current_view);
     if(old_it != dispatcher->views.end() && dispatcher->current_view != view_id.value()) {
-        auto old_view = handles_->get<ViewObject>(old_it->second);
+        auto old_view = resolve_view(old_it->second);
         if(old_view && old_view->exit_callback != 0) {
             GuestWorkItem work;
             work.function = GuestPtr{old_view->exit_callback};
@@ -1992,7 +2082,7 @@ Result<void> GuiService::view_dispatcher_switch_to_view(ApiInvocation& invocatio
 
     auto new_it = dispatcher->views.find(view_id.value());
     if(new_it != dispatcher->views.end()) {
-        auto new_view = handles_->get<ViewObject>(new_it->second);
+        auto new_view = resolve_view(new_it->second);
         if(new_view && new_view->enter_callback != 0) {
             GuestWorkItem work;
             work.function = GuestPtr{new_view->enter_callback};
@@ -2281,7 +2371,8 @@ bool GuiService::handle_submenu_input_host(SubmenuObject& submenu, InputKey key,
 }
 
 Result<void> GuiService::submenu_alloc(ApiInvocation& invocation) {
-    invocation.set_result_u32(handles_->insert(std::make_shared<SubmenuObject>()));
+    last_submenu_handle_ = handles_->insert(std::make_shared<SubmenuObject>());
+    invocation.set_result_u32(last_submenu_handle_);
     return Result<void>::success();
 }
 
@@ -2296,7 +2387,7 @@ Result<void> GuiService::submenu_free(ApiInvocation& invocation) {
 Result<void> GuiService::submenu_add_item(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
-    auto submenu = handles_->get<SubmenuObject>(handle.value());
+    auto submenu = handles_->get<SubmenuObject>(resolve_submenu_handle(handle.value()));
     if(!submenu) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid submenu handle"));
     auto label_ptr = arg(invocation, 1);
     auto index = arg(invocation, 2);
@@ -2319,23 +2410,58 @@ Result<void> GuiService::submenu_add_item(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+std::uint32_t GuiService::resolve_submenu_handle(std::uint32_t value) {
+    if(handles_->get<SubmenuObject>(value)) return value;
+    // Firmware-internal apps embed `struct Submenu` inside their app struct
+    // and pass the embedded pointer — bind a live SubmenuObject to that guest
+    // address on first use.
+    if(value >= 0x20000000u && value < 0x40000000u) {
+        auto it = embedded_submenu_map_.find(value);
+        if(it != embedded_submenu_map_.end()) return it->second;
+        const std::uint32_t handle = handles_->insert(std::make_shared<SubmenuObject>());
+        embedded_submenu_map_[value] = handle;
+        return handle;
+    }
+    return value;
+}
+
+std::uint32_t GuiService::resolve_popup_handle(std::uint32_t value) {
+    if(handles_->get<PopupObject>(value)) return value;
+    // Same embedded-struct pattern as submenu: firmware-internal apps embed
+    // `struct Popup` in the app struct and pass the raw guest pointer.
+    if(value >= 0x20000000u && value < 0x40000000u) {
+        auto it = embedded_popup_map_.find(value);
+        if(it != embedded_popup_map_.end()) return it->second;
+        const std::uint32_t handle = handles_->insert(std::make_shared<PopupObject>());
+        embedded_popup_map_[value] = handle;
+        return handle;
+    }
+    return value;
+}
+
 Result<void> GuiService::submenu_get_view(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
-    auto submenu = handles_->get<SubmenuObject>(handle.value());
-    if(!submenu) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid submenu handle"));
+    std::uint32_t bound_handle = resolve_submenu_handle(handle.value());
+    if(handles_->get<SubmenuObject>(bound_handle) == nullptr) {
+        if(last_submenu_handle_ == 0 ||
+           handles_->get<SubmenuObject>(last_submenu_handle_) == nullptr) {
+            return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid submenu handle"));
+        }
+        bound_handle = last_submenu_handle_;
+    }
 
     auto view = std::make_shared<ViewObject>();
-    view->host_widget_handle = handle.value();
+    view->host_widget_handle = bound_handle;
     view->host_widget_kind = 1;
-    invocation.set_result_u32(handles_->insert(view));
+    invocation.set_result_u32(publish_view(view, invocation));
     return Result<void>::success();
 }
 
 Result<void> GuiService::submenu_reset(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
-    auto submenu = handles_->get<SubmenuObject>(handle.value());
+    auto submenu = handles_->get<SubmenuObject>(resolve_submenu_handle(handle.value()));
     if(!submenu) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid submenu handle"));
     submenu->items.clear();
     submenu->selected = 0;
@@ -2346,7 +2472,7 @@ Result<void> GuiService::submenu_reset(ApiInvocation& invocation) {
 Result<void> GuiService::submenu_set_header(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
-    auto submenu = handles_->get<SubmenuObject>(handle.value());
+    auto submenu = handles_->get<SubmenuObject>(resolve_submenu_handle(handle.value()));
     if(!submenu) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid submenu handle"));
     auto ptr = arg(invocation, 1);
     if(!ptr) return Result<void>::failure(ptr.error());
@@ -2363,7 +2489,7 @@ Result<void> GuiService::submenu_set_header(ApiInvocation& invocation) {
 Result<void> GuiService::submenu_set_selected_item(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
-    auto submenu = handles_->get<SubmenuObject>(handle.value());
+    auto submenu = handles_->get<SubmenuObject>(resolve_submenu_handle(handle.value()));
     if(!submenu) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid submenu handle"));
     auto index = arg(invocation, 1);
     if(!index) return Result<void>::failure(index.error());
@@ -2380,7 +2506,7 @@ Result<void> GuiService::submenu_set_selected_item(ApiInvocation& invocation) {
 Result<void> GuiService::submenu_get_selected_item(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
-    auto submenu = handles_->get<SubmenuObject>(handle.value());
+    auto submenu = handles_->get<SubmenuObject>(resolve_submenu_handle(handle.value()));
     invocation.set_result_u32(
         submenu && submenu->selected < submenu->items.size()
             ? submenu->items[submenu->selected].index : 0);
@@ -2396,7 +2522,7 @@ Result<void> GuiService::submenu_add_item_ex(ApiInvocation& invocation) {
     if(!handle || !label_ptr || !index || !callback || !context) {
         return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "submenu add_item_ex args"));
     }
-    auto submenu = handles_->get<SubmenuObject>(handle.value());
+    auto submenu = handles_->get<SubmenuObject>(resolve_submenu_handle(handle.value()));
     if(!submenu) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid submenu handle"));
     SubmenuItem item;
     if(label_ptr.value() != 0) {
@@ -2426,7 +2552,7 @@ Result<void> GuiService::submenu_change_item_label(ApiInvocation& invocation) {
     if(!handle || !index || !label_ptr) {
         return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "change label args"));
     }
-    auto submenu = handles_->get<SubmenuObject>(handle.value());
+    auto submenu = handles_->get<SubmenuObject>(resolve_submenu_handle(handle.value()));
     if(!submenu) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid submenu handle"));
     for(auto& item : submenu->items) {
         if(item.index != index.value()) continue;
@@ -2447,7 +2573,7 @@ Result<void> GuiService::submenu_remove_item(ApiInvocation& invocation) {
     if(!handle || !index) {
         return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "remove item args"));
     }
-    auto submenu = handles_->get<SubmenuObject>(handle.value());
+    auto submenu = handles_->get<SubmenuObject>(resolve_submenu_handle(handle.value()));
     if(!submenu) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid submenu handle"));
     const auto it = std::find_if(
         submenu->items.begin(), submenu->items.end(),
@@ -2606,7 +2732,7 @@ Result<void> GuiService::button_menu_get_view(ApiInvocation& invocation) {
     auto view = std::make_shared<ViewObject>();
     view->host_widget_handle = handle.value();
     view->host_widget_kind = 15;
-    invocation.set_result_u32(handles_->insert(view));
+    invocation.set_result_u32(publish_view(view, invocation));
     return Result<void>::success();
 }
 
@@ -2701,7 +2827,7 @@ Result<void> GuiService::empty_screen_get_view(ApiInvocation& invocation) {
     auto view = std::make_shared<ViewObject>();
     view->host_widget_handle = handle.value();
     view->host_widget_kind = 16;
-    invocation.set_result_u32(handles_->insert(view));
+    invocation.set_result_u32(publish_view(view, invocation));
     return Result<void>::success();
 }
 
@@ -3173,7 +3299,7 @@ Result<void> GuiService::widget_get_view(ApiInvocation& invocation) {
     auto view = std::make_shared<ViewObject>();
     view->host_widget_handle = handle.value();
     view->host_widget_kind = 2;
-    invocation.set_result_u32(handles_->insert(view));
+    invocation.set_result_u32(publish_view(view, invocation));
     return Result<void>::success();
 }
 
@@ -3425,7 +3551,7 @@ Result<void> GuiService::variable_item_list_get_view(ApiInvocation& invocation) 
     auto view = std::make_shared<ViewObject>();
     view->host_widget_handle = handle.value();
     view->host_widget_kind = 3;
-    invocation.set_result_u32(handles_->insert(view));
+    invocation.set_result_u32(publish_view(view, invocation));
     return Result<void>::success();
 }
 
@@ -3703,7 +3829,7 @@ Result<void> GuiService::text_input_get_view(ApiInvocation& invocation) {
     auto view = std::make_shared<ViewObject>();
     view->host_widget_handle = handle.value();
     view->host_widget_kind = 4;
-    invocation.set_result_u32(handles_->insert(view));
+    invocation.set_result_u32(publish_view(view, invocation));
     return Result<void>::success();
 }
 
@@ -3790,6 +3916,39 @@ Result<void> GuiService::scene_manager_stop(ApiInvocation& invocation) {
 
 
 Result<void> GuiService::view_set_previous_callback(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto callback = arg(invocation, 1);
+    if(!handle || !callback) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "previous args"));
+    if(auto view = resolve_view(handle.value())) {
+        view->previous_callback = callback.value();
+        sync_view_struct(*view, invocation);
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_set_custom_callback(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto callback = arg(invocation, 1);
+    if(!handle || !callback) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "custom args"));
+    if(auto view = resolve_view(handle.value())) {
+        view->custom_callback = callback.value();
+        sync_view_struct(*view, invocation);
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::view_set_update_callback(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto callback = arg(invocation, 1);
+    auto context = arg(invocation, 2);
+    if(!handle || !callback) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "update args"));
+    if(auto view = resolve_view(handle.value())) {
+        view->update_callback = callback.value();
+        view->update_callback_context = context ? context.value() : 0;
+        sync_view_struct(*view, invocation);
+    }
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -4069,7 +4228,9 @@ Result<void> GuiService::popup_alloc(ApiInvocation& invocation) {
 Result<void> GuiService::popup_free(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
-    handles_->remove(handle.value());
+    const std::uint32_t resolved = resolve_popup_handle(handle.value());
+    embedded_popup_map_.erase(handle.value());
+    handles_->remove(resolved);
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -4077,7 +4238,7 @@ Result<void> GuiService::popup_free(ApiInvocation& invocation) {
 Result<void> GuiService::popup_reset(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
-    auto popup = handles_->get<PopupObject>(handle.value());
+    auto popup = handles_->get<PopupObject>(resolve_popup_handle(handle.value()));
     if(popup) {
         popup->header.clear();
         popup->text.clear();
@@ -4090,12 +4251,12 @@ Result<void> GuiService::popup_reset(ApiInvocation& invocation) {
 Result<void> GuiService::popup_get_view(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
-    auto popup = handles_->get<PopupObject>(handle.value());
+    auto popup = handles_->get<PopupObject>(resolve_popup_handle(handle.value()));
     if(!popup) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid popup"));
     auto view = std::make_shared<ViewObject>();
     view->host_widget_handle = handle.value();
     view->host_widget_kind = 6;
-    invocation.set_result_u32(handles_->insert(view));
+    invocation.set_result_u32(publish_view(view, invocation));
     return Result<void>::success();
 }
 
@@ -4103,7 +4264,7 @@ Result<void> GuiService::popup_set_callback(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     auto callback = arg(invocation, 1);
     if(!handle || !callback) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "callback args"));
-    auto popup = handles_->get<PopupObject>(handle.value());
+    auto popup = handles_->get<PopupObject>(resolve_popup_handle(handle.value()));
     if(popup) popup->callback = callback.value();
     invocation.set_result_u32(0);
     return Result<void>::success();
@@ -4113,7 +4274,7 @@ Result<void> GuiService::popup_set_context(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     auto context = arg(invocation, 1);
     if(!handle || !context) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "context args"));
-    auto popup = handles_->get<PopupObject>(handle.value());
+    auto popup = handles_->get<PopupObject>(resolve_popup_handle(handle.value()));
     if(popup) popup->context = context.value();
     invocation.set_result_u32(0);
     return Result<void>::success();
@@ -4125,7 +4286,7 @@ Result<void> GuiService::popup_set_header(ApiInvocation& invocation) {
     auto x = arg(invocation, 2);
     auto y = arg(invocation, 3);
     if(!handle || !ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "header args"));
-    auto popup = handles_->get<PopupObject>(handle.value());
+    auto popup = handles_->get<PopupObject>(resolve_popup_handle(handle.value()));
     if(!popup) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid popup"));
     popup->header.clear();
     if(ptr.value() != 0) {
@@ -4144,7 +4305,7 @@ Result<void> GuiService::popup_set_text(ApiInvocation& invocation) {
     auto x = arg(invocation, 2);
     auto y = arg(invocation, 3);
     if(!handle || !ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "text args"));
-    auto popup = handles_->get<PopupObject>(handle.value());
+    auto popup = handles_->get<PopupObject>(resolve_popup_handle(handle.value()));
     if(!popup) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid popup"));
     popup->text.clear();
     if(ptr.value() != 0) {
@@ -4160,7 +4321,7 @@ Result<void> GuiService::popup_set_text(ApiInvocation& invocation) {
 Result<void> GuiService::popup_set_icon(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
-    auto popup = handles_->get<PopupObject>(handle.value());
+    auto popup = handles_->get<PopupObject>(resolve_popup_handle(handle.value()));
     if(popup) {
         auto x = arg(invocation, 1);
         auto y = arg(invocation, 2);
@@ -4224,8 +4385,11 @@ Result<void> GuiService::view_set_enter_callback(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     auto callback = arg(invocation, 1);
     if(!handle || !callback) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "enter args"));
-    auto view = handles_->get<ViewObject>(handle.value());
-    if(view) view->enter_callback = callback.value();
+    auto view = resolve_view(handle.value());
+    if(view) {
+        view->enter_callback = callback.value();
+        sync_view_struct(*view, invocation);
+    }
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -4234,8 +4398,11 @@ Result<void> GuiService::view_set_exit_callback(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     auto callback = arg(invocation, 1);
     if(!handle || !callback) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "exit args"));
-    auto view = handles_->get<ViewObject>(handle.value());
-    if(view) view->exit_callback = callback.value();
+    auto view = resolve_view(handle.value());
+    if(view) {
+        view->exit_callback = callback.value();
+        sync_view_struct(*view, invocation);
+    }
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -4299,7 +4466,7 @@ Result<void> GuiService::text_box_get_view(ApiInvocation& invocation) {
     auto view = std::make_shared<ViewObject>();
     view->host_widget_handle = handle.value();
     view->host_widget_kind = 7;
-    invocation.set_result_u32(handles_->insert(view));
+    invocation.set_result_u32(publish_view(view, invocation));
     return Result<void>::success();
 }
 
@@ -4443,7 +4610,7 @@ Result<void> GuiService::dialog_ex_get_view(ApiInvocation& invocation) {
     auto view = std::make_shared<ViewObject>();
     view->host_widget_handle = handle.value();
     view->host_widget_kind = 8;
-    invocation.set_result_u32(handles_->insert(view));
+    invocation.set_result_u32(publish_view(view, invocation));
     return Result<void>::success();
 }
 
@@ -4649,7 +4816,7 @@ Result<void> GuiService::loading_get_view(ApiInvocation& invocation) {
     auto view = std::make_shared<ViewObject>();
     view->host_widget_handle = handle.value();
     view->host_widget_kind = 9;
-    invocation.set_result_u32(handles_->insert(view));
+    invocation.set_result_u32(publish_view(view, invocation));
     return Result<void>::success();
 }
 
@@ -5128,7 +5295,7 @@ Result<void> GuiService::byte_input_get_view(ApiInvocation& invocation) {
     auto view = std::make_shared<ViewObject>();
     view->host_widget_handle = handle.value();
     view->host_widget_kind = 10;
-    invocation.set_result_u32(handles_->insert(view));
+    invocation.set_result_u32(publish_view(view, invocation));
     return Result<void>::success();
 }
 
@@ -5319,7 +5486,7 @@ Result<void> GuiService::number_input_get_view(ApiInvocation& invocation) {
     auto view = std::make_shared<ViewObject>();
     view->host_widget_handle = handle.value();
     view->host_widget_kind = 11;
-    invocation.set_result_u32(handles_->insert(view));
+    invocation.set_result_u32(publish_view(view, invocation));
     return Result<void>::success();
 }
 
@@ -5489,7 +5656,7 @@ Result<void> GuiService::menu_get_view(ApiInvocation& invocation) {
     auto view = std::make_shared<ViewObject>();
     view->host_widget_handle = handle.value();
     view->host_widget_kind = 12;
-    invocation.set_result_u32(handles_->insert(view));
+    invocation.set_result_u32(publish_view(view, invocation));
     return Result<void>::success();
 }
 
@@ -5660,7 +5827,7 @@ Result<void> GuiService::file_browser_get_view(ApiInvocation& invocation) {
     auto view = std::make_shared<ViewObject>();
     view->host_widget_handle = handle.value();
     view->host_widget_kind = 13;
-    invocation.set_result_u32(handles_->insert(view));
+    invocation.set_result_u32(publish_view(view, invocation));
     return Result<void>::success();
 }
 
@@ -5754,7 +5921,7 @@ Result<void> GuiService::view_stack_get_view(ApiInvocation& invocation) {
     auto view = std::make_shared<ViewObject>();
     view->host_widget_handle = handle.value();
     view->host_widget_kind = 14;
-    invocation.set_result_u32(handles_->insert(view));
+    invocation.set_result_u32(publish_view(view, invocation));
     return Result<void>::success();
 }
 
@@ -5786,7 +5953,7 @@ Result<void> GuiService::view_stack_remove_view(ApiInvocation& invocation) {
 void GuiService::dispatch_view_stack_draw(ViewStackObject& stack) {
     if(work_queue_->size() > 0) return;
     for(auto it = stack.views.rbegin(); it != stack.views.rend(); ++it) {
-        auto view = handles_->get<ViewObject>(*it);
+        auto view = resolve_view(*it);
         if(view && view->draw_callback != 0) {
             const std::uint32_t orientation = view->orientation;
             GuestWorkItem item;
@@ -5810,7 +5977,7 @@ void GuiService::dispatch_view_stack_draw(ViewStackObject& stack) {
 
 bool GuiService::handle_view_stack_key(ViewStackObject& stack, InputKey key, InputType type) {
     if(stack.views.empty()) return false;
-    auto view = handles_->get<ViewObject>(stack.views.back());
+    auto view = resolve_view(stack.views.back());
     if(view && view->input_callback != 0) {
         std::vector<std::byte> payload(8, std::byte{0});
         const std::uint32_t sequence = input_sequence_++;

@@ -88,6 +88,14 @@ private:
         std::uint32_t model_ptr = 0;
         std::uint32_t model_size = 0;
         std::uint32_t orientation = 0;
+        // Materialized `struct View` (view_i.h) so firmware-internal apps can
+        // dereference the returned View* directly. Zero until first publish.
+        GuestPtr guest_struct{0};
+        std::uint32_t custom_callback = 0;
+        std::uint32_t previous_callback = 0;
+        std::uint32_t update_callback = 0;
+        std::uint32_t update_callback_context = 0;
+        std::uint32_t model_type = 0;
         // Host-rendered widget attached to this view (submenu and friends).
         // When set, drawing and input run host-side instead of guest callbacks.
         std::uint32_t host_widget_handle = 0;
@@ -394,6 +402,8 @@ private:
     Result<void> scene_manager_search_and_switch_to_previous_scene(ApiInvocation& invocation);
     Result<void> scene_manager_stop(ApiInvocation& invocation);
     Result<void> view_set_previous_callback(ApiInvocation& invocation);
+    Result<void> view_set_custom_callback(ApiInvocation& invocation);
+    Result<void> view_set_update_callback(ApiInvocation& invocation);
     Result<void> widget_alloc(ApiInvocation& invocation);
     Result<void> widget_free(ApiInvocation& invocation);
     Result<void> widget_reset(ApiInvocation& invocation);
@@ -592,6 +602,7 @@ private:
     Result<void> canvas_draw_disc(ApiInvocation& invocation);
     Result<void> canvas_draw_rbox(ApiInvocation& invocation);
     Result<void> canvas_draw_xbm(ApiInvocation& invocation);
+    Result<void> canvas_get_font_params(ApiInvocation& invocation);
     Result<void> canvas_glyph_width(ApiInvocation& invocation);
     Result<void> canvas_string_width(ApiInvocation& invocation);
     void draw_circle_impl(CanvasObject& canvas, std::int32_t cx, std::int32_t cy, std::int32_t r, bool fill);
@@ -601,6 +612,13 @@ private:
     // ViewDispatcher can arrive either as a handle (normal apps) or as the
     // materialized struct pointer (firmware-internal apps that reach in).
     std::shared_ptr<ViewDispatcherObject> resolve_dispatcher(std::uint32_t value);
+    // Accepts either a ViewObject handle or a materialized struct View*.
+    std::shared_ptr<ViewObject> resolve_view(std::uint32_t value);
+    // Publishes a ViewObject: inserts the handle, materializes struct View in
+    // guest memory, and returns the guest pointer (the value a real firmware
+    // View* would carry).
+    std::uint32_t publish_view(std::shared_ptr<ViewObject> view, ApiInvocation& invocation);
+    void sync_view_struct(ViewObject& view, ApiInvocation& invocation);
     // Synthetic-thunk targets standing in for firmware-internal
     // view_dispatcher_draw_callback / view_dispatcher_input_callback: an app
     // that hooks the dispatcher viewport chains to these.
@@ -658,6 +676,18 @@ private:
     MonoFramebuffer framebuffer_;
     std::uint32_t direct_draw_handle_ = 0;
     std::uint32_t canvas_handle_ = 0;
+    std::uint32_t last_submenu_handle_ = 0;
+    // Guest pointer of an app-embedded `struct Submenu` -> SubmenuObject handle
+    // (firmware-internal apps embed the widget instead of submenu_alloc).
+    std::map<std::uint32_t, std::uint32_t> embedded_submenu_map_;
+    std::uint32_t resolve_submenu_handle(std::uint32_t value);
+    std::map<std::uint32_t, std::uint32_t> embedded_popup_map_;
+    std::uint32_t resolve_popup_handle(std::uint32_t value);
+    // struct View guest pointer -> ViewObject handle, for apps passing
+    // dereferenced materialized view pointers back into view_* APIs.
+    std::map<std::uint32_t, std::uint32_t> view_ptr_map_;
+    // Per-font materialized CanvasFontParameters blocks.
+    std::map<std::uint32_t, std::uint32_t> font_params_ptrs_;
     // Guest-facing mirror of the framebuffer for canvas_get_buffer apps
     // (Arduboy ports and framebuffer hackers read/write it raw).
     GuestPtr guest_canvas_buffer_{0};

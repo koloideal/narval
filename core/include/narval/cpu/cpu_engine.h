@@ -31,6 +31,8 @@ struct RunOutcome {
     std::uint64_t instructions_executed = 0;
     std::uint32_t pc = 0;
     std::optional<std::string> diagnostic;
+    // Guest address of the faulting access when reason == MemoryFault.
+    std::uint32_t fault_address = 0;
 };
 
 class CpuEngine {

@@ -211,6 +211,25 @@ void register_bus_variables(ApiCatalog& catalog) {
         {"furi_hal_spi_preset_1edge_low_4m", 40},
         {"furi_hal_spi_preset_1edge_low_16m", 40},
         {"furi_hal_spi_preset_1edge_low_2m", 40},
+        // Firmware app-registry tables (applications.h). Apps iterate them
+        // with the matching *_COUNT — zero-filled count means "no apps" and
+        // the array body is never indexed.
+        {"FLIPPER_APPS", 32},
+        {"FLIPPER_APPS_COUNT", 4},
+        {"FLIPPER_EXTERNAL_APPS", 16},
+        {"FLIPPER_EXTERNAL_APPS_COUNT", 4},
+        {"FLIPPER_SERVICES", 32},
+        {"FLIPPER_SERVICES_COUNT", 4},
+        {"FLIPPER_SYSTEM_APPS", 32},
+        {"FLIPPER_SYSTEM_APPS_COUNT", 4},
+        {"FLIPPER_DEBUG_APPS", 32},
+        {"FLIPPER_DEBUG_APPS_COUNT", 4},
+        {"FLIPPER_ON_SYSTEM_START", 8},
+        {"FLIPPER_ON_SYSTEM_START_COUNT", 4},
+        {"FLIPPER_ARCHIVE", 24},
+        {"FLIPPER_AUTORUN_APP_NAME", 16},
+        // Community firmware (Momentum/unleashed) settings struct.
+        {"cfw_settings", 256},
     };
     for(const auto& [name, size] : sizes) {
         ApiSymbolDescription variable;

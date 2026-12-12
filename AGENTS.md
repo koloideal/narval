@@ -277,6 +277,34 @@ tap (press + release через два слайса); удержание мод�
    предыдущих — так работает поток notification в прошивке. Время — virtual clock (`set_time_ms`
    из `advance_time`). Яркость из настроек (`led_brightness`) не моделируется, считается 1.0.
 
+### 4.4.1 Materialized firmware structures (обязательный паттерн)
+
+Большая часть firmware-internal приложений собрана против внутренних хедеров и читает структуры
+напрямую, минуя API. Общее правило: если импорт возвращает указатель на firmware-структуру или
+record дереференсится гостем — материализуем структуру в guest memory с точным layout из
+прошивочного .h, а не возвращаем handle/0/1. Применено: `struct ViewDispatcher` (+0x14 view_port),
+`struct ViewPort`, `struct View`, `struct Canvas`, `struct NotificationApp`, `struct Bt`,
+`struct Power`, `FuriHalSerialHandle`, `BleGlueC2Info`, `SubGhzDevice` с vtable из synthetic
+thunk'ов. Обратная сторона: все `*_get_view`/dispatch-обработчики обязаны принимать И handle И
+struct pointer (resolve через ptr-map).
+
+Firmware-internal приложения также встраивают виджет-структуры (`struct Submenu`, `struct Popup`)
+в свой app-struct и передают raw guest pointer в widget API вместо handle из `*_alloc`.
+`resolve_submenu_handle`/`resolve_popup_handle` привязывают живой host-объект к guest-адресу при
+первом использовании (`embedded_*_map_`). При добавлении виджета — сразу делать resolve-функцию,
+не ждать корпусного краша.
+
+Out-параметры firmware-функций обязаны писать ровно размер firmware-структуры: guest-код ставит
+scratch-буферы НА область сохранённых регистров (`push {r0-r6,lr}; add r0, sp, #N; blx api`), и
+запись длиннее структуры затирает stacked-регистры — краш проявляется далеко от места порчи
+(подтверждено: `furi_hal_rtc_get_datetime` писал 14 байт вместо 8-байтного `DateTime` и ломал
+saved r4 → "invalid view dispatcher" на невинном вызове). Layout сверять с прошивочным .h, не с
+интуицией.
+
+Реестровые таблицы `FLIPPER_*` с `*_COUNT`: приложения итерируют `i <= count - 1` — при count=0
+цикл уходит в 4G итераций и читает за границу backing. COUNT=1 с одной зануленной записью
+(sentinel) корректно завершает оба варианта итерации.
+
 ### 4.5 Storage
 
 1. `/ext` и `/int` — virtual namespaces, backed by app-private host storage.
