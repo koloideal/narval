@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowInsetsCompat
@@ -57,7 +58,7 @@ private class DeviceLayout(val size: Size) {
     // the body — their centers are at 34% of body height, not vertically
     // centered. The lower half belongs to the wordmark. All x fractions are
     // of body width, all y fractions of body height.
-    val bodyAspect = 2.37f
+    val bodyAspect = 2.501f  // authoritative: 100.3 x 40.1 mm per the tech spec
     val bodyW: Float
     val bodyH: Float
     val bodyLeft: Float
@@ -65,7 +66,7 @@ private class DeviceLayout(val size: Size) {
 
     init {
         val widthFit = size.width * 0.84f
-        val heightFit = size.height * 2.37f * 0.92f
+        val heightFit = size.height * 2.501f * 0.92f
         bodyW = minOf(widthFit, heightFit)
         bodyH = bodyW / bodyAspect
         bodyLeft = (size.width - bodyW) / 2f
@@ -79,100 +80,124 @@ private class DeviceLayout(val size: Size) {
     fun bx(fx: Float) = bodyLeft + bodyW * fx
     fun by(fy: Float) = bodyTop + bodyH * fy
 
-    // LCD module: black frame, thin light bezel ring, amber glass. The glass
-    // in the reference is 1.82:1, but the active matrix inside stays a strict
-    // 2:1 128x64, centered with a small margin.
+    // LCD module per the official dimension render: black frame wall is thin
+    // but present, amber glass inside measures 40.6 x 20.5 mm — nearly 2:1,
+    // so the active matrix fills it almost completely.
     val frameLeft = bx(0.239f)
-    val frameTop = by(0.069f)
-    val frameW = bodyW * 0.389f
-    val frameH = bodyH * 0.541f
+    val frameTop = by(0.109f)
+    val frameW = bodyW * 0.382f
+    val frameH = bodyH * 0.572f
     val frameRadius = bodyH * 0.045f
-    val glassInset = bodyH * 0.041f
-    val glassLeft = frameLeft + glassInset
-    val glassTop = frameTop + glassInset
-    val glassW = frameW - glassInset * 2f
-    val glassH = frameH - glassInset * 2f
-    val lcdW = glassW * 0.94f
+    val glassInsetX = bodyW * 0.010f
+    val glassInsetY = bodyH * 0.020f
+    val glassLeft = frameLeft + glassInsetX
+    val glassTop = frameTop + glassInsetY
+    val glassW = frameW - glassInsetX * 2f
+    val glassH = frameH - glassInsetY * 2f
+    val lcdW = glassW * 0.874f
     val lcdH = lcdW / 2f
     val lcdLeft = glassLeft + (glassW - lcdW) / 2f
     val lcdTop = glassTop + (glassH - lcdH) / 2f
 
-    // Directional disc: same horizontal line as the screen center, upper third.
-    val padR = bodyH * 0.238f
+    // Directional disc: 21.1 mm across — over half the body height — level
+    // with the glass center at 39.6% height.
+    val padR = bodyH * 0.263f
     val padCx = bx(0.759f)
-    val padCy = by(0.338f)
-    val okR = padR * 0.33f
+    val padCy = by(0.395f)
+    val okR = padR * 0.34f
 
-    // Back: small satellite disc, noticeably further lower-right of the disc
-    // than a ring neighbor — it sits almost at the body edge.
-    val backR = bodyH * 0.071f
-    val backCx = bx(0.907f)
-    val backCy = by(0.502f)
+    // Back: 6.7 mm across, a third of the disc, its center a third of the
+    // disc radius below the disc center — lower-right, not level.
+    val backR = bodyH * 0.084f
+    val backCx = bx(0.903f)
+    val backCy = by(0.586f)
 
-    val ledCx = bx(0.660f)
-    val ledCy = by(0.576f)
+    // Status led: tiny dot below the glass bottom-right corner.
+    val ledCx = bx(0.651f)
+    val ledCy = by(0.655f)
 
-    // Wordmark: centered horizontally, low in the body.
-    val logoCx = bx(0.50f)
-    val logoCy = by(0.827f)
-    val logoH = bodyH * 0.113f
+    // Wordmark: low, slightly right of center.
+    val logoCx = bx(0.548f)
+    val logoCy = by(0.90f)
+    val logoH = bodyH * 0.09f
 
-    // Bottom-right slot outline (speaker/mic stylization of the reference).
-    val slotCx = bx(0.79f)
-    val slotCy = by(0.945f)
-    val slotW = bodyW * 0.115f
-    val slotH = bodyH * 0.022f
+    // The bottom face strip: a thin sliver at the very bottom of the shell.
+    val stripSeamY = by(0.955f)
+    val slotCx = bx(0.763f)
+    val slotCy = by(0.975f)
+    val slotW = bodyW * 0.119f
+    val slotH = bodyH * 0.028f
+    val sdIconCx = bx(0.679f)
+    val lanyardCx = bx(0.955f)
+    val lanyardCy = by(0.970f)
+}
+
+private fun roundedPolygon(pts: List<Pair<Float, Float>>, radii: List<Float>): Path {
+    // Every corner rounded by pulling back along both edges and bridging with
+    // a quadratic through the true vertex — the product shell has no sharp
+    // corners anywhere, only tighter and wider radii.
+    val n = pts.size
+    val path = Path()
+    fun dist(a: Pair<Float, Float>, b: Pair<Float, Float>): Float {
+        val dx = a.first - b.first
+        val dy = a.second - b.second
+        return kotlin.math.sqrt(dx * dx + dy * dy)
+    }
+    data class Cut(val entry: Pair<Float, Float>, val exit: Pair<Float, Float>)
+    val cuts = (0 until n).map { i ->
+        val prev = pts[(i + n - 1) % n]
+        val cur = pts[i]
+        val next = pts[(i + 1) % n]
+        val r = radii[i]
+        val dPrev = dist(cur, prev)
+        val dNext = dist(cur, next)
+        val rp = minOf(r, dPrev * 0.49f)
+        val rn = minOf(r, dNext * 0.49f)
+        val entry = cur.first + (prev.first - cur.first) / dPrev * rp to
+            cur.second + (prev.second - cur.second) / dPrev * rp
+        val exit = cur.first + (next.first - cur.first) / dNext * rn to
+            cur.second + (next.second - cur.second) / dNext * rn
+        Cut(entry, exit)
+    }
+    path.moveTo(cuts[0].entry.first, cuts[0].entry.second)
+    for (i in 0 until n) {
+        val cur = pts[i]
+        val cut = cuts[i]
+        path.quadraticTo(cur.first, cur.second, cut.exit.first, cut.exit.second)
+        val nextCut = cuts[(i + 1) % n]
+        path.lineTo(nextCut.entry.first, nextCut.entry.second)
+    }
+    path.close()
+    return path
 }
 
 private fun DrawScope.deviceBodyPath(l: DeviceLayout): Path {
-    // Silhouette vertices traced off the reference: flat top, a pointed left
-    // wing vertex at 55% height, a flared right shoulder that runs nearly
-    // vertical down the right edge, and a long flat bottom. Corner rounding
-    // comes from the round stroke join when the outline is drawn.
+    // Silhouette per the official dimension render's measured profile: the
+    // top edge is flat across 15-89% of the width, the right end flares out
+    // and then runs nearly VERTICAL for the lower half, the left end tapers
+    // to a rounded point at 57% height — the body's only sharp-ish feature.
     fun vx(fx: Float, fy: Float) = l.bx(fx) to l.by(fy)
     val pts = listOf(
-        vx(0.200f, 0.005f),  // top edge left end
-        vx(0.845f, 0.005f),  // top edge right end
-        vx(0.930f, 0.180f),  // right shoulder flare
-        vx(0.990f, 0.420f),  // shoulder settles into the vertical right edge
-        vx(0.995f, 0.800f),  // right edge bottom
-        vx(0.940f, 0.995f),  // bottom-right chamfer
-        vx(0.130f, 0.995f),  // bottom edge
-        vx(0.010f, 0.590f),  // lower-left taper into the wing vertex
-        vx(0.000f, 0.545f),  // left wing vertex — widest point of the shell
-        vx(0.080f, 0.260f),  // upper-left wing
+        vx(0.150f, 0.008f),  // top edge left end
+        vx(0.885f, 0.008f),  // top edge right end
+        vx(0.950f, 0.150f),  // right shoulder flare
+        vx(0.995f, 0.420f),  // shoulder settles into the vertical right edge
+        vx(1.000f, 0.880f),  // right edge plateau end
+        vx(0.940f, 0.985f),  // bottom-right corner
+        vx(0.105f, 0.985f),  // bottom edge left end
+        vx(0.000f, 0.570f),  // left vertex — widest point of the shell
     )
-    return Path().apply {
-        moveTo(pts[0].first, pts[0].second)
-        for (i in 1 until pts.size) lineTo(pts[i].first, pts[i].second)
-        close()
-    }
-}
-
-private fun DrawScope.deviceSeamPath(l: DeviceLayout): Path {
-    // The inner panel seam of the reference: parallels the top edge and both
-    // wings inset, then abandons the silhouette and sweeps into a horizontal
-    // run underneath the screen and controls — the boundary of the upper
-    // face plate. It never follows the lower body taper.
-    fun vx(fx: Float, fy: Float) = l.bx(fx) to l.by(fy)
-    val pts = listOf(
-        vx(0.232f, 0.056f),  // top edge left end
-        vx(0.815f, 0.056f),  // top edge right end
-        vx(0.885f, 0.200f),  // right shoulder parallel
-        vx(0.940f, 0.430f),  // right edge parallel
-        vx(0.945f, 0.570f),  // down alongside the back button
-        vx(0.920f, 0.680f),  // sweep under the back button
-        vx(0.840f, 0.710f),  // settle into the horizontal run
-        vx(0.150f, 0.700f),  // horizontal run under the screen
-        vx(0.100f, 0.620f),  // sweep up-left toward the wing vertex
-        vx(0.095f, 0.560f),  // seam wing vertex
-        vx(0.155f, 0.270f),  // upper-left wing parallel
+    val radii = listOf(
+        l.bodyH * 0.09f,   // top-left shoulder
+        l.bodyH * 0.09f,   // top-right shoulder
+        l.bodyH * 0.13f,   // right shoulder flare
+        l.bodyH * 0.10f,   // into the right edge
+        l.bodyH * 0.08f,   // right edge lower
+        l.bodyH * 0.09f,   // bottom-right corner
+        l.bodyH * 0.09f,   // bottom-left corner
+        l.bodyH * 0.07f,   // left vertex — tightest radius on the shell
     )
-    return Path().apply {
-        moveTo(pts[0].first, pts[0].second)
-        for (i in 1 until pts.size) lineTo(pts[i].first, pts[i].second)
-        close()
-    }
+    return roundedPolygon(pts, radii)
 }
 
 private fun trianglePath(centerX: Float, centerY: Float, size: Float, angleDeg: Float): Path {
@@ -388,38 +413,102 @@ fun EmulatorScreen(
     }
 }
 
-private fun DrawScope.drawFlipperMark(x: Float, y: Float, h: Float) {
-    // Seven slanted glyphs spelling FLIPPER in the geometric style of the
-    // shell print; kept abstract enough to be decoration, not a logo asset.
-    val w = h * 0.52f
-    val gap = h * 0.16f
-    val slant = h * 0.18f
-    val stroke = h * 0.16f
+// The brand wordmark is a bold italic PIXEL font: five-by-eight cell grid,
+// stems two cells thick, rows shear-shifted for the slant, squares visible
+// at the edges. Bitmaps read bottom-up slant exactly like the shell print.
+private val WordmarkGlyphs = mapOf(
+    'F' to listOf(
+        "11111",
+        "11...",
+        "11...",
+        "1111.",
+        "11...",
+        "11...",
+        "11...",
+        "11...",
+    ),
+    'L' to listOf(
+        "11...",
+        "11...",
+        "11...",
+        "11...",
+        "11...",
+        "11...",
+        "11...",
+        "11111",
+    ),
+    'I' to listOf(
+        "11111",
+        ".111.",
+        ".111.",
+        ".111.",
+        ".111.",
+        ".111.",
+        ".111.",
+        "11111",
+    ),
+    'P' to listOf(
+        "1111.",
+        "11.11",
+        "11.11",
+        "1111.",
+        "11...",
+        "11...",
+        "11...",
+        "11...",
+    ),
+    'E' to listOf(
+        "11111",
+        "11...",
+        "11...",
+        "1111.",
+        "11...",
+        "11...",
+        "11...",
+        "11111",
+    ),
+    'R' to listOf(
+        "1111.",
+        "11.11",
+        "11.11",
+        "1111.",
+        "11.1.",
+        "11.11",
+        "11.11",
+        "11.11",
+    ),
+)
+
+private fun DrawScope.drawFlipperMark(centerX: Float, centerY: Float, h: Float) {
+    // Pixel size derives from glyph height (8 cells); the italic shear leans
+    // each row right as it goes up, matching the shell print's slant.
+    val cell = h / 8f
+    val cellW = cell * 1.55f
+    val shear = cellW * 0.45f
+    val advance = cellW * 6.0f
+    val word = "FLIPPER"
+    val totalW = advance * word.length - cellW * 1.2f
     val orange = Color(0xFFE8710A)
-    fun bar(x0: Float, y0: Float, x1: Float, y1: Float) {
-        drawLine(orange, Offset(x0, y0), Offset(x1, y1), strokeWidth = stroke)
+    var x0 = centerX - totalW / 2f
+    val y0 = centerY - h / 2f
+    for (ch in word) {
+        val rows = WordmarkGlyphs[ch] ?: continue
+        for (row in rows.indices) {
+            val line = rows[row]
+            // rows[0] is the TOP of the glyph; shear grows toward the top.
+            val lean = (rows.size - 1 - row) * shear
+            for (col in line.indices) {
+                if (line[col] == '1') {
+                    drawRect(
+                        color = orange,
+                        topLeft = Offset(x0 + col * cellW + lean, y0 + row * cell),
+                        size = Size(cellW * 0.96f, cell * 0.96f),
+                    )
+                }
+            }
+        }
+        x0 += advance
     }
-    var cx = x
-    // F
-    bar(cx, y + h, cx + slant, y); bar(cx + slant, y, cx + slant + w, y); bar(cx + slant * 0.5f, y + h * 0.5f, cx + slant * 0.5f + w * 0.8f, y + h * 0.5f)
-    cx += w + gap
-    // L
-    bar(cx, y + h, cx + slant, y); bar(cx, y + h, cx + w, y + h)
-    cx += w + gap
-    // I
-    bar(cx, y + h, cx + slant, y)
-    cx += w * 0.5f + gap
-    // P
-    bar(cx, y + h, cx + slant, y); bar(cx + slant, y, cx + slant + w, y); bar(cx + slant + w, y, cx + slant * 0.5f + w, y + h * 0.5f); bar(cx + slant * 0.5f + w, y + h * 0.5f, cx + slant * 0.5f, y + h * 0.5f)
-    cx += w + gap
-    // P
-    bar(cx, y + h, cx + slant, y); bar(cx + slant, y, cx + slant + w, y); bar(cx + slant + w, y, cx + slant * 0.5f + w, y + h * 0.5f); bar(cx + slant * 0.5f + w, y + h * 0.5f, cx + slant * 0.5f, y + h * 0.5f)
-    cx += w + gap
-    // E
-    bar(cx, y + h, cx + slant, y); bar(cx + slant, y, cx + slant + w, y); bar(cx + slant * 0.5f, y + h * 0.5f, cx + slant * 0.5f + w * 0.7f, y + h * 0.5f); bar(cx, y + h, cx + w, y + h)
-    cx += w + gap
-    // R
-    bar(cx, y + h, cx + slant, y); bar(cx + slant, y, cx + slant + w, y); bar(cx + slant + w, y, cx + slant * 0.5f + w, y + h * 0.5f); bar(cx + slant * 0.5f + w, y + h * 0.5f, cx + slant * 0.5f, y + h * 0.5f); bar(cx + slant * 0.4f, y + h * 0.55f, cx + w, y + h)
 }
 
 private fun DrawScope.drawDevice(
@@ -447,37 +536,78 @@ private fun DrawScope.drawDevice(
     )
     drawPath(path = bodyPath, color = ShellEdge, style = Stroke(width = l.bodyH * 0.012f))
 
-    // Inner panel seam: thin dark line-work enclosing the upper face plate.
-    drawPath(
-        path = deviceSeamPath(l),
-        color = Color(0xFF3A3630),
-        style = Stroke(width = l.bodyH * 0.008f),
-    )
+    // The bottom face strip: a shallow curved band separated by the shell
+    // split seam, slightly shadowed — this is where the sd slot and the
+    // lanyard hole live, on the bottom face, not the front.
+    clipPath(bodyPath) {
+        val strip = Path().apply {
+            val leftX = l.bx(0.0f)
+            val rightX = l.bx(1.0f)
+            moveTo(leftX, l.stripSeamY)
+            lineTo(rightX, l.stripSeamY)
+            lineTo(rightX, l.bodyBottom + 4f)
+            lineTo(leftX, l.bodyBottom + 4f)
+            close()
+        }
+        drawPath(
+            path = strip,
+            brush = Brush.verticalGradient(
+                colors = listOf(ShellBottom, Color(0xFFB9B3A6)),
+                startY = l.stripSeamY,
+                endY = l.bodyBottom,
+            ),
+        )
+        drawLine(
+            color = Color(0xFF8F897D),
+            start = Offset(l.bx(0.0f), l.stripSeamY),
+            end = Offset(l.bx(1.0f), l.stripSeamY),
+            strokeWidth = l.bodyH * 0.008f,
+        )
+        // SD slot: recessed horizontal slit with a dark interior; the tiny
+        // sd card pictogram sits to its left on the strip; the lanyard hole
+        // is the small vertical slot near the right end.
+        drawRoundRect(
+            color = Color(0xFF4A443C),
+            topLeft = Offset(l.slotCx - l.slotW / 2f, l.slotCy - l.slotH / 2f),
+            size = Size(l.slotW, l.slotH),
+            cornerRadius = CornerRadius(l.slotH / 2f),
+        )
+        drawRoundRect(
+            color = Color(0xFF6E685E),
+            topLeft = Offset(l.slotCx - l.slotW / 2f, l.slotCy - l.slotH / 2f - l.slotH * 0.18f),
+            size = Size(l.slotW, l.slotH * 0.35f),
+            cornerRadius = CornerRadius(l.slotH * 0.18f),
+        )
+        val sdS = l.bodyH * 0.030f
+        val sdIcon = Path().apply {
+            val x0 = l.sdIconCx - sdS / 2f
+            val y0 = l.slotCy - sdS * 0.55f
+            moveTo(x0, y0)
+            lineTo(x0 + sdS * 0.72f, y0)
+            lineTo(x0 + sdS, y0 + sdS * 0.28f)
+            lineTo(x0 + sdS, y0 + sdS * 1.1f)
+            lineTo(x0, y0 + sdS * 1.1f)
+            close()
+        }
+        drawPath(sdIcon, color = Color(0xFF8F897D), style = Stroke(width = l.bodyH * 0.007f))
+        drawRoundRect(
+            color = Color(0xFF4A443C),
+            topLeft = Offset(l.lanyardCx - l.slotH * 0.9f, l.lanyardCy - l.slotH * 0.5f),
+            size = Size(l.slotH * 1.8f, l.slotH * 2.2f),
+            cornerRadius = CornerRadius(l.slotH * 0.9f),
+        )
+    }
 
     // Wordmark low in the body, horizontally centered.
-    drawFlipperMark(l.logoCx - l.logoH * 2.6f, l.logoCy - l.logoH * 0.5f, l.logoH)
+    drawFlipperMark(l.logoCx, l.logoCy, l.logoH)
 
-    // Bottom-right slot outline.
-    drawRoundRect(
-        color = Color(0xFF3A3630),
-        topLeft = Offset(l.slotCx - l.slotW / 2f, l.slotCy - l.slotH / 2f),
-        size = Size(l.slotW, l.slotH),
-        cornerRadius = CornerRadius(l.slotH / 2f),
-        style = Stroke(width = l.bodyH * 0.006f),
-    )
-
-    // Screen module: black frame, thin light bezel ring, amber glass.
+    // Screen module: thin dark bezel edge, then the amber glass — the photos
+    // show no thick black frame, the glass runs nearly to the module edge.
     drawRoundRect(
         color = BezelBlack,
         topLeft = Offset(l.frameLeft, l.frameTop),
         size = Size(l.frameW, l.frameH),
         cornerRadius = CornerRadius(l.frameRadius),
-    )
-    drawRoundRect(
-        color = ShellTop,
-        topLeft = Offset(l.frameLeft + l.glassInset * 0.55f, l.frameTop + l.glassInset * 0.55f),
-        size = Size(l.frameW - l.glassInset * 1.1f, l.frameH - l.glassInset * 1.1f),
-        cornerRadius = CornerRadius(l.frameRadius * 0.8f),
     )
     // Amber glowing panel: the backlight bleeds slightly toward the bottom,
     // exactly like the real st7567 behind the acrylic window.
@@ -522,39 +652,41 @@ private fun DrawScope.drawDevice(
         style = Stroke(width = l.bodyH * 0.006f),
     )
 
-    // Directional disc in the reference's line-art style: orange face with a
-    // black rim, a thin detached outer ring around it, OUTLINE triangles for
-    // the directions and an outline ring for ok. Pressed keys fill solid —
-    // the interactive feedback the static illustration cannot show.
-    val ink = Color(0xFF1A1712)
+    // Directional disc per the product photos: a matte orange disc sitting
+    // in a shallow circular recess of the shell, debossed hollow triangles
+    // in darker orange, and the center ok a smooth convex dome — no black
+    // anywhere. Held keys fill their triangle and darken the dome.
+    val deboss = Color(0xFFD95F00)
+    val recessShadow = Color(0x22000000)
+    val recessLight = Color(0x44FFFFFF)
     val padPressed = pressedKey in listOf(
         NarvalRuntime.InputKey.Up, NarvalRuntime.InputKey.Down,
         NarvalRuntime.InputKey.Left, NarvalRuntime.InputKey.Right,
     )
-    // Detached thin outer ring first, then rim shadow, then the face.
+    // Shallow shell recess: shadowed lower edge, lit upper edge.
     drawCircle(
-        color = ink,
-        radius = l.padR * 1.17f,
-        center = Offset(l.padCx, l.padCy),
-        style = Stroke(width = l.bodyH * 0.007f),
+        color = recessShadow,
+        radius = l.padR * 1.06f,
+        center = Offset(l.padCx, l.padCy + l.padR * 0.03f),
     )
     drawCircle(
-        color = ink,
-        radius = l.padR * 1.02f,
-        center = Offset(l.padCx, l.padCy),
+        color = recessLight,
+        radius = l.padR * 1.06f,
+        center = Offset(l.padCx, l.padCy - l.padR * 0.02f),
     )
+    // Matte disc: nearly flat, a whisper of top-left light.
     drawCircle(
         brush = Brush.radialGradient(
-            colors = if (padPressed) listOf(PadOrangeDark, PadOrange) else listOf(PadOrangeLight, PadOrange),
-            center = Offset(l.padCx - l.padR * 0.3f, l.padCy - l.padR * 0.3f),
-            radius = l.padR * 1.5f,
+            colors = if (padPressed) listOf(PadOrangeDark, PadOrangeDark) else listOf(PadOrangeLight, PadOrange),
+            center = Offset(l.padCx - l.padR * 0.35f, l.padCy - l.padR * 0.35f),
+            radius = l.padR * 1.6f,
         ),
-        radius = l.padR * 0.94f,
+        radius = l.padR,
         center = Offset(l.padCx, l.padCy),
     )
 
-    // Outline direction triangles; the held one fills in solid.
-    val arrowR = l.padR * 0.60f
+    // Debossed hollow direction triangles; the held one fills in solid.
+    val arrowR = l.padR * 0.62f
     val arrowSize = l.padR * 0.17f
     val directions = listOf(
         Triple(0f, -arrowR, 0f),
@@ -571,39 +703,48 @@ private fun DrawScope.drawDevice(
         val held = pressedKey == keyFor[index]
         val tri = trianglePath(l.padCx + dx, l.padCy + dy, arrowSize, angle)
         if (held) {
-            drawPath(tri, ink)
+            drawPath(tri, deboss)
         } else {
-            drawPath(tri, ink, style = Stroke(width = l.bodyH * 0.010f))
+            drawPath(tri, deboss, style = Stroke(width = l.padR * 0.045f))
         }
     }
 
-    // Center ok: black ring with orange interior, fills while held.
+    // Center ok: convex dome, lit top-left, no outline; pressed flattens it.
     val okPressed = pressedKey == NarvalRuntime.InputKey.Ok
     drawCircle(
-        color = if (okPressed) ink else PadOrange,
-        radius = l.okR,
+        brush = Brush.radialGradient(
+            colors = if (okPressed) {
+                listOf(PadOrangeDark, PadOrangeDark)
+            } else {
+                listOf(Color(0xFFFFB066), PadOrange, PadOrangeDark)
+            },
+            center = Offset(l.padCx - l.okR * 0.4f, l.padCy - l.okR * 0.4f),
+            radius = l.okR * 2.2f,
+        ),
+        radius = if (okPressed) l.okR * 0.96f else l.okR,
         center = Offset(l.padCx, l.padCy),
     )
-    drawCircle(
-        color = ink,
-        radius = l.okR,
-        center = Offset(l.padCx, l.padCy),
-        style = Stroke(width = l.okR * 0.28f),
-    )
+    if (!okPressed) {
+        drawCircle(
+            color = Color(0x44FFFFFF),
+            radius = l.okR * 0.45f,
+            center = Offset(l.padCx - l.okR * 0.28f, l.padCy - l.okR * 0.30f),
+        )
+    }
 
-    // Back button: same line-art treatment — thin detached outer ring, black
-    // rim, orange face, hooked return glyph.
+    // Back button: same shallow recess and matte orange face. The glyph is
+    // the firmware's curled return arrow — a hook sweeping counterclockwise
+    // over the top with a triangular head pointing left at its end.
     val backPressed = pressedKey == NarvalRuntime.InputKey.Back
     drawCircle(
-        color = ink,
-        radius = l.backR * 1.22f,
-        center = Offset(l.backCx, l.backCy),
-        style = Stroke(width = l.bodyH * 0.006f),
+        color = recessShadow,
+        radius = l.backR * 1.10f,
+        center = Offset(l.backCx, l.backCy + l.backR * 0.03f),
     )
     drawCircle(
-        color = ink,
-        radius = l.backR * 1.02f,
-        center = Offset(l.backCx, l.backCy),
+        color = recessLight,
+        radius = l.backR * 1.10f,
+        center = Offset(l.backCx, l.backCy - l.backR * 0.02f),
     )
     drawCircle(
         brush = Brush.radialGradient(
@@ -611,18 +752,20 @@ private fun DrawScope.drawDevice(
             center = Offset(l.backCx - l.backR * 0.3f, l.backCy - l.backR * 0.3f),
             radius = l.backR * 1.7f,
         ),
-        radius = l.backR * 0.92f,
+        radius = if (backPressed) l.backR * 0.95f else l.backR,
         center = Offset(l.backCx, l.backCy),
     )
-    // Return-arrow glyph: hooked arrow pointing back, drawn as a small path.
-    val gs = l.backR * 0.45f
-    val glyph = Path().apply {
-        moveTo(l.backCx + gs * 0.5f, l.backCy - gs * 0.55f)
-        lineTo(l.backCx - gs * 0.15f, l.backCy - gs * 0.55f)
-        lineTo(l.backCx - gs * 0.55f, l.backCy)
-        lineTo(l.backCx - gs * 0.15f, l.backCy + gs * 0.55f)
-        lineTo(l.backCx + gs * 0.5f, l.backCy + gs * 0.55f)
+    // Curled hook: a wide U sweeping from lower right up and over the top,
+    // ending upper-left where the triangular head points back.
+    val gs = l.backR * 0.52f
+    val hook = Path().apply {
+        moveTo(l.backCx + gs * 0.45f, l.backCy + gs * 0.35f)
+        cubicTo(
+            l.backCx + gs * 0.75f, l.backCy - gs * 0.45f,
+            l.backCx + gs * 0.1f, l.backCy - gs * 0.95f,
+            l.backCx - gs * 0.35f, l.backCy - gs * 0.55f,
+        )
     }
-    drawPath(glyph, color = ink, style = Stroke(width = gs * 0.22f))
-    arrowTriangle(l.backCx - gs * 0.55f, l.backCy, gs * 0.34f, -90f, ink)
+    drawPath(hook, color = deboss, style = Stroke(width = gs * 0.24f))
+    arrowTriangle(l.backCx - gs * 0.35f, l.backCy - gs * 0.5f, gs * 0.34f, -105f, deboss)
 }
