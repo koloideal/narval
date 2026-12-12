@@ -441,6 +441,7 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
     if(!storage_registered) return storage_registered;
 
     impl_->notification = std::make_unique<NotificationService>();
+    impl_->notification->set_time_ms(impl_->time_ms);
     impl_->infrared = std::make_unique<InfraredService>(impl_->work_queue, impl_->session->heap());
     auto infrared_registered = impl_->infrared->register_handlers(impl_->dispatcher);
     if(!infrared_registered) return infrared_registered;
@@ -672,6 +673,7 @@ void RuntimeHost::advance_time(std::uint32_t milliseconds) {
     if(!impl_->furi) return;
     impl_->time_ms += milliseconds;
     impl_->furi->advance_ticks(milliseconds);
+    if(impl_->notification) impl_->notification->set_time_ms(impl_->time_ms);
     for(const auto& synthesized : impl_->input_press_model.advance(impl_->time_ms)) {
         impl_->furi->publish_input_event(synthesized.key, synthesized.type);
         if(impl_->gui && impl_->engine) {
@@ -739,6 +741,11 @@ bool RuntimeHost::loaded() const {
 std::optional<NotificationEffect> RuntimeHost::poll_notification_effect() {
     if(!impl_->notification) return std::nullopt;
     return impl_->notification->poll_effect();
+}
+
+LedColor RuntimeHost::led_color() const {
+    if(!impl_ || !impl_->notification) return {};
+    return impl_->notification->led_color();
 }
 
 void RuntimeHost::notify_nfc_card(

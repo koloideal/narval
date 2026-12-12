@@ -70,6 +70,9 @@ class NarvalRuntime(storagePath: String) {
         return NotificationEffect(pulses, notes)
     }
 
+    /** Current status led color as 0xRRGGBB; 0 means the led is dark. */
+    fun ledColor(): Int = nativeLedColor(handle)
+
     enum class InputKey { Up, Down, Right, Left, Ok, Back }
     enum class InputType { Press, Release, Short, Long, Repeat }
 
@@ -89,6 +92,7 @@ private external fun nativeFramebuffer(handle: Long): IntArray?
 private external fun nativeInjectInput(handle: Long, key: Int, type: Int)
 private external fun nativeIsFinished(handle: Long): Boolean
 private external fun nativePollEffect(handle: Long): FloatArray?
+private external fun nativeLedColor(handle: Long): Int
 private external fun nativePollIr(handle: Long): LongArray?
 private external fun nativeInjectNfcTag(handle: Long, protocols: IntArray, uid: ByteArray, atqa: Int, sak: Int)
 

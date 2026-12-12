@@ -3,7 +3,9 @@
 #include <narval/api/api_dispatcher.h>
 #include <narval/memory/handle_table.h>
 
+#include <array>
 #include <deque>
+#include <optional>
 #include <vector>
 
 namespace narval {
@@ -30,9 +32,27 @@ struct NotificationEffect {
     bool empty() const { return vibro_pulses.empty() && notes.empty(); }
 };
 
+// Status led color as the hardware shows it right now.
+struct LedColor {
+    std::uint8_t red = 0;
+    std::uint8_t green = 0;
+    std::uint8_t blue = 0;
+
+    bool operator==(const LedColor&) const = default;
+};
+
 class NotificationService {
 public:
     Result<void> register_handlers(ApiDispatcher& dispatcher);
+
+    // Virtual clock feed; led timelines are scheduled against it.
+    void set_time_ms(std::uint32_t now_ms);
+
+    // The rgb led per firmware notification_app semantics: a persistent
+    // internal layer, a notification layer that sequences set and (unless
+    // they carry do_not_reset) clear again when they end, and hardware blink
+    // overriding both while active.
+    LedColor led_color() const;
 
     std::uint32_t messages_received() const;
 
@@ -41,10 +61,35 @@ public:
     std::optional<NotificationEffect> poll_effect();
 
 private:
+    struct LedStep {
+        enum class Kind { Apply, Reset, BlinkStart, BlinkStop, BlinkColor };
+        std::uint32_t at_ms = 0;
+        Kind kind = Kind::Apply;
+        std::array<std::uint8_t, 3> values{};
+        std::uint8_t color_mask = 0;
+        std::uint16_t on_ms = 0;
+        std::uint16_t period_ms = 0;
+    };
+
     Result<void> notification_message(ApiInvocation& invocation);
+    Result<void> notification_internal_message(ApiInvocation& invocation);
+    void apply_due_led_steps();
 
     std::uint32_t messages_received_ = 0;
     std::deque<NotificationEffect> pending_effects_;
+
+    std::uint32_t now_ms_ = 0;
+    // The firmware notification thread runs messages one after another;
+    // a new sequence starts when the previous one's delays have elapsed.
+    std::uint32_t led_busy_until_ms_ = 0;
+    std::deque<LedStep> led_steps_;
+    std::array<std::uint8_t, 3> led_internal_{};
+    std::array<std::optional<std::uint8_t>, 3> led_notification_{};
+    bool blink_active_ = false;
+    std::uint8_t blink_mask_ = 0;
+    std::uint16_t blink_on_ms_ = 0;
+    std::uint16_t blink_period_ms_ = 0;
+    std::uint32_t blink_start_ms_ = 0;
 };
 
 } // namespace narval

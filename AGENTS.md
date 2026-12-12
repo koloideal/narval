@@ -264,6 +264,15 @@ tap (press + release через два слайса); удержание мод�
    UI можно конвертировать, но внутри services формат не должен «плыть».
 6. Notification/audio/vibration API в MVP могут быть no-op только там, где это семантически безопасно,
    и должны учитываться в compatibility report.
+7. Status LED — модель состояния в `NotificationService`, а не эффект: Android-канвас каждый кадр
+   опрашивает `led_color()` и рисует линзу тёмной, пока гость её не зажжёт. Семантика сверена с
+   `notification_app.c`: `led_values` стартуют с нуля, сообщения каналов только стейджат значения,
+   delay/конец последовательности применяют все три разом; без `do_not_reset` notification-слой
+   сбрасывается в конце последовательности (короткий blink гаснет сам); `notification_internal_message`
+   пишет постоянный internal-слой, видимый, когда notification-слой чист; hardware blink
+   (on_time/period/color bits) перекрывает оба слоя. Последовательности идут очередью за delay'ями
+   предыдущих — так работает поток notification в прошивке. Время — virtual clock (`set_time_ms`
+   из `advance_time`). Яркость из настроек (`led_brightness`) не моделируется, считается 1.0.
 
 ### 4.5 Storage
 

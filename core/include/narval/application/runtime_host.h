@@ -63,6 +63,8 @@ public:
     // Drains one pending vibration/sound effect produced by guest notification
     // sequences, for host adapters with real feedback hardware.
     std::optional<NotificationEffect> poll_notification_effect();
+    // Current status led color driven by guest notification sequences.
+    LedColor led_color() const;
     std::optional<IrTransmission> poll_ir_transmission();
     void notify_nfc_card(
         const std::vector<std::uint32_t>& protocols,

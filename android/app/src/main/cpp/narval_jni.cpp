@@ -286,4 +286,18 @@ JNIEXPORT jfloatArray JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativePoll
     return out;
 }
 
+JNIEXPORT jint JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeLedColor(
+    JNIEnv*,
+    jobject,
+    jlong handle) {
+    auto entry = find(handle);
+    if(!entry) return 0;
+    narval::LedColor color;
+    {
+        std::lock_guard lock(entry->mutex);
+        color = entry->host->led_color();
+    }
+    return static_cast<jint>((color.red << 16) | (color.green << 8) | color.blue);
+}
+
 } // extern "C"
