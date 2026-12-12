@@ -19,7 +19,10 @@ struct RuntimeMemoryOptions {
     GuestPtr heap_base{0x20000000};
     std::size_t heap_size = 1024 * 1024;
     GuestPtr stack_base{0x30000000};
-    std::size_t minimum_stack_size = 4096;
+    // Generous floor: real furi threads share a large heap-backed stack
+    // region; apps that overflow their manifest-declared stack (c5_lab,
+    // can_commander) fault below the mapped window otherwise.
+    std::size_t minimum_stack_size = 65536;
     std::uint32_t magic_return_pc = 0x00008000;
     GuestPtr callback_stack_base{0x30010000};
     std::size_t callback_stack_size = 4096;

@@ -89,6 +89,26 @@ Result<std::unique_ptr<RuntimeSession>> RuntimeSession::create(
         return Result<std::unique_ptr<RuntimeSession>>::failure(callback_stack_mapped.error());
     }
 
+    // STM32WB55 system-memory data page: unique device id + flash/package
+    // engineering bytes. Apps read them raw for identity (device_info,
+    // wav_recorder). Plain read-only RAM seeded with plausible constants.
+    auto sysrom_mapped = memory.map(
+        GuestPtr{0x1FFF7000}, 0x2000,
+        MemoryPermission::Read | MemoryPermission::Write,
+        "stm32-system-data");
+    if(sysrom_mapped) {
+        const auto w32 = [&memory](std::uint32_t at, std::uint32_t v) {
+            std::vector<std::byte> b(4);
+            for(int i = 0; i < 4; ++i) b[i] = static_cast<std::byte>((v >> (8u * i)) & 0xffu);
+            return memory.write(GuestPtr{at}, b);
+        };
+        (void)w32(0x1FFF7500, 0x0000E495); // package/reg
+        (void)w32(0x1FFF7590, 0x00380034); // UID word 0
+        (void)w32(0x1FFF7594, 0x4E4D5000); // UID word 1
+        (void)w32(0x1FFF7598, 0x20314151); // UID word 2
+        (void)w32(0x1FFF75E0, 0x00000400); // flash size: 1024 KB
+    }
+
     auto thunk_region = cpu.set_api_thunk_region(
         image.api_import_plan.thunk_base,
         image.api_import_plan.thunk_span_size);
