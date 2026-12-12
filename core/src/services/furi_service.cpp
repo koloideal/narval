@@ -338,8 +338,12 @@ Result<void> FuriService::mutex_acquire(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
     auto mutex = handles_->get<MutexObject>(handle.value());
+    const std::uint32_t caller_key = invocation.cpu().sp & ~0xfffu;
     if(mutex == nullptr) {
         invocation.set_result_u32(status_parameter);
+    } else if(mutex->locked && mutex->type == 1 && mutex->owner_key == caller_key) {
+        mutex->recursion += 1;
+        invocation.set_result_u32(status_ok);
     } else if(mutex->locked) {
         auto timeout = arg(invocation, 1);
         if(timeout && timeout.value() == 0) {
@@ -356,6 +360,8 @@ Result<void> FuriService::mutex_acquire(ApiInvocation& invocation) {
         }
     } else {
         mutex->locked = true;
+        mutex->owner_key = caller_key;
+        mutex->recursion = 0;
         invocation.set_result_u32(status_ok);
     }
     return Result<void>::success();
@@ -367,11 +373,15 @@ Result<void> FuriService::mutex_release(ApiInvocation& invocation) {
     auto mutex = handles_->get<MutexObject>(handle.value());
     if(mutex == nullptr) {
         invocation.set_result_u32(status_parameter);
+    } else if(mutex->locked && mutex->recursion > 0) {
+        mutex->recursion -= 1;
+        invocation.set_result_u32(status_ok);
     } else {
         if(mutex->waiters > 0) {
             mutex->handoff = true;
         } else {
             mutex->locked = false;
+            mutex->owner_key = 0;
         }
         invocation.set_result_u32(status_ok);
     }
@@ -676,6 +686,8 @@ std::optional<std::uint32_t> FuriService::try_satisfy_wait(
         if(mutex->handoff || !mutex->locked) {
             mutex->handoff = false;
             mutex->locked = true;
+            mutex->owner_key = captured_context.sp & ~0xfffu;
+            mutex->recursion = 0;
             mutex->waiters = mutex->waiters > 0 ? mutex->waiters - 1 : 0;
             return status_ok;
         }

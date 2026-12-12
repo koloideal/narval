@@ -106,6 +106,12 @@ private:
         // mutex across a slice boundary starves callback work items forever.
         bool handoff = false;
         std::uint32_t waiters = 0;
+        // Owning context identity (caller sp & ~0xfff — main/callback/thread
+        // stacks live in distinct regions) + recursion depth for
+        // FuriMutexTypeRecursive (=1). Without it a recursive re-acquire is a
+        // self-deadlock (tama_p1: main re-locks inside its message loop).
+        std::uint32_t owner_key = 0;
+        std::uint32_t recursion = 0;
     };
 
     struct SemaphoreObject {
