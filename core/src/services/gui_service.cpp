@@ -1702,11 +1702,6 @@ bool GuiService::dispatch_view_draw(const std::shared_ptr<ViewObject>& view, boo
     }
     if(view->host_widget_kind == 6) {
         auto popup = handles_->get<PopupObject>(resolve_popup_handle(view->host_widget_handle));
-        if(std::getenv("NARVAL_DEBUG_VDRAW")) {
-            fprintf(stderr, "[vdraw] popup=%p text='%s' hdr='%s'\n",
-                (void*)popup.get(), popup ? popup->text.c_str() : "?",
-                popup ? popup->header.c_str() : "?");
-        }
         if(popup) return run_host_draw([&] { draw_popup_host(*popup); });
     }
     if(view->host_widget_kind == 5) {
