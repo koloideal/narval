@@ -8,3 +8,6 @@ cmake-build-*/
 compile_commands.json
 *.pyc
 __pycache__/
+
+# local design reference material for the emulator canvas
+assets/flipper_geometry/
