@@ -540,6 +540,34 @@ Result<RunOutcome> UnicornCpuEngine::run_slice(RunBudget budget) {
     return Result<RunOutcome>::success(outcome);
 }
 
+Result<void> UnicornCpuEngine::map_mmio(GuestPtr base, std::size_t size, MmioDevice& device) {
+    const std::uint64_t end = static_cast<std::uint64_t>(base.value) + size;
+    if(end > 0x100000000ull) {
+        return Result<void>::failure(
+            validation_error(ErrorCode::OutOfBounds, "MMIO window crosses guest address space end"));
+    }
+    if(size == 0) {
+        return Result<void>::failure(
+            validation_error(ErrorCode::InvalidArgument, "cannot map empty MMIO window"));
+    }
+    const uc_err error = uc_mmio_map(
+        impl_->uc,
+        base.value,
+        size,
+        [](uc_engine*, std::uint64_t offset, unsigned access_size, void* user_data) -> std::uint64_t {
+            return static_cast<MmioDevice*>(user_data)->mmio_read(offset, access_size);
+        },
+        &device,
+        [](uc_engine*, std::uint64_t offset, unsigned access_size, std::uint64_t value, void* user_data) {
+            static_cast<MmioDevice*>(user_data)->mmio_write(offset, access_size, value);
+        },
+        &device);
+    if(error != UC_ERR_OK) {
+        return Result<void>::failure(unicorn_error(ErrorCode::MemoryConflict, "uc_mmio_map", error));
+    }
+    return Result<void>::success();
+}
+
 Result<void> UnicornCpuEngine::set_api_thunk_region(GuestPtr base, std::size_t size) {
     const std::uint64_t end = static_cast<std::uint64_t>(base.value) + size;
     if(end > 0x100000000ull) {

@@ -1,0 +1,804 @@
+#include <narval/services/peripheral_service.h>
+
+#include <array>
+#include <cstring>
+#include <functional>
+#include <narval/memory/guest_string.h>
+#include <optional>
+
+namespace narval {
+namespace {
+
+// STM32WB55 peripheral bases (RM0434).
+constexpr std::uint32_t tim_bases[] = {0x40000000, 0x40012C00, 0x40014400, 0x40014800};
+constexpr std::uint32_t tim1_base = 0x40012C00;
+constexpr std::uint32_t tim16_base = 0x40014400;
+constexpr std::uint32_t tim17_base = 0x40014800;
+constexpr std::uint32_t tim2_base = 0x40000000;
+constexpr std::uint32_t usart_bases[] = {0x40013800, 0x40008000};
+constexpr std::uint32_t spi_bases[] = {0x40013000, 0x40003800};
+constexpr std::uint32_t i2c_bases[] = {0x40005400, 0x40005800};
+constexpr std::uint32_t gpio_bases[] = {
+    0x48000000, 0x48000400, 0x48000800, 0x48000C00, 0x48001000, 0x48001C00};
+
+constexpr std::uint32_t peripheral_window_base = 0x40000000;
+constexpr std::uint32_t peripheral_window_size = 0x20000000;
+constexpr std::uint32_t ppb_window_base = 0xE0000000;
+constexpr std::uint32_t ppb_window_size = 0x01000000;
+
+// TIM register offsets.
+constexpr std::uint32_t tim_cr1 = 0x00;
+constexpr std::uint32_t tim_dier = 0x0C;
+constexpr std::uint32_t tim_sr = 0x10;
+constexpr std::uint32_t tim_egr = 0x14;
+constexpr std::uint32_t tim_cnt = 0x24;
+constexpr std::uint32_t tim_psc = 0x28;
+constexpr std::uint32_t tim_arr = 0x2C;
+constexpr std::uint32_t tim_rcc_ccr_first = 0x34;
+
+// GPIO register offsets.
+constexpr std::uint32_t gpio_idr = 0x10;
+constexpr std::uint32_t gpio_odr = 0x14;
+constexpr std::uint32_t gpio_bsrr = 0x18;
+constexpr std::uint32_t gpio_brr = 0x28;
+
+// furi_hal_interrupt ids matching targets/f7/furi_hal/furi_hal_interrupt.h.
+constexpr std::uint32_t interrupt_tim1_trg_com_tim17 = 0;
+constexpr std::uint32_t interrupt_tim1_cc = 1;
+constexpr std::uint32_t interrupt_tim1_up_tim16 = 2;
+constexpr std::uint32_t interrupt_tim2 = 3;
+
+// Timer tick source: the WB55 runs its APB timer domains at 64 MHz.
+constexpr double timer_clock_hz = 64000000.0;
+
+Result<std::uint32_t> arg(ApiInvocation& invocation, std::size_t index) {
+    return invocation.arg32(index);
+}
+
+bool in_range(std::uint32_t address, std::uint32_t base, std::uint32_t size) {
+    return address >= base && address < base + size;
+}
+
+} // namespace
+
+PeripheralService::PeripheralService(HandleTable& handles, GuestHeap& heap, GuestWorkQueue& work_queue)
+    : handles_(&handles), heap_(&heap), work_queue_(&work_queue) {
+    peripheral_window_.service = this;
+    peripheral_window_.base = peripheral_window_base;
+    ppb_window_.service = this;
+    ppb_window_.base = ppb_window_base;
+}
+
+Result<void> PeripheralService::attach(CpuEngine& engine) {
+    auto first = engine.map_mmio(
+        GuestPtr{peripheral_window_base}, peripheral_window_size, peripheral_window_);
+    if(!first) return first;
+    return engine.map_mmio(GuestPtr{ppb_window_base}, ppb_window_size, ppb_window_);
+}
+
+std::uint32_t PeripheralService::reg_read(std::uint32_t address) {
+    const auto it = regs_.find(address & ~3u);
+    std::uint32_t value = it == regs_.end() ? 0 : it->second;
+    const unsigned shift = (address & 3u) * 8u;
+    return shift == 0 ? value : (value >> shift);
+}
+
+void PeripheralService::reg_write(std::uint32_t address, std::uint32_t value, unsigned size) {
+    const std::uint32_t aligned = address & ~3u;
+    if(size >= 4) {
+        regs_[aligned] = value;
+        return;
+    }
+    std::uint32_t current = regs_.contains(aligned) ? regs_[aligned] : 0;
+    const unsigned shift = (address & 3u) * 8u;
+    const std::uint32_t mask = size == 2 ? 0xffffu : 0xffu;
+    current = (current & ~(mask << shift)) | ((value & mask) << shift);
+    regs_[aligned] = current;
+}
+
+bool PeripheralService::is_timer_base(std::uint32_t address) const {
+    for(const std::uint32_t base : tim_bases) {
+        if(in_range(address, base, 0x400)) return true;
+    }
+    return false;
+}
+
+std::uint32_t PeripheralService::timer_cnt(std::uint32_t base) {
+    timer_update(base);
+    return regs_[base + tim_cnt] & (base == tim2_base ? 0xffffffffu : 0xffffu);
+}
+
+void PeripheralService::timer_update(std::uint32_t base) {
+    auto& state = timers_[base];
+    if(state.last_ms == 0) {
+        state.last_ms = time_ms_;
+        return;
+    }
+    if(time_ms_ <= state.last_ms) return;
+    regs_[base + tim_cnt] &= ~0u; // ensure entry exists
+    const bool enabled = (regs_[base + tim_cr1] & 1u) != 0;
+    if(!enabled) {
+        state.last_ms = time_ms_;
+        return;
+    }
+    const std::uint32_t psc = regs_[base + tim_psc] & 0xffffu;
+    const std::uint32_t arr = regs_[base + tim_arr];
+    const double ticks = (static_cast<double>(time_ms_ - state.last_ms) * (timer_clock_hz / 1000.0)) /
+        (static_cast<double>(psc) + 1.0) + state.accum_ticks;
+    const std::uint64_t whole = static_cast<std::uint64_t>(ticks);
+    state.accum_ticks = ticks - static_cast<double>(whole);
+    state.last_ms = time_ms_;
+    if(whole == 0) return;
+    const std::uint64_t wrap = static_cast<std::uint64_t>(arr) + 1;
+    const std::uint64_t cnt = regs_[base + tim_cnt] + whole;
+    if(cnt >= wrap) {
+        regs_[base + tim_sr] |= 1u; // UIF
+        regs_[base + tim_cnt] = static_cast<std::uint32_t>(cnt % wrap);
+        const bool update_irq_enabled = (regs_[base + tim_dier] & 1u) != 0;
+        auto id = interrupt_id_for_timer(base);
+        if(update_irq_enabled && id) {
+            fire_interrupt(*id);
+        }
+    } else {
+        regs_[base + tim_cnt] = static_cast<std::uint32_t>(cnt);
+    }
+}
+
+std::optional<std::uint32_t> PeripheralService::interrupt_id_for_timer(std::uint32_t base) const {
+    switch(base) {
+    case tim2_base: return interrupt_tim2;
+    case tim1_base: return interrupt_tim1_up_tim16;
+    case tim16_base: return interrupt_tim1_up_tim16;
+    case tim17_base: return interrupt_tim1_trg_com_tim17;
+    default: return std::nullopt;
+    }
+}
+
+void PeripheralService::fire_interrupt(std::uint32_t interrupt_id) {
+    if(interrupt_id >= interrupts_.size()) return;
+    const auto& line = interrupts_[interrupt_id];
+    if(line.isr == 0 || !line.enabled) return;
+    GuestWorkItem item;
+    item.function = GuestPtr{line.isr};
+    item.args = {line.context, 0, 0, 0};
+    item.arg_count = 1;
+    item.debug_name = "hw-interrupt";
+    work_queue_->push(std::move(item));
+}
+
+std::uint64_t PeripheralService::mmio_read(std::uint64_t address, unsigned /*size*/) {
+    const std::uint32_t addr = static_cast<std::uint32_t>(address);
+    switch(addr) {
+    case 0xE000ED00: return 0x410FC241; // CPUID: Cortex-M4 r1p1
+    case 0xE0042000: return 0x20049530; // DBGMCU_IDCODE (WB55)
+    case 0xE0001004: return static_cast<std::uint64_t>(time_ms_) * 64000; // DWT_CYCCNT
+    case 0xE000E018: return 0; // SysTick CVR
+    default: break;
+    }
+    if(is_timer_base(addr)) {
+        const std::uint32_t offset = addr - (addr & ~0xfffu);
+        if(offset == tim_cnt) return timer_cnt(addr & ~0xfffu);
+    }
+    for(const std::uint32_t base : usart_bases) {
+        if(addr == base + 0x1C) return reg_read(addr) | 0x40C0u; // TXE|TC|TEACK
+    }
+    for(const std::uint32_t base : spi_bases) {
+        if(addr == base + 0x08) return reg_read(addr) | 0x02u; // TXE
+    }
+    for(const std::uint32_t base : i2c_bases) {
+        if(addr == base + 0x18) return reg_read(addr) | 0x41u; // TXE|TC
+    }
+    return reg_read(addr);
+}
+
+void PeripheralService::mmio_write(std::uint64_t address, unsigned size, std::uint64_t value) {
+    const std::uint32_t addr = static_cast<std::uint32_t>(address);
+    for(const std::uint32_t base : gpio_bases) {
+        const std::uint32_t offset = addr - base;
+        if(offset == gpio_bsrr) {
+            std::uint32_t odr = regs_[base + gpio_odr];
+            odr = (odr & ~(value >> 16u)) | (value & 0xffffu);
+            regs_[base + gpio_odr] = odr;
+            return;
+        }
+        if(offset == gpio_brr) {
+            regs_[base + gpio_odr] &= ~static_cast<std::uint32_t>(value);
+            return;
+        }
+        if(offset == gpio_odr && size >= 4) {
+            // Raw ODR write: mirror into IDR is intentional — loopback isn't
+            // modelled, ODR stays the output latch.
+            reg_write(addr, value, size);
+            return;
+        }
+    }
+    if(is_timer_base(addr)) {
+        const std::uint32_t offset = addr - (addr & ~0xfffu);
+        if(offset == tim_egr && (value & 1u)) {
+            regs_[(addr & ~0xfffu) + tim_cnt] = 0;
+            regs_[(addr & ~0xfffu) + tim_sr] = 0;
+            return;
+        }
+    }
+    reg_write(addr, static_cast<std::uint32_t>(value), size);
+}
+
+void PeripheralService::advance_time(std::uint32_t time_ms) {
+    time_ms_ = time_ms;
+    for(const std::uint32_t base : tim_bases) {
+        timer_update(base);
+    }
+}
+
+void PeripheralService::set_input_pin(std::uint32_t port_base, std::uint16_t pin_mask, bool high) {
+    std::uint32_t idr = regs_[port_base + gpio_idr];
+    if(high) {
+        idr |= pin_mask;
+    } else {
+        idr &= ~static_cast<std::uint32_t>(pin_mask);
+    }
+    regs_[port_base + gpio_idr] = idr;
+}
+
+std::uint32_t PeripheralService::gpio_read(GuestMemory& memory, std::uint32_t pin_address) {
+    auto port = memory.read_u32(GuestPtr{pin_address});
+    auto pin = memory.read_u32(GuestPtr{pin_address + 4});
+    if(!port || !pin) return 0;
+    const std::uint32_t mask = pin.value() & 0xffffu;
+    return (reg_read(port.value() + gpio_idr) & mask) != 0 ? 1 : 0;
+}
+
+void PeripheralService::gpio_write(GuestMemory& memory, std::uint32_t pin_address, bool level) {
+    auto port = memory.read_u32(GuestPtr{pin_address});
+    auto pin = memory.read_u32(GuestPtr{pin_address + 4});
+    if(!port || !pin) return;
+    const std::uint32_t mask = pin.value() & 0xffffu;
+    std::uint32_t odr = regs_[port.value() + gpio_odr];
+    if(level) {
+        odr |= mask;
+    } else {
+        odr &= ~mask;
+    }
+    regs_[port.value() + gpio_odr] = odr;
+}
+
+GuestPtr PeripheralService::guest_cstring(GuestMemory& memory, const char* text) {
+    const std::string value(text);
+    const std::uint32_t key = static_cast<std::uint32_t>(
+        std::hash<std::string>{}(value));
+    const auto cached = cached_strings_.find(key);
+    if(cached != cached_strings_.end()) return cached->second;
+    auto allocation = heap_->allocate(value.size() + 1, 4);
+    if(!allocation) return GuestPtr{0};
+    std::vector<std::byte> bytes(value.size() + 1, std::byte{0});
+    std::memcpy(bytes.data(), value.data(), value.size());
+    (void)memory.write(allocation.value(), bytes);
+    cached_strings_[key] = allocation.value();
+    return allocation.value();
+}
+
+Result<void> PeripheralService::return_zero(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::return_one(ApiInvocation& invocation) {
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::interrupt_set_isr(ApiInvocation& invocation) {
+    auto index = arg(invocation, 0);
+    auto isr = arg(invocation, 1);
+    auto context = arg(invocation, 2);
+    if(!index || !isr || !context) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "interrupt set_isr args"));
+    }
+    if(index.value() < interrupts_.size()) {
+        interrupts_[index.value()] = InterruptLine{isr.value(), context.value(), isr.value() != 0};
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::interrupt_set_isr_ex(ApiInvocation& invocation) {
+    auto index = arg(invocation, 0);
+    auto isr = arg(invocation, 2);
+    auto context = arg(invocation, 3);
+    if(!index || !isr || !context) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "interrupt set_isr_ex args"));
+    }
+    if(index.value() < interrupts_.size()) {
+        interrupts_[index.value()] = InterruptLine{isr.value(), context.value(), isr.value() != 0};
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::interrupt_enable(ApiInvocation& invocation) {
+    auto index = arg(invocation, 0);
+    if(index && index.value() < interrupts_.size()) interrupts_[index.value()].enabled = true;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::interrupt_disable(ApiInvocation& invocation) {
+    auto index = arg(invocation, 0);
+    if(index && index.value() < interrupts_.size()) interrupts_[index.value()].enabled = false;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::interrupt_pending(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::ll_tim_init(ApiInvocation& invocation) {
+    auto tim = arg(invocation, 0);
+    auto init = arg(invocation, 1);
+    if(!tim || !init) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "LL_TIM_Init args"));
+    }
+    // LL_TIM_InitTypeDef: u16 Prescaler; u32 CounterMode; u32 Autoreload;
+    // u32 ClockDivision; u32 RepetitionCounter.
+    auto prescaler = invocation.memory().read_u32(GuestPtr{init.value()});
+    auto autoreload = invocation.memory().read_u32(GuestPtr{init.value() + 8});
+    auto repetition = invocation.memory().read_u32(GuestPtr{init.value() + 16});
+    const std::uint32_t base = tim.value();
+    regs_[base + tim_psc] = prescaler ? prescaler.value() & 0xffffu : 0;
+    regs_[base + tim_arr] = autoreload ? autoreload.value() : 0xffffu;
+    regs_[base + 0x30] = repetition ? repetition.value() : 0; // RCR
+    regs_[base + tim_cnt] = 0;
+    regs_[base + tim_sr] = 0;
+    timers_[base] = TimerState{};
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::ll_tim_oc_init(ApiInvocation& invocation) {
+    auto tim = arg(invocation, 0);
+    auto init = arg(invocation, 1);
+    if(!tim || !init) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "LL_TIM_OC_Init args"));
+    }
+    auto channel = invocation.memory().read_u32(GuestPtr{init.value()});
+    auto compare = invocation.memory().read_u32(GuestPtr{init.value() + 4});
+    // LL_TIM_CHANNEL_CHx = x<<4
+    const std::uint32_t channel_index = (channel ? channel.value() : 0) >> 4u;
+    if(channel_index <= 3) {
+        regs_[tim.value() + tim_rcc_ccr_first + channel_index * 4] = compare ? compare.value() : 0;
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::power_get_info(ApiInvocation& invocation) {
+    auto out = arg(invocation, 0);
+    auto power = arg(invocation, 1);
+    if(!out || !power) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "power_get_info args"));
+    }
+    // PowerInfo layout: 4 bools, 6 floats, 2 u32, 2 floats, 2 u8 (48 bytes).
+    // NullHardware: healthy charged battery, not charging, no OTG.
+    auto& memory = invocation.memory();
+    std::array<std::byte, 4> flag_bytes{
+        std::byte{1}, std::byte{0}, std::byte{0}, std::byte{0}};
+    (void)memory.write(GuestPtr{power.value()}, flag_bytes);
+    const float floats[] = {0.0f, 0.0f, 4.2f, 0.0f, 3.9f, 0.0f};
+    for(std::size_t i = 0; i < 6; ++i) {
+        std::uint32_t raw = 0;
+        static_assert(sizeof(float) == 4);
+        std::memcpy(&raw, &floats[i], 4);
+        (void)memory.write_u32(GuestPtr{power.value() + 4 + static_cast<std::uint32_t>(i * 4)}, raw);
+    }
+    (void)memory.write_u32(GuestPtr{power.value() + 28}, 2100);
+    (void)memory.write_u32(GuestPtr{power.value() + 32}, 2100);
+    std::uint32_t raw = 0;
+    float temp = 25.0f;
+    std::memcpy(&raw, &temp, 4);
+    (void)memory.write_u32(GuestPtr{power.value() + 36}, raw);
+    (void)memory.write_u32(GuestPtr{power.value() + 40}, raw);
+    (void)memory.write(GuestPtr{power.value() + 44}, std::array<std::byte, 2>{std::byte{100}, std::byte{100}});
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::version_uid(ApiInvocation& invocation) {
+    auto out = arg(invocation, 0);
+    if(!out || out.value() == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    // WB55 UID is 96 bits; a stable synthetic id is enough for display apps.
+    const std::array<std::byte, 12> uid{
+        std::byte{0x4E}, std::byte{0x41}, std::byte{0x52}, std::byte{0x56},
+        std::byte{0x41}, std::byte{0x4C}, std::byte{0x00}, std::byte{0x01},
+        std::byte{0x02}, std::byte{0x03}, std::byte{0x04}, std::byte{0x05}};
+    (void)invocation.memory().write(GuestPtr{out.value()}, uid);
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::version_get_ble_mac(ApiInvocation& invocation) {
+    auto out = arg(invocation, 0);
+    if(out && out.value() != 0) {
+        const std::array<std::byte, 6> mac{
+            std::byte{0x80}, std::byte{0xE1}, std::byte{0x26},
+            std::byte{0xAA}, std::byte{0xBB}, std::byte{0xCC}};
+        (void)invocation.memory().write(GuestPtr{out.value()}, mac);
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::version_get_device_name(ApiInvocation& invocation) {
+    const char* name = "Narval";
+    if(std::strstr(invocation.placement().name.c_str(), "model_name")) name = "Flipper Zero";
+    invocation.set_result_u32(guest_cstring(invocation.memory(), name).value);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::cortex_timer_is_expired(ApiInvocation& invocation) {
+    // FuriHalCortexTimer { uint32_t start; uint32_t period; } in cycles.
+    auto timer_ptr = arg(invocation, 0);
+    if(!timer_ptr) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "cortex timer args"));
+    }
+    auto start = invocation.memory().read_u32(GuestPtr{timer_ptr.value()});
+    auto period = invocation.memory().read_u32(GuestPtr{timer_ptr.value() + 4});
+    const std::uint32_t now = static_cast<std::uint32_t>(static_cast<std::uint64_t>(time_ms_) * 64000);
+    const bool expired = static_cast<std::int32_t>(now - (start ? start.value() : 0)) >=
+        static_cast<std::int32_t>(period ? period.value() : 0);
+    invocation.set_result_u32(expired ? 1 : 0);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::serial_dma_rx(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::cdc_receive(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::hid_state(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::adc_convert_to_voltage(ApiInvocation& invocation) {
+    auto raw = arg(invocation, 1);
+    const float volts = ((raw ? raw.value() : 0) / 4095.0f) * 4.2f;
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &volts, 4);
+    invocation.set_result_u32(bits);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::resources_ext_pin_number(ApiInvocation& invocation) {
+    auto pin = arg(invocation, 0);
+    if(!pin || pin.value() == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto port = invocation.memory().read_u32(GuestPtr{pin.value()});
+    auto mask = invocation.memory().read_u32(GuestPtr{pin.value() + 4});
+    if(!port || !mask) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    unsigned number = 0;
+    for(std::uint32_t m = mask.value(); m > 1; m >>= 1) ++number;
+    invocation.set_result_u32(static_cast<std::uint32_t>(number));
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::power_float_result(ApiInvocation& invocation) {
+    // furi_hal_power_get_usb_voltage / battery_voltage / current: report a
+    // charged battery, no usb power drawn.
+    const char* name = invocation.placement().name.c_str();
+    float value = 3.9f;
+    if(std::strstr(name, "usb")) value = 0.0f;
+    else if(std::strstr(name, "current")) value = 0.0f;
+    else if(std::strstr(name, "temperature")) value = 25.0f;
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, 4);
+    invocation.set_result_u32(bits);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::register_handlers(ApiDispatcher& dispatcher) {
+    const std::pair<const char*, Handler> handlers[] = {
+        {"furi_hal_interrupt_init", &PeripheralService::return_zero},
+        {"furi_hal_interrupt_set_isr", &PeripheralService::interrupt_set_isr},
+        {"furi_hal_interrupt_set_isr_ex", &PeripheralService::interrupt_set_isr_ex},
+        {"furi_hal_interrupt_enable", &PeripheralService::interrupt_enable},
+        {"furi_hal_interrupt_disable", &PeripheralService::interrupt_disable},
+        {"furi_hal_interrupt_clear_pending", &PeripheralService::interrupt_pending},
+        {"furi_hal_interrupt_get_pending", &PeripheralService::interrupt_pending},
+        {"furi_hal_interrupt_set_pending", &PeripheralService::interrupt_pending},
+        {"LL_TIM_Init", &PeripheralService::ll_tim_init},
+        {"LL_TIM_OC_Init", &PeripheralService::ll_tim_oc_init},
+        {"LL_TIM_DeInit", &PeripheralService::return_zero},
+        {"LL_DMA_Init", &PeripheralService::return_zero},
+        {"LL_DMA_DeInit", &PeripheralService::return_zero},
+        {"LL_GPIO_Init", &PeripheralService::return_zero},
+        {"LL_USART_Init", &PeripheralService::return_zero},
+        {"LL_SPI_Init", &PeripheralService::return_zero},
+        {"furi_hal_i2c_acquire", &PeripheralService::return_one},
+        {"furi_hal_i2c_release", &PeripheralService::return_zero},
+        {"furi_hal_i2c_is_device_ready", &PeripheralService::return_zero},
+        {"furi_hal_i2c_tx", &PeripheralService::return_zero},
+        {"furi_hal_i2c_rx", &PeripheralService::return_zero},
+        {"furi_hal_i2c_trx", &PeripheralService::return_zero},
+        {"furi_hal_i2c_tx_ext", &PeripheralService::return_zero},
+        {"furi_hal_i2c_rx_ext", &PeripheralService::return_zero},
+        {"furi_hal_i2c_read_reg_8", &PeripheralService::return_zero},
+        {"furi_hal_i2c_write_reg_8", &PeripheralService::return_zero},
+        {"furi_hal_i2c_read_reg_16", &PeripheralService::return_zero},
+        {"furi_hal_i2c_write_reg_16", &PeripheralService::return_zero},
+        {"furi_hal_i2c_read_mem", &PeripheralService::return_zero},
+        {"furi_hal_i2c_write_mem", &PeripheralService::return_zero},
+        {"furi_hal_i2c_handle_external", &PeripheralService::return_zero},
+        {"furi_hal_i2c_handle_power", &PeripheralService::return_zero},
+        {"furi_hal_spi_bus_handle_init", &PeripheralService::return_zero},
+        {"furi_hal_spi_bus_handle_deinit", &PeripheralService::return_zero},
+        {"furi_hal_spi_bus_tx", &PeripheralService::return_one},
+        {"furi_hal_spi_bus_rx", &PeripheralService::return_zero},
+        {"furi_hal_spi_bus_trx", &PeripheralService::return_zero},
+        {"furi_hal_spi_bus_r", &PeripheralService::return_zero},
+        {"furi_hal_spi_bus_trx_dma", &PeripheralService::return_zero},
+        {"furi_hal_bus_is_enabled", &PeripheralService::return_zero},
+        {"furi_hal_bus_reset", &PeripheralService::return_zero},
+        {"furi_hal_serial_enable_direction", &PeripheralService::return_zero},
+        {"furi_hal_serial_disable_direction", &PeripheralService::return_zero},
+        {"furi_hal_serial_control_is_busy", &PeripheralService::return_zero},
+        {"furi_hal_serial_set_br", &PeripheralService::return_zero},
+        {"furi_hal_serial_is_baud_rate_supported", &PeripheralService::return_one},
+        {"furi_hal_serial_configure_framing", &PeripheralService::return_zero},
+        {"furi_hal_serial_async_rx_available", &PeripheralService::return_zero},
+        {"furi_hal_serial_dma_rx_start", &PeripheralService::return_zero},
+        {"furi_hal_serial_dma_rx", &PeripheralService::serial_dma_rx},
+        {"furi_hal_serial_dma_rx_stop", &PeripheralService::return_zero},
+        {"furi_hal_serial_suspend", &PeripheralService::return_zero},
+        {"furi_hal_serial_resume", &PeripheralService::return_zero},
+        {"furi_hal_serial_rx", &PeripheralService::return_zero},
+        {"furi_hal_serial_rx_wait_complete", &PeripheralService::return_zero},
+        {"furi_hal_gpio_init_ex", &PeripheralService::return_zero},
+        {"furi_hal_gpio_add_int_callback", &PeripheralService::return_zero},
+        {"furi_hal_gpio_enable_int_callback", &PeripheralService::return_zero},
+        {"furi_hal_gpio_disable_int_callback", &PeripheralService::return_zero},
+        {"furi_hal_gpio_remove_int_callback", &PeripheralService::return_zero},
+        {"furi_hal_power_enable_external_3_3v", &PeripheralService::return_zero},
+        {"furi_hal_power_disable_external_3_3v", &PeripheralService::return_zero},
+        {"furi_hal_power_is_charging", &PeripheralService::return_zero},
+        {"furi_hal_power_is_charging_done", &PeripheralService::return_zero},
+        {"furi_hal_power_get_pct", &PeripheralService::return_one},
+        {"furi_hal_power_get_battery_voltage", &PeripheralService::power_float_result},
+        {"furi_hal_power_get_battery_current", &PeripheralService::power_float_result},
+        {"furi_hal_power_get_battery_temperature", &PeripheralService::power_float_result},
+        {"furi_hal_power_get_usb_voltage", &PeripheralService::power_float_result},
+        {"furi_hal_power_get_battery_remaining_capacity", &PeripheralService::return_one},
+        {"furi_hal_power_get_battery_full_capacity", &PeripheralService::return_one},
+        {"furi_hal_power_check_otg_fault", &PeripheralService::return_zero},
+        {"furi_hal_power_check_otg_status", &PeripheralService::return_zero},
+        {"furi_hal_power_insomnia_enter", &PeripheralService::return_zero},
+        {"furi_hal_power_insomnia_exit", &PeripheralService::return_zero},
+        {"furi_hal_power_off", &PeripheralService::return_zero},
+        {"furi_hal_power_reset", &PeripheralService::return_zero},
+        {"power_get_info", &PeripheralService::power_get_info},
+        {"power_enable_otg", &PeripheralService::return_zero},
+        {"power_disable_otg", &PeripheralService::return_zero},
+        {"power_is_otg_enabled", &PeripheralService::return_zero},
+        {"power_is_battery_healthy", &PeripheralService::return_one},
+        {"power_enable_low_battery_level_notification", &PeripheralService::return_zero},
+        {"power_debug_get", &PeripheralService::return_zero},
+        {"power_off", &PeripheralService::return_zero},
+        {"power_reboot", &PeripheralService::return_zero},
+        {"power_shutdown", &PeripheralService::return_zero},
+        {"power_get_battery_voltage", &PeripheralService::power_float_result},
+        {"power_get_battery_current", &PeripheralService::power_float_result},
+        {"power_get_battery_temperature", &PeripheralService::power_float_result},
+        {"furi_hal_adc_acquire", &PeripheralService::return_zero},
+        {"furi_hal_adc_release", &PeripheralService::return_zero},
+        {"furi_hal_adc_init", &PeripheralService::return_zero},
+        {"furi_hal_adc_configure", &PeripheralService::return_zero},
+        {"furi_hal_adc_configure_ex", &PeripheralService::return_zero},
+        {"furi_hal_adc_read", &PeripheralService::return_one},
+        {"furi_hal_adc_read_ex", &PeripheralService::return_one},
+        {"furi_hal_adc_convert_to_voltage", &PeripheralService::adc_convert_to_voltage},
+        {"furi_hal_adc_convert_temp", &PeripheralService::power_float_result},
+        {"furi_hal_pwm_start", &PeripheralService::return_zero},
+        {"furi_hal_pwm_stop", &PeripheralService::return_zero},
+        {"furi_hal_pwm_set_params", &PeripheralService::return_zero},
+        {"furi_hal_pwm_is_running", &PeripheralService::return_one},
+        {"furi_hal_random_init", &PeripheralService::return_zero},
+        {"furi_hal_version_get_ble_mac", &PeripheralService::version_get_ble_mac},
+        {"furi_hal_version_get_ble_local_device_name_ptr", &PeripheralService::version_get_device_name},
+        {"furi_hal_version_get_device_name_ptr", &PeripheralService::version_get_device_name},
+        {"furi_hal_version_uid", &PeripheralService::version_uid},
+        {"furi_hal_version_uid_size", &PeripheralService::return_one},
+        {"furi_hal_version_get_hw_color", &PeripheralService::return_zero},
+        {"furi_hal_version_get_hw_target", &PeripheralService::return_one},
+        {"furi_hal_version_get_hw_version", &PeripheralService::return_one},
+        {"furi_hal_version_get_hw_body", &PeripheralService::return_one},
+        {"furi_hal_version_get_hw_connect", &PeripheralService::return_one},
+        {"furi_hal_version_get_hw_region", &PeripheralService::return_one},
+        {"furi_hal_version_get_hw_display", &PeripheralService::return_one},
+        {"furi_hal_version_get_hw_timestamp", &PeripheralService::return_zero},
+        {"furi_hal_version_get_model_name", &PeripheralService::version_get_device_name},
+        {"furi_hal_version_get_model_code", &PeripheralService::version_get_device_name},
+        {"furi_hal_version_get_hw_region_name", &PeripheralService::version_get_device_name},
+        {"furi_hal_version_get_mic_id", &PeripheralService::version_get_device_name},
+        {"furi_hal_version_get_ncc_id", &PeripheralService::version_get_device_name},
+        {"furi_hal_version_get_fcc_id", &PeripheralService::version_get_device_name},
+        {"furi_hal_version_get_ic_id", &PeripheralService::version_get_device_name},
+        {"furi_hal_version_get_srrc_id", &PeripheralService::version_get_device_name},
+        {"furi_hal_cortex_instructions_per_microsecond", &PeripheralService::power_float_result},
+        {"furi_hal_cortex_timer_is_expired", &PeripheralService::cortex_timer_is_expired},
+        {"furi_hal_cortex_delay_us", &PeripheralService::return_zero},
+        {"furi_hal_region_is_frequency_allowed", &PeripheralService::return_one},
+        {"furi_hal_region_get", &PeripheralService::return_zero},
+        {"furi_hal_region_set", &PeripheralService::return_zero},
+        {"furi_hal_region_get_name", &PeripheralService::version_get_device_name},
+        {"furi_hal_crypto_enclave_load_key", &PeripheralService::return_zero},
+        {"furi_hal_crypto_enclave_unload_key", &PeripheralService::return_zero},
+        {"furi_hal_crypto_enclave_ensure_key", &PeripheralService::return_zero},
+        {"furi_hal_crypto_enclave_verify", &PeripheralService::return_zero},
+        {"furi_hal_crypto_load_key", &PeripheralService::return_zero},
+        {"furi_hal_crypto_unload_key", &PeripheralService::return_zero},
+        {"furi_hal_crypto_encrypt", &PeripheralService::return_zero},
+        {"furi_hal_crypto_decrypt", &PeripheralService::return_zero},
+        {"furi_hal_crypto_gcm_encrypt_and_tag", &PeripheralService::return_zero},
+        {"furi_hal_crypto_gcm_decrypt_and_verify", &PeripheralService::return_zero},
+        {"furi_hal_sd_init", &PeripheralService::return_zero},
+        {"furi_hal_sd_is_present", &PeripheralService::return_one},
+        {"furi_hal_sd_info", &PeripheralService::return_zero},
+        {"furi_hal_sd_read_blocks", &PeripheralService::return_zero},
+        {"furi_hal_sd_write_blocks", &PeripheralService::return_zero},
+        {"furi_hal_sd_presence_init", &PeripheralService::return_zero},
+        {"furi_hal_rfid_tim_read_start", &PeripheralService::return_zero},
+        {"furi_hal_rfid_tim_read_stop", &PeripheralService::return_zero},
+        {"furi_hal_rfid_tim_read_capture_start", &PeripheralService::return_zero},
+        {"furi_hal_rfid_tim_read_capture_stop", &PeripheralService::return_zero},
+        {"furi_hal_rfid_tim_read_pause", &PeripheralService::return_zero},
+        {"furi_hal_rfid_tim_read_continue", &PeripheralService::return_zero},
+        {"furi_hal_rfid_tim_emulate_dma_start", &PeripheralService::return_zero},
+        {"furi_hal_rfid_tim_emulate_dma_stop", &PeripheralService::return_zero},
+        {"furi_hal_rfid_pins_reset", &PeripheralService::return_zero},
+        {"furi_hal_rfid_field_detect_start", &PeripheralService::return_zero},
+        {"furi_hal_rfid_field_detect_stop", &PeripheralService::return_zero},
+        {"furi_hal_rfid_field_is_present", &PeripheralService::return_zero},
+        {"furi_hal_nfc_acquire", &PeripheralService::return_one},
+        {"furi_hal_nfc_release", &PeripheralService::return_zero},
+        {"furi_hal_nfc_field_detect_start", &PeripheralService::return_zero},
+        {"furi_hal_nfc_field_detect_stop", &PeripheralService::return_zero},
+        {"furi_hal_nfc_field_is_present", &PeripheralService::return_zero},
+        {"furi_hal_nfc_is_hal_ready", &PeripheralService::return_one},
+        {"furi_hal_nfc_low_power_mode_start", &PeripheralService::return_zero},
+        {"furi_hal_nfc_low_power_mode_stop", &PeripheralService::return_zero},
+        {"furi_hal_nfc_abort", &PeripheralService::return_zero},
+        {"furi_hal_nfc_reset_mode", &PeripheralService::return_zero},
+        {"furi_hal_nfc_poller_field_on", &PeripheralService::return_zero},
+        {"furi_hal_hid_kb_press", &PeripheralService::return_one},
+        {"furi_hal_hid_kb_release", &PeripheralService::return_one},
+        {"furi_hal_hid_kb_release_all", &PeripheralService::return_one},
+        {"furi_hal_hid_is_connected", &PeripheralService::return_zero},
+        {"furi_hal_hid_mouse_press", &PeripheralService::return_one},
+        {"furi_hal_hid_mouse_release", &PeripheralService::return_one},
+        {"furi_hal_hid_mouse_move", &PeripheralService::return_one},
+        {"furi_hal_hid_mouse_scroll", &PeripheralService::return_one},
+        {"furi_hal_hid_consumer_key_press", &PeripheralService::return_one},
+        {"furi_hal_hid_consumer_key_release", &PeripheralService::return_one},
+        {"furi_hal_hid_consumer_key_release_all", &PeripheralService::return_one},
+        {"furi_hal_hid_get_led_state", &PeripheralService::hid_state},
+        {"furi_hal_hid_set_state_callback", &PeripheralService::return_zero},
+        {"furi_hal_hid_u2f_set_callback", &PeripheralService::return_zero},
+        {"furi_hal_hid_u2f_get_request", &PeripheralService::return_zero},
+        {"furi_hal_hid_u2f_send_response", &PeripheralService::return_zero},
+        {"furi_hal_hid_u2f_is_connected", &PeripheralService::hid_state},
+        {"furi_hal_cdc_receive", &PeripheralService::cdc_receive},
+        {"furi_hal_cdc_send", &PeripheralService::return_zero},
+        {"furi_hal_cdc_set_callbacks", &PeripheralService::return_zero},
+        {"furi_hal_cdc_get_ctrl_line_state", &PeripheralService::return_zero},
+        {"furi_hal_cdc_get_port_settings", &PeripheralService::return_zero},
+        {"furi_hal_rtc_set_datetime", &PeripheralService::return_zero},
+        {"furi_hal_rtc_set_flag", &PeripheralService::return_zero},
+        {"furi_hal_rtc_reset_flag", &PeripheralService::return_zero},
+        {"furi_hal_rtc_get_log_level", &PeripheralService::return_zero},
+        {"furi_hal_rtc_set_log_level", &PeripheralService::return_zero},
+        {"furi_hal_rtc_get_log_device", &PeripheralService::return_zero},
+        {"furi_hal_rtc_set_log_device", &PeripheralService::return_zero},
+        {"furi_hal_rtc_get_log_baud_rate", &PeripheralService::return_one},
+        {"furi_hal_rtc_set_log_baud_rate", &PeripheralService::return_zero},
+        {"furi_hal_rtc_get_heap_track_mode", &PeripheralService::return_zero},
+        {"furi_hal_rtc_set_heap_track_mode", &PeripheralService::return_zero},
+        {"furi_hal_rtc_get_locale_units", &PeripheralService::return_zero},
+        {"furi_hal_rtc_get_locale_timeformat", &PeripheralService::return_zero},
+        {"furi_hal_rtc_get_alarm", &PeripheralService::return_zero},
+        {"furi_hal_rtc_set_alarm", &PeripheralService::return_zero},
+        {"furi_hal_rtc_reset_registers", &PeripheralService::return_zero},
+        {"furi_hal_light_blink_start", &PeripheralService::return_zero},
+        {"furi_hal_light_blink_stop", &PeripheralService::return_zero},
+        {"furi_hal_light_blink_set_color", &PeripheralService::return_zero},
+        {"furi_hal_light_sequence", &PeripheralService::return_zero},
+        {"furi_hal_debug_enable", &PeripheralService::return_zero},
+        {"furi_hal_debug_disable", &PeripheralService::return_zero},
+        {"furi_hal_clock_mco_enable", &PeripheralService::return_zero},
+        {"furi_hal_clock_mco_disable", &PeripheralService::return_zero},
+        {"furi_hal_flash_get_free_start_address", &PeripheralService::return_zero},
+        {"furi_hal_flash_get_free_end_address", &PeripheralService::return_zero},
+        {"furi_hal_resources_get_ext_pin_number", &PeripheralService::resources_ext_pin_number},
+        {"furi_hal_resources_pin_by_number", &PeripheralService::return_zero},
+        {"furi_hal_ibutton_pin_write", &PeripheralService::return_zero},
+        {"furi_hal_ibutton_pin_configure", &PeripheralService::return_zero},
+        {"furi_hal_speaker_set_volume", &PeripheralService::return_zero},
+        {"furi_hal_info_get_api_version", &PeripheralService::return_zero},
+        {"furi_hal_subghz_rx_pipe_not_empty", &PeripheralService::return_zero},
+        {"furi_hal_subghz_check_tx", &PeripheralService::return_zero},
+        {"furi_hal_subghz_get_extended_range", &PeripheralService::return_zero},
+        {"furi_hal_subghz_get_bypass_region", &PeripheralService::return_zero},
+        {"furi_hal_subghz_set_async_mirror_pin", &PeripheralService::return_zero},
+        {"furi_hal_subghz_load_registers", &PeripheralService::return_zero},
+        {"furi_hal_subghz_set_path", &PeripheralService::return_zero},
+        {"furi_hal_subghz_get_data_gpio", &PeripheralService::return_zero},
+        {"furi_hal_subghz_get_rolling_counter_mult", &PeripheralService::return_zero},
+        {"furi_hal_subghz_set_rolling_counter_mult", &PeripheralService::return_zero},
+        {"furi_hal_subghz_flush_tx", &PeripheralService::return_zero},
+        {"furi_hal_subghz_shutdown", &PeripheralService::return_zero},
+        {"loader_is_locked", &PeripheralService::return_zero},
+        {"loader_get_application_name", &PeripheralService::return_zero},
+        {"furi_hal_usb_reinit", &PeripheralService::return_zero},
+        {"furi_hal_usb_is_locked", &PeripheralService::return_zero},
+        {"furi_hal_bt_is_active", &PeripheralService::return_zero},
+        {"furi_hal_bt_is_alive", &PeripheralService::return_zero},
+        {"furi_hal_bt_is_gatt_gap_supported", &PeripheralService::return_zero},
+        {"furi_hal_bt_is_testing_supported", &PeripheralService::return_zero},
+        {"furi_hal_bt_reinit", &PeripheralService::return_zero},
+        {"furi_hal_bt_ensure_c2_mode", &PeripheralService::return_zero},
+        {"furi_hal_bt_start_rx", &PeripheralService::return_zero},
+        {"furi_hal_bt_stop_rx", &PeripheralService::return_zero},
+        {"furi_hal_bt_get_rssi", &PeripheralService::return_zero},
+        {"furi_hal_bt_get_radio_stack", &PeripheralService::return_zero},
+        {"furi_hal_bt_start_packet_rx", &PeripheralService::return_zero},
+        {"furi_hal_bt_stop_packet_test", &PeripheralService::return_zero},
+        {"furi_hal_bt_extra_beacon_set_config", &PeripheralService::return_one},
+        {"furi_hal_bt_extra_beacon_set_data", &PeripheralService::return_one},
+        {"furi_hal_bt_extra_beacon_get_config", &PeripheralService::return_zero},
+        {"furi_hal_bt_extra_beacon_get_data", &PeripheralService::return_zero},
+        {"furi_hal_bt_extra_beacon_is_active", &PeripheralService::return_zero},
+        {"furi_hal_subghz_reset", &PeripheralService::return_zero},
+        {"furi_hal_subghz_rx", &PeripheralService::return_zero},
+        {"furi_hal_subghz_tx", &PeripheralService::return_zero},
+        {"furi_hal_subghz_idle", &PeripheralService::return_zero},
+        {"furi_hal_subghz_sleep", &PeripheralService::return_zero},
+        {"furi_hal_subghz_is_frequency_valid", &PeripheralService::return_one},
+        {"furi_hal_subghz_is_tx_allowed", &PeripheralService::return_one},
+        {"furi_hal_subghz_load_custom_preset", &PeripheralService::return_zero},
+        {"furi_hal_subghz_set_frequency_and_path", &PeripheralService::return_zero},
+        {"furi_hal_subghz_set_frequency", &PeripheralService::return_zero},
+        {"furi_hal_subghz_get_rssi", &PeripheralService::power_float_result},
+        {"furi_hal_subghz_get_lqi", &PeripheralService::return_zero},
+        {"furi_hal_subghz_flush_rx", &PeripheralService::return_zero},
+        {"furi_hal_subghz_start_async_rx", &PeripheralService::return_zero},
+        {"furi_hal_subghz_stop_async_rx", &PeripheralService::return_zero},
+        {"furi_hal_subghz_start_async_tx", &PeripheralService::return_zero},
+        {"furi_hal_subghz_stop_async_tx", &PeripheralService::return_zero},
+        {"furi_hal_subghz_is_async_tx_complete", &PeripheralService::return_one},
+        {"furi_hal_subghz_is_rx_data_crc_valid", &PeripheralService::return_zero},
+        {"furi_hal_subghz_write_packet", &PeripheralService::return_zero},
+        {"furi_hal_subghz_read_packet", &PeripheralService::return_zero},
+    };
+    for(const auto& [name, handler] : handlers) {
+        auto registered = dispatcher.register_handler(
+            name,
+            [this, handler](ApiInvocation& invocation) { return (this->*handler)(invocation); });
+        if(!registered) return registered;
+    }
+    return Result<void>::success();
+}
+
+} // namespace narval

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <narval/memory/guest_string.h>
 #include <narval/services/guest_printf.h>
@@ -54,8 +55,37 @@ Result<void> LibcService::register_handlers(ApiDispatcher& dispatcher) {
         {"atoi", &LibcService::atoi},
         {"abs", &LibcService::abs},
         {"rand", &LibcService::rand},
+        {"random", &LibcService::rand},
+        {"srand", &LibcService::srand_impl},
         {"snprintf", &LibcService::snprintf},
         {"__wrap_snprintf", &LibcService::snprintf},
+        {"__wrap_printf", &LibcService::printf_impl},
+        {"printf", &LibcService::printf_impl},
+        {"__wrap_puts", &LibcService::puts_impl},
+        {"puts", &LibcService::puts_impl},
+        {"__wrap_putchar", &LibcService::putchar_impl},
+        {"putchar", &LibcService::putchar_impl},
+        {"__wrap_putc", &LibcService::putchar_impl},
+        {"__wrap_getchar", &LibcService::getchar_impl},
+        {"__wrap_getc", &LibcService::getchar_impl},
+        {"__wrap_fflush", &LibcService::fflush_impl},
+        {"__wrap_strtof", &LibcService::strtof_impl},
+        {"strtof", &LibcService::strtof_impl},
+        {"__wrap_strtod", &LibcService::strtod_impl},
+        {"strtod", &LibcService::strtod_impl},
+        {"atof", &LibcService::strtod_impl},
+        {"__aeabi_uldivmod", &LibcService::aeabi_uldivmod},
+        {"__aeabi_ldivmod", &LibcService::aeabi_ldivmod},
+        {"__aeabi_uidivmod", &LibcService::aeabi_uidivmod},
+        {"__aeabi_idivmod", &LibcService::aeabi_idivmod},
+        {"__aeabi_i2d", &LibcService::aeabi_i2d},
+        {"__aeabi_ui2d", &LibcService::aeabi_ui2d},
+        {"__aeabi_l2d", &LibcService::aeabi_l2d},
+        {"__aeabi_ul2d", &LibcService::aeabi_ul2d},
+        {"__aeabi_f2d", &LibcService::aeabi_f2d},
+        {"__aeabi_d2iz", &LibcService::aeabi_d2iz},
+        {"__aeabi_d2uiz", &LibcService::aeabi_d2uiz},
+        {"__aeabi_d2f", &LibcService::aeabi_d2f},
     };
     for(const auto& [name, method] : handlers) {
         auto registered = dispatcher.register_handler(name, [this, method](ApiInvocation& invocation) {
@@ -354,6 +384,198 @@ Result<void> LibcService::abs(ApiInvocation& invocation) {
 Result<void> LibcService::rand(ApiInvocation& invocation) {
     random_state_ = random_state_ * 1103515245u + 12345u;
     invocation.set_result_u32((random_state_ >> 16u) & 0x7fffu);
+    return Result<void>::success();
+}
+
+Result<void> LibcService::srand_impl(ApiInvocation& invocation) {
+    auto seed = required_arg(invocation, 0);
+    if(!seed) return Result<void>::failure(seed.error());
+    random_state_ = seed.value() == 0 ? 1u : seed.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> LibcService::printf_impl(ApiInvocation& invocation) {
+    auto format = required_arg(invocation, 0);
+    if(!format) return Result<void>::failure(format.error());
+    auto formatted = format_guest_printf(invocation, GuestPtr{format.value()}, 1);
+    if(!formatted) return Result<void>::failure(formatted.error());
+    std::fputs(formatted.value().c_str(), stdout);
+    invocation.set_result_u32(static_cast<std::uint32_t>(formatted.value().size()));
+    return Result<void>::success();
+}
+
+Result<void> LibcService::puts_impl(ApiInvocation& invocation) {
+    auto str = read_string_arg(invocation, 0);
+    if(!str) return Result<void>::failure(str.error());
+    std::fputs(str.value().c_str(), stdout);
+    std::fputc('\n', stdout);
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> LibcService::putchar_impl(ApiInvocation& invocation) {
+    auto chr = required_arg(invocation, 0);
+    if(!chr) return Result<void>::failure(chr.error());
+    std::fputc(static_cast<int>(chr.value() & 0xffu), stdout);
+    invocation.set_result_u32(chr.value());
+    return Result<void>::success();
+}
+
+Result<void> LibcService::getchar_impl(ApiInvocation& invocation) {
+    // No stdin in the emulator: report EOF.
+    invocation.set_result_u32(0xffffffffu);
+    return Result<void>::success();
+}
+
+Result<void> LibcService::fflush_impl(ApiInvocation& invocation) {
+    std::fflush(stdout);
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> LibcService::strtof_impl(ApiInvocation& invocation) {
+    auto str = read_string_arg(invocation, 0);
+    if(!str) return Result<void>::failure(str.error());
+    char* end = nullptr;
+    const float value = std::strtof(str.value().c_str(), &end);
+    auto endptr = required_arg(invocation, 1);
+    if(endptr && endptr.value() != 0) {
+        const std::uint32_t start = required_arg(invocation, 0).value();
+        const std::uint32_t end_addr = start + static_cast<std::uint32_t>(end - str.value().c_str());
+        (void)invocation.memory().write_u32(GuestPtr{endptr.value()}, end_addr);
+    }
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, 4);
+    invocation.set_result_u32(bits);
+    return Result<void>::success();
+}
+
+Result<void> LibcService::strtod_impl(ApiInvocation& invocation) {
+    auto str = read_string_arg(invocation, 0);
+    if(!str) return Result<void>::failure(str.error());
+    char* end = nullptr;
+    const double value = std::strtod(str.value().c_str(), &end);
+    auto endptr = required_arg(invocation, 1);
+    if(endptr && endptr.value() != 0) {
+        const std::uint32_t start = required_arg(invocation, 0).value();
+        const std::uint32_t end_addr = start + static_cast<std::uint32_t>(end - str.value().c_str());
+        (void)invocation.memory().write_u32(GuestPtr{endptr.value()}, end_addr);
+    }
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &value, 8);
+    invocation.set_result_u64(bits);
+    return Result<void>::success();
+}
+
+Result<void> LibcService::aeabi_uldivmod(ApiInvocation& invocation) {
+    const std::uint64_t numerator =
+        (static_cast<std::uint64_t>(invocation.cpu().r[1]) << 32u) | invocation.cpu().r[0];
+    const std::uint64_t denominator =
+        (static_cast<std::uint64_t>(invocation.cpu().r[3]) << 32u) | invocation.cpu().r[2];
+    const std::uint64_t quotient = denominator == 0 ? 0 : numerator / denominator;
+    const std::uint64_t remainder = denominator == 0 ? 0 : numerator % denominator;
+    invocation.cpu().r[0] = static_cast<std::uint32_t>(quotient & 0xffffffffu);
+    invocation.cpu().r[1] = static_cast<std::uint32_t>(quotient >> 32u);
+    invocation.cpu().r[2] = static_cast<std::uint32_t>(remainder & 0xffffffffu);
+    invocation.cpu().r[3] = static_cast<std::uint32_t>(remainder >> 32u);
+    return Result<void>::success();
+}
+
+Result<void> LibcService::aeabi_ldivmod(ApiInvocation& invocation) {
+    const std::int64_t numerator = static_cast<std::int64_t>(
+        (static_cast<std::uint64_t>(invocation.cpu().r[1]) << 32u) | invocation.cpu().r[0]);
+    const std::int64_t denominator = static_cast<std::int64_t>(
+        (static_cast<std::uint64_t>(invocation.cpu().r[3]) << 32u) | invocation.cpu().r[2]);
+    const std::int64_t quotient = denominator == 0 ? 0 : numerator / denominator;
+    const std::int64_t remainder = denominator == 0 ? 0 : numerator % denominator;
+    invocation.cpu().r[0] = static_cast<std::uint32_t>(quotient & 0xffffffffu);
+    invocation.cpu().r[1] = static_cast<std::uint32_t>((quotient >> 32u) & 0xffffffffu);
+    invocation.cpu().r[2] = static_cast<std::uint32_t>(remainder & 0xffffffffu);
+    invocation.cpu().r[3] = static_cast<std::uint32_t>((remainder >> 32u) & 0xffffffffu);
+    return Result<void>::success();
+}
+
+Result<void> LibcService::aeabi_uidivmod(ApiInvocation& invocation) {
+    const std::uint32_t numerator = invocation.cpu().r[0];
+    const std::uint32_t denominator = invocation.cpu().r[1];
+    invocation.cpu().r[0] = denominator == 0 ? 0 : numerator / denominator;
+    invocation.cpu().r[1] = denominator == 0 ? 0 : numerator % denominator;
+    return Result<void>::success();
+}
+
+Result<void> LibcService::aeabi_idivmod(ApiInvocation& invocation) {
+    const std::int32_t numerator = static_cast<std::int32_t>(invocation.cpu().r[0]);
+    const std::int32_t denominator = static_cast<std::int32_t>(invocation.cpu().r[1]);
+    invocation.cpu().r[0] = denominator == 0 ? 0 : static_cast<std::uint32_t>(numerator / denominator);
+    invocation.cpu().r[1] = denominator == 0 ? 0 : static_cast<std::uint32_t>(numerator % denominator);
+    return Result<void>::success();
+}
+
+namespace {
+
+void set_double_result(ApiInvocation& invocation, double value) {
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &value, 8);
+    invocation.set_result_u64(bits);
+}
+
+double read_double_arg(ApiInvocation& invocation) {
+    const std::uint64_t bits =
+        (static_cast<std::uint64_t>(invocation.cpu().r[1]) << 32u) | invocation.cpu().r[0];
+    double value = 0;
+    std::memcpy(&value, &bits, 8);
+    return value;
+}
+
+} // namespace
+
+Result<void> LibcService::aeabi_i2d(ApiInvocation& invocation) {
+    set_double_result(invocation, static_cast<double>(static_cast<std::int32_t>(invocation.cpu().r[0])));
+    return Result<void>::success();
+}
+
+Result<void> LibcService::aeabi_ui2d(ApiInvocation& invocation) {
+    set_double_result(invocation, static_cast<double>(invocation.cpu().r[0]));
+    return Result<void>::success();
+}
+
+Result<void> LibcService::aeabi_l2d(ApiInvocation& invocation) {
+    const std::int64_t value = static_cast<std::int64_t>(
+        (static_cast<std::uint64_t>(invocation.cpu().r[1]) << 32u) | invocation.cpu().r[0]);
+    set_double_result(invocation, static_cast<double>(value));
+    return Result<void>::success();
+}
+
+Result<void> LibcService::aeabi_ul2d(ApiInvocation& invocation) {
+    const std::uint64_t value =
+        (static_cast<std::uint64_t>(invocation.cpu().r[1]) << 32u) | invocation.cpu().r[0];
+    set_double_result(invocation, static_cast<double>(value));
+    return Result<void>::success();
+}
+
+Result<void> LibcService::aeabi_f2d(ApiInvocation& invocation) {
+    float value = 0;
+    std::memcpy(&value, &invocation.cpu().r[0], 4);
+    set_double_result(invocation, static_cast<double>(value));
+    return Result<void>::success();
+}
+
+Result<void> LibcService::aeabi_d2iz(ApiInvocation& invocation) {
+    invocation.set_result_u32(static_cast<std::uint32_t>(static_cast<std::int32_t>(read_double_arg(invocation))));
+    return Result<void>::success();
+}
+
+Result<void> LibcService::aeabi_d2uiz(ApiInvocation& invocation) {
+    invocation.set_result_u32(static_cast<std::uint32_t>(read_double_arg(invocation)));
+    return Result<void>::success();
+}
+
+Result<void> LibcService::aeabi_d2f(ApiInvocation& invocation) {
+    const float value = static_cast<float>(read_double_arg(invocation));
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, 4);
+    invocation.set_result_u32(bits);
     return Result<void>::success();
 }
 

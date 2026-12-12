@@ -14,6 +14,7 @@
 #include <narval/services/nfc_service.h>
 #include <narval/services/notification_service.h>
 #include <narval/services/storage_service.h>
+#include <narval/services/peripheral_service.h>
 #include <narval/storage/virtual_filesystem.h>
 #include <narval/runtime/guest_invoker.h>
 #include <utility>
@@ -273,6 +274,7 @@ struct RuntimeHost::Impl {
     std::unique_ptr<NfcService> nfc;
     std::unique_ptr<BtService> bt;
     std::unique_ptr<SubGhzService> subghz;
+    std::unique_ptr<PeripheralService> peripherals;
     std::unique_ptr<VirtualFilesystem> vfs;
     std::unique_ptr<StorageService> storage;
     std::unique_ptr<GuestInvoker> sync_invoker;
@@ -392,11 +394,21 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
     }
     impl_->session = std::move(session_result.value());
 
+    // Peripheral MMIO windows go up before any guest code runs: applications
+    // may touch hardware registers during static init.
+    impl_->peripherals = std::make_unique<PeripheralService>(
+        impl_->handles, impl_->session->heap(), impl_->work_queue);
+    auto peripherals_attached = impl_->peripherals->attach(*impl_->engine);
+    if(!peripherals_attached) return peripherals_attached;
+    auto peripherals_registered = impl_->peripherals->register_handlers(impl_->dispatcher);
+    if(!peripherals_registered) return peripherals_registered;
+
     impl_->libc = std::make_unique<LibcService>(impl_->session->heap());
     auto libc_registered = impl_->libc->register_handlers(impl_->dispatcher);
     if(!libc_registered) return libc_registered;
 
     impl_->furi = std::make_unique<FuriService>(impl_->handles, impl_->session->heap(), impl_->work_queue);
+    impl_->furi->set_peripherals(impl_->peripherals.get());
     auto furi_registered = impl_->furi->register_handlers(impl_->dispatcher);
     if(!furi_registered) return furi_registered;
 
@@ -525,12 +537,18 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
             [furi_ptr](std::uint32_t handle, const std::string& text, GuestMemory& memory) {
                 return furi_ptr->set_string_content(handle, text, memory).has_value();
             });
+        impl_->storage->set_string_reader(
+            [furi_ptr](std::uint32_t handle, GuestMemory& memory) {
+                auto content = furi_ptr->read_string_content(handle, memory);
+                return content ? content.value() : std::string{};
+            });
     }
     impl_->session->set_guest_work_queue(impl_->work_queue);
 
     auto hardware_prepared = impl_->input_hardware.prepare(
         impl_->engine->memory(),
-        impl_->session->image());
+        impl_->session->image(),
+        *impl_->peripherals);
     if(!hardware_prepared) return hardware_prepared;
 
     return Result<void>::success();
@@ -673,6 +691,7 @@ void RuntimeHost::advance_time(std::uint32_t milliseconds) {
     if(!impl_->furi) return;
     impl_->time_ms += milliseconds;
     impl_->furi->advance_ticks(milliseconds);
+    if(impl_->peripherals) impl_->peripherals->advance_time(impl_->time_ms);
     if(impl_->notification) impl_->notification->set_time_ms(impl_->time_ms);
     for(const auto& synthesized : impl_->input_press_model.advance(impl_->time_ms)) {
         impl_->furi->publish_input_event(synthesized.key, synthesized.type);
@@ -700,7 +719,7 @@ Result<bool> RuntimeHost::inject_input(InputKey key, InputType type) {
         return Result<bool>::failure(host_error(ErrorCode::InvalidArgument, "no FAP is loaded"));
     }
     const bool pressed = type == InputType::Press || type == InputType::Long || type == InputType::Repeat;
-    auto hardware_updated = impl_->input_hardware.set_button(impl_->engine->memory(), key, pressed);
+    auto hardware_updated = impl_->input_hardware.set_button(*impl_->peripherals, key, pressed);
     if(!hardware_updated) {
         return Result<bool>::failure(hardware_updated.error());
     }

@@ -11,6 +11,7 @@
 #include <narval/domain/input_types.h>
 #include <narval/runtime/guest_work_queue.h>
 #include <narval/runtime/execution_context.h>
+#include <narval/services/peripheral_service.h>
 #include <optional>
 #include <string>
 #include <vector>
@@ -41,6 +42,10 @@ public:
     // Cross-service string writeback used by dialogs and widgets that return
     // text through caller-provided furi strings.
     Result<void> set_string_content(std::uint32_t handle, const std::string& text, GuestMemory& memory);
+
+    // GPIO read/write helpers route through the shared peripheral register
+    // model so furi_hal_gpio_* and raw MMIO stay coherent.
+    void set_peripherals(PeripheralService* peripherals) { peripherals_ = peripherals; }
 
     struct StreamBufferObject {
         std::vector<std::uint8_t> buffer;
@@ -77,6 +82,11 @@ public:
         const WaitDescriptor& wait,
         const CpuContext& captured_context,
         GuestMemory& memory);
+
+    // Cross-service string read used by storage-backed string streams.
+    Result<std::string> read_string_content(std::uint32_t handle, GuestMemory& memory) {
+        return read_string_object(handle, memory);
+    }
 
 private:
     struct MutexObject {
@@ -115,6 +125,13 @@ private:
     struct PubSubSubscriptionObject {
         std::uint32_t pubsub_handle = 0;
         std::size_t index = 0;
+    };
+    struct EventFlagObject {
+        std::uint32_t flags = 0;
+        // Wait parameters captured at request_block time so the satisfier can
+        // evaluate any/all matching without re-reading argument registers.
+        std::uint32_t wait_mask = 0;
+        std::uint32_t wait_options = 0;
     };
     struct StringObject {
         std::uint32_t data = 0;
@@ -272,13 +289,30 @@ private:
     Result<void> stream_buffer_is_full(ApiInvocation& invocation);
     Result<void> stream_buffer_is_empty(ApiInvocation& invocation);
     Result<void> stream_buffer_set_trigger_level(ApiInvocation& invocation);
+    Result<void> event_flag_alloc(ApiInvocation& invocation);
+    Result<void> event_flag_free(ApiInvocation& invocation);
+    Result<void> event_flag_set(ApiInvocation& invocation);
+    Result<void> event_flag_get(ApiInvocation& invocation);
+    Result<void> event_flag_clear(ApiInvocation& invocation);
+    Result<void> event_flag_wait(ApiInvocation& invocation);
+    Result<void> event_loop_timer_alloc(ApiInvocation& invocation);
+    Result<void> event_loop_timer_start(ApiInvocation& invocation);
+    Result<void> queue_get_count(ApiInvocation& invocation);
+    Result<void> string_reserve(ApiInvocation& invocation);
+    Result<void> record_exists(ApiInvocation& invocation);
+    Result<void> log_set_level(ApiInvocation& invocation);
+    Result<void> datetime_to_timestamp(ApiInvocation& invocation);
+    Result<void> locale_enum(ApiInvocation& invocation);
+    Result<void> pseudo_thread_id(ApiInvocation& invocation);
 
     HandleTable* handles_;
     GuestHeap* heap_;
     GuestWorkQueue* work_queue_;
+    PeripheralService* peripherals_ = nullptr;
     std::uint32_t input_pubsub_handle_ = 0;
     std::uint32_t input_sequence_ = 1;
     std::uint32_t current_tick_ = 0;
+    std::uint32_t log_level_ = 6; // FuriLogLevelDefault
 };
 
 } // namespace narval

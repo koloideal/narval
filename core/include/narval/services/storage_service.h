@@ -20,12 +20,14 @@ public:
     // Writes text into a guest-visible FuriString handle; owned by FuriService,
     // wired by the runtime host the same way the gui string writer is.
     using StringWriter = std::function<bool(std::uint32_t handle, const std::string& text, GuestMemory& memory)>;
+    using StringReader = std::function<std::string(std::uint32_t handle, GuestMemory& memory)>;
 
     StorageService(HandleTable& handles, VirtualFilesystem& vfs);
 
     Result<void> register_handlers(ApiDispatcher& dispatcher);
     VirtualFilesystem& vfs();
     void set_string_writer(StringWriter writer);
+    void set_string_reader(StringReader reader) { string_reader_ = std::move(reader); }
 
 private:
     struct FileObject {
@@ -93,6 +95,8 @@ private:
     Result<void> flipper_format_write_float(ApiInvocation& invocation);
     Result<void> flipper_format_rewind(ApiInvocation& invocation);
     Result<void> flipper_format_delete_key(ApiInvocation& invocation);
+    Result<void> flipper_format_string_alloc(ApiInvocation& invocation);
+    Result<void> storage_return_ok(ApiInvocation& invocation);
 
     HandleTable* handles_;
     VirtualFilesystem* vfs_;
@@ -144,9 +148,13 @@ private:
         bool writable = false;
         bool dirty = false;
         std::size_t scan_pos = 0;
+        // String-backed formats (flipper_format_string_alloc) flush into the
+        // furi string on free instead of the filesystem.
+        std::uint32_t string_handle = 0;
     };
 
     StringWriter string_writer_;
+    StringReader string_reader_;
 };
 
 } // namespace narval

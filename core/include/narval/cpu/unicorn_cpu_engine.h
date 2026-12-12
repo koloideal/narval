@@ -22,6 +22,7 @@ public:
     Result<CpuContext> capture() const override;
     Result<RunOutcome> run_slice(RunBudget budget) override;
     Result<void> set_api_thunk_region(GuestPtr base, std::size_t size) override;
+    Result<void> map_mmio(GuestPtr base, std::size_t size, MmioDevice& device) override;
 
 private:
     UnicornCpuEngine();

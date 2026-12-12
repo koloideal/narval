@@ -162,6 +162,36 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_stream_buffer_is_full", &FuriService::stream_buffer_is_full},
         {"furi_stream_buffer_is_empty", &FuriService::stream_buffer_is_empty},
         {"furi_stream_buffer_set_trigger_level", &FuriService::stream_buffer_set_trigger_level},
+        {"furi_event_flag_alloc", &FuriService::event_flag_alloc},
+        {"furi_event_flag_free", &FuriService::event_flag_free},
+        {"furi_event_flag_set", &FuriService::event_flag_set},
+        {"furi_event_flag_get", &FuriService::event_flag_get},
+        {"furi_event_flag_clear", &FuriService::event_flag_clear},
+        {"furi_event_flag_wait", &FuriService::event_flag_wait},
+        {"furi_event_loop_timer_alloc", &FuriService::event_loop_timer_alloc},
+        {"furi_event_loop_timer_free", &FuriService::timer_free},
+        {"furi_event_loop_timer_start", &FuriService::event_loop_timer_start},
+        {"furi_event_loop_timer_stop", &FuriService::timer_stop},
+        {"furi_event_loop_timer_restart", &FuriService::event_loop_timer_start},
+        {"furi_event_loop_timer_is_running", &FuriService::timer_is_running},
+        {"furi_message_queue_get_count", &FuriService::queue_get_count},
+        {"furi_message_queue_get_space", &FuriService::queue_get_count},
+        {"furi_string_reserve", &FuriService::string_reserve},
+        {"furi_record_exists", &FuriService::record_exists},
+        {"furi_log_set_level", &FuriService::log_set_level},
+        {"furi_log_get_level", &FuriService::log_set_level},
+        {"__furi_critical_enter", &FuriService::return_zero},
+        {"__furi_critical_exit", &FuriService::accept_noop},
+        {"furi_thread_get_current_id", &FuriService::pseudo_thread_id},
+        {"furi_thread_get_current", &FuriService::pseudo_thread_id},
+        {"furi_thread_get_appid", &FuriService::pseudo_thread_id},
+        {"furi_thread_set_signal_callback", &FuriService::accept_noop},
+        {"datetime_datetime_to_timestamp", &FuriService::datetime_to_timestamp},
+        {"locale_get_time_format", &FuriService::locale_enum},
+        {"locale_get_date_format", &FuriService::locale_enum},
+        {"locale_get_measurement_unit", &FuriService::locale_enum},
+        {"memmgr_heap_get_max_free_block", &FuriService::memmgr_get_free_heap},
+        {"memmgr_pool_get_free", &FuriService::memmgr_get_free_heap},
         {"furi_delay_ms", &FuriService::delay_ms},
         {"furi_delay_tick", &FuriService::delay_tick},
         {"furi_kernel_get_tick", &FuriService::kernel_get_tick},
@@ -572,6 +602,22 @@ std::optional<std::uint32_t> FuriService::try_satisfy_wait(
     case WaitReason::ViewDispatcherRun:
         if(timed_out) return status_timeout;
         return std::nullopt;
+
+    case WaitReason::EventFlag: {
+        auto object = handles_->get<EventFlagObject>(wait.object_handle);
+        if(object == nullptr) return status_timeout;
+        const bool wait_all = (object->wait_options & 0x2u) != 0;
+        const bool matched = wait_all
+            ? (object->flags & object->wait_mask) == object->wait_mask
+            : (object->flags & object->wait_mask) != 0;
+        if(matched) {
+            const std::uint32_t result = object->flags & object->wait_mask;
+            if((object->wait_options & 0x4u) == 0) object->flags &= ~object->wait_mask;
+            return result;
+        }
+        if(timed_out) return status_timeout;
+        return std::nullopt;
+    }
     }
     return std::nullopt;
 }
@@ -1557,12 +1603,26 @@ Result<void> FuriService::hal_gpio_init_simple(ApiInvocation& invocation) {
 }
 
 Result<void> FuriService::hal_gpio_write(ApiInvocation& invocation) {
+    auto pin = arg(invocation, 0);
+    auto level = arg(invocation, 1);
+    if(!pin || !level) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "gpio write args"));
+    }
+    if(peripherals_) {
+        peripherals_->gpio_write(invocation.memory(), pin.value(), level.value() != 0);
+    }
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
 
 Result<void> FuriService::hal_gpio_read(ApiInvocation& invocation) {
-    invocation.set_result_u32(0);
+    auto pin = arg(invocation, 0);
+    if(!pin) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "gpio read args"));
+    }
+    const std::uint32_t level =
+        peripherals_ ? peripherals_->gpio_read(invocation.memory(), pin.value()) : 0;
+    invocation.set_result_u32(level);
     return Result<void>::success();
 }
 
@@ -1786,6 +1846,196 @@ Result<void> FuriService::path_extract_basename(ApiInvocation& invocation) {
 
 Result<void> FuriService::path_extract_extension(ApiInvocation& invocation) {
     invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::event_flag_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<EventFlagObject>()));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::event_flag_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::event_flag_set(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto flags = arg(invocation, 1);
+    if(!handle || !flags) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "event flag set args"));
+    auto object = handles_->get<EventFlagObject>(handle.value());
+    if(object == nullptr) {
+        invocation.set_result_u32(static_cast<std::uint32_t>(-4));
+        return Result<void>::success();
+    }
+    object->flags |= flags.value();
+    invocation.set_result_u32(object->flags);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::event_flag_get(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto object = handles_->get<EventFlagObject>(handle.value());
+    invocation.set_result_u32(object != nullptr ? object->flags : static_cast<std::uint32_t>(-4));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::event_flag_clear(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto flags = arg(invocation, 1);
+    if(!handle || !flags) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "event flag clear args"));
+    auto object = handles_->get<EventFlagObject>(handle.value());
+    if(object == nullptr) {
+        invocation.set_result_u32(static_cast<std::uint32_t>(-4));
+        return Result<void>::success();
+    }
+    object->flags &= ~flags.value();
+    invocation.set_result_u32(object->flags);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::event_flag_wait(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto flags = arg(invocation, 1);
+    auto options = arg(invocation, 2);
+    auto timeout = arg(invocation, 3);
+    if(!handle || !flags || !options || !timeout) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "event flag wait args"));
+    }
+    auto object = handles_->get<EventFlagObject>(handle.value());
+    if(object == nullptr) {
+        invocation.set_result_u32(static_cast<std::uint32_t>(-4));
+        return Result<void>::success();
+    }
+    const bool wait_all = (options.value() & 0x2u) != 0;
+    const bool matched = wait_all
+        ? (object->flags & flags.value()) == flags.value()
+        : (object->flags & flags.value()) != 0;
+    if(matched) {
+        const std::uint32_t result = object->flags & flags.value();
+        if((options.value() & 0x4u) == 0) object->flags &= ~flags.value(); // FuriFlagNoClear
+        invocation.set_result_u32(result);
+        return Result<void>::success();
+    }
+    if(timeout.value() == 0) {
+        invocation.set_result_u32(status_timeout);
+        return Result<void>::success();
+    }
+    object->wait_mask = flags.value();
+    object->wait_options = options.value();
+    WaitDescriptor wait;
+    wait.reason = WaitReason::EventFlag;
+    wait.object_handle = handle.value();
+    if(timeout.value() != 0xffffffffu) wait.wake_tick = current_tick_ + timeout.value();
+    invocation.request_block(wait, status_timeout);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::event_loop_timer_alloc(ApiInvocation& invocation) {
+    // furi_event_loop_timer_alloc(loop, callback, type, period_ticks, context):
+    // modelled on the shared timer object; period is stored for start().
+    auto callback = arg(invocation, 1);
+    auto type = arg(invocation, 2);
+    auto period = arg(invocation, 3);
+    auto context = arg(invocation, 4);
+    if(!callback || !type || !period || !context) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "event loop timer args"));
+    }
+    auto object = std::make_shared<TimerObject>();
+    object->callback = callback.value();
+    object->type = type.value();
+    object->context = context.value();
+    object->ticks = period.value();
+    invocation.set_result_u32(handles_->insert(object));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::event_loop_timer_start(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto timer = handles_->get<TimerObject>(handle.value());
+    if(timer == nullptr) return invalid_timer();
+    timer->expire_tick = current_tick_ + timer->ticks;
+    timer->running = true;
+    invocation.set_result_u32(status_ok);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::queue_get_count(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto queue = handles_->get<MessageQueueObject>(handle.value());
+    if(queue == nullptr) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const bool space = std::string(invocation.placement().name).find("space") != std::string::npos;
+    invocation.set_result_u32(static_cast<std::uint32_t>(
+        space ? queue->capacity - queue->messages.size() : queue->messages.size()));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::string_reserve(ApiInvocation& invocation) {
+    // Host strings grow implicitly; reserve is a capacity hint only.
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::record_exists(ApiInvocation& invocation) {
+    auto name_ptr = arg(invocation, 0);
+    if(!name_ptr || name_ptr.value() == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto name = read_guest_cstring(invocation.memory(), GuestPtr{name_ptr.value()});
+    // The emulator provides every standard firmware record.
+    invocation.set_result_u32(name ? 1u : 0u);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::log_set_level(ApiInvocation& invocation) {
+    auto level = arg(invocation, 0);
+    if(std::string(invocation.placement().name) == "furi_log_get_level") {
+        invocation.set_result_u32(log_level_);
+    } else {
+        log_level_ = level ? level.value() : 0;
+        invocation.set_result_u32(0);
+    }
+    return Result<void>::success();
+}
+
+Result<void> FuriService::datetime_to_timestamp(ApiInvocation& invocation) {
+    // DateTime layout: uint8 hour/min/sec, pad, uint16 year, uint8 month/day/weekday.
+    auto ptr = arg(invocation, 0);
+    if(!ptr) return Result<void>::failure(ptr.error());
+    auto raw = invocation.memory().read(GuestPtr{ptr.value()}, 12);
+    if(!raw) return Result<void>::failure(raw.error());
+    const auto* b = raw.value().data();
+    std::tm tm{};
+    tm.tm_hour = static_cast<int>(b[0]);
+    tm.tm_min = static_cast<int>(b[1]);
+    tm.tm_sec = static_cast<int>(b[2]);
+    tm.tm_year = static_cast<int>(b[5]) * 256 + static_cast<int>(b[4]) - 1900;
+    tm.tm_mon = static_cast<int>(b[6]) - 1;
+    tm.tm_mday = static_cast<int>(b[7]);
+    invocation.set_result_u32(static_cast<std::uint32_t>(std::mktime(&tm)));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::locale_enum(ApiInvocation& invocation) {
+    // Default regional settings: 24h clock, dmy dates, metric units.
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::pseudo_thread_id(ApiInvocation& invocation) {
+    // Cooperative scheduler: the calling context's identity is not observable
+    // through a pointer, so a stable pseudo id distinguishes "some thread".
+    invocation.set_result_u32(0x10000001u);
     return Result<void>::success();
 }
 

@@ -1,0 +1,104 @@
+"""Behavioral corpus scan: run every fap headless and classify the outcome.
+
+Import-level loadability is not compatibility (AGENTS.md 4.5.3). This runs
+each app through the CLI for a few seconds of virtual time with an "ok"
+tap, then records: exit status, runtime error, framebuffer ink, and which
+stubbed imports were actually reached.
+
+    python3 tools/corpus_behavior.py <corpus-root> [--cli build/unicorn/narval]
+        [--slices 300] [--jobs 8] [--json out.json] [--filter Games]
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+
+def ink_of(pbm: Path) -> int:
+    try:
+        data = pbm.read_bytes()
+    except OSError:
+        return -1
+    body = data.split(b"\n", 2)[-1]
+    return sum(bin(byte).count("1") for byte in body)
+
+
+def run_one(cli: str, fap: Path, slices: int) -> dict:
+    with tempfile.TemporaryDirectory() as tmp:
+        pbm = Path(tmp) / "fb.pbm"
+        env = dict(os.environ)
+        env.update({
+            "NARVAL_SLICES": str(slices),
+            "NARVAL_FB_OUT": str(pbm),
+            "NARVAL_TRACE_STUBS": "1",
+            "NARVAL_INPUT_SCRIPT": "100:ok",
+        })
+        try:
+            proc = subprocess.run([cli, "run", str(fap)], env=env, capture_output=True, text=True, timeout=120)
+            out, err, code = proc.stdout, proc.stderr, proc.returncode
+        except subprocess.TimeoutExpired:
+            return {"path": str(fap), "status": "timeout", "error": "", "ink": -1, "stubs": []}
+        stubs = sorted(set(re.findall(r"^\[stub\] (\S+)", err, re.M)))
+        error = ""
+        for line in (err + out).splitlines():
+            if line.startswith(("runtime error:", "load error:", "cpu error:", "error:")):
+                error = line
+                break
+        if code == 4:
+            status = "load_error"
+        elif code != 0 or error:
+            status = "crash"
+        elif "finished" in out:
+            status = "exited"
+        else:
+            status = "running"
+        ink = ink_of(pbm)
+        if status == "running" and ink == 0:
+            status = "blank"
+        return {"path": str(fap), "status": status, "error": error, "ink": ink, "stubs": stubs}
+
+
+def normalize(error: str) -> str:
+    error = re.sub(r"0x[0-9a-fA-F]+|\b[0-9a-f]{8}\b", "<addr>", error)
+    return re.sub(r"while running \S+", "while running <work>", error)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("root", type=Path)
+    parser.add_argument("--cli", default="build/unicorn/narval")
+    parser.add_argument("--slices", type=int, default=300)
+    parser.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
+    parser.add_argument("--json", type=Path)
+    parser.add_argument("--filter", default="")
+    args = parser.parse_args()
+
+    faps = sorted(p for p in args.root.rglob("*.fap") if args.filter in str(p))
+    with ThreadPoolExecutor(args.jobs) as pool:
+        results = list(pool.map(lambda f: run_one(args.cli, f, args.slices), faps))
+
+    statuses = Counter(r["status"] for r in results)
+    errors = Counter(normalize(r["error"]) for r in results if r["status"] == "crash")
+    stub_hits = Counter(s for r in results for s in r["stubs"])
+    print(f"apps: {len(results)}")
+    for status, count in statuses.most_common():
+        print(f"  {status:<11} {count}")
+    print("\ncrash signatures:")
+    for error, count in errors.most_common(25):
+        print(f"  {count:4}  {error}")
+    print("\nstubbed imports reached at runtime (apps):")
+    for name, count in stub_hits.most_common(60):
+        print(f"  {count:4}  {name}")
+    if args.json:
+        args.json.write_text(json.dumps(results, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

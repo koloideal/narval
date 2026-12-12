@@ -1,5 +1,8 @@
 #include <narval/api/api_dispatcher.h>
 
+#include <cstdio>
+#include <cstdlib>
+
 namespace narval {
 
 Result<void> ApiDispatcher::register_handler(std::string name, ApiHandler handler) {
@@ -69,6 +72,10 @@ Result<ApiDispatchOutcome> ApiDispatcher::dispatch(
     if(handler != handlers_.end()) {
         result = handler->second(invocation);
     } else if(fallback_) {
+        // Compatibility measurement: which unimplemented imports a run
+        // actually reaches, as opposed to merely importing.
+        static const bool trace_stubs = std::getenv("NARVAL_TRACE_STUBS") != nullptr;
+        if(trace_stubs) std::fprintf(stderr, "[stub] %s\n", placement->name.c_str());
         result = fallback_(invocation);
     } else {
         result = Result<void>::failure(Error::make(

@@ -6,22 +6,23 @@
 #include <narval/domain/error.h>
 #include <narval/memory/guest_memory.h>
 #include <narval/domain/input_types.h>
+#include <narval/services/peripheral_service.h>
 
 namespace narval {
 
 class InputHardwareService {
 public:
-    static constexpr GuestPtr virtual_gpio_base{0x68000000};
-    static constexpr std::size_t virtual_gpio_size = 4096;
-
-    Result<void> prepare(GuestMemory& memory, const LoadedFapImage& image);
-    Result<void> set_button(GuestMemory& memory, InputKey key, bool pressed) const;
+    Result<void> prepare(
+        GuestMemory& memory,
+        const LoadedFapImage& image,
+        PeripheralService& peripherals);
+    Result<void> set_button(PeripheralService& peripherals, InputKey key, bool pressed) const;
 
 private:
     struct ButtonDefinition {
         InputKey key;
         const char* symbol;
-        std::uint32_t bank_offset;
+        std::uint32_t port_base;
         std::uint16_t pin_mask;
         bool inverted;
     };

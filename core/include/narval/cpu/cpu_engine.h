@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <narval/cpu/cpu_context.h>
+#include <narval/cpu/mmio_device.h>
 #include <narval/domain/error.h>
 #include <narval/domain/guest_ptr.h>
 #include <cstddef>
@@ -40,6 +41,15 @@ public:
     virtual Result<CpuContext> capture() const = 0;
     virtual Result<RunOutcome> run_slice(RunBudget budget) = 0;
     virtual Result<void> set_api_thunk_region(GuestPtr base, std::size_t size) = 0;
+    // Attach an MMIO device to a guest window; accesses inside it are served by
+    // the device callbacks rather than RAM. Optional engine capability.
+    virtual Result<void> map_mmio(GuestPtr base, std::size_t size, MmioDevice& device) {
+        (void)base;
+        (void)size;
+        (void)device;
+        return Result<void>::failure(
+            Error::make(ErrorCode::Unsupported, "engine does not support MMIO windows"));
+    }
 };
 
 const char* to_string(RunStopReason reason);

@@ -55,6 +55,7 @@ add_library(narval_core
     core/src/services/furi_service.cpp
     core/src/services/gui_service.cpp
     core/src/services/input_hardware_service.cpp
+    core/src/services/peripheral_service.cpp
     core/src/services/libc_service.cpp
     core/src/services/guest_printf.cpp
     core/src/services/storage_service.cpp

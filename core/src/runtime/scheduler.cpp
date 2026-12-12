@@ -46,6 +46,12 @@ const char* to_string(WaitReason reason) {
         return "thread-join";
     case WaitReason::ViewDispatcherRun:
         return "view-dispatcher-run";
+    case WaitReason::StreamReceive:
+        return "stream-receive";
+    case WaitReason::FileBrowserPick:
+        return "file-browser-pick";
+    case WaitReason::EventFlag:
+        return "event-flag";
     }
     return "unknown";
 }

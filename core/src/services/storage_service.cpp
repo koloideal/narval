@@ -69,6 +69,10 @@ Result<void> StorageService::register_handlers(ApiDispatcher& dispatcher) {
         {"storage_common_exists", &StorageService::common_exists},
         {"storage_common_copy", &StorageService::common_copy},
         {"storage_common_resolve_path_and_ensure_app_directory", &StorageService::common_resolve_app_directory},
+        {"storage_common_migrate", &StorageService::storage_return_ok},
+        {"storage_sd_status", &StorageService::storage_return_ok},
+        {"storage_sd_info", &StorageService::storage_return_ok},
+        {"storage_sd_format_card", &StorageService::storage_return_ok},
         {"stream_free", &StorageService::stream_free},
         {"stream_clean", &StorageService::stream_clean},
         {"stream_eof", &StorageService::stream_eof},
@@ -93,9 +97,13 @@ Result<void> StorageService::register_handlers(ApiDispatcher& dispatcher) {
         {"storage_error_get_desc", &StorageService::error_get_desc},
         {"flipper_format_file_alloc", &StorageService::flipper_format_file_alloc},
         {"flipper_format_alloc", &StorageService::flipper_format_file_alloc},
+        {"flipper_format_buffered_file_alloc", &StorageService::flipper_format_file_alloc},
+        {"flipper_format_string_alloc", &StorageService::flipper_format_string_alloc},
         {"flipper_format_free", &StorageService::flipper_format_free},
         {"flipper_format_file_open_existing", &StorageService::flipper_format_file_open_existing},
+        {"flipper_format_buffered_file_open_existing", &StorageService::flipper_format_file_open_existing},
         {"flipper_format_file_open_always", &StorageService::flipper_format_file_open_always},
+        {"flipper_format_file_open_new", &StorageService::flipper_format_file_open_always},
         {"flipper_format_file_close", &StorageService::flipper_format_file_close},
         {"flipper_format_read_header", &StorageService::flipper_format_read_header},
         {"flipper_format_write_header_cstr", &StorageService::flipper_format_write_header_cstr},
@@ -643,11 +651,33 @@ Result<void> StorageService::flipper_format_file_alloc(ApiInvocation& invocation
     return Result<void>::success();
 }
 
+Result<void> StorageService::flipper_format_string_alloc(ApiInvocation& invocation) {
+    auto string_handle = arg(invocation, 0);
+    if(!string_handle) return Result<void>::failure(string_handle.error());
+    auto format = std::make_shared<FlipperFormatObject>();
+    format->string_handle = string_handle.value();
+    if(string_reader_) {
+        auto content = string_reader_(string_handle.value(), invocation.memory());
+        format->lines = split_lines(content);
+    }
+    invocation.set_result_u32(handles_->insert(format));
+    return Result<void>::success();
+}
+
+Result<void> StorageService::storage_return_ok(ApiInvocation& invocation) {
+    // FS_Error FSE_OK — sd migration/status/info queries succeed trivially
+    // against the host-backed virtual card.
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
 Result<void> StorageService::flipper_format_free(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
     auto format = handles_->get<FlipperFormatObject>(handle.value());
-    if(format && format->writable && format->dirty && !format->path.empty()) {
+    if(format && format->string_handle != 0 && string_writer_) {
+        string_writer_(format->string_handle, join_lines(format->lines), invocation.memory());
+    } else if(format && format->writable && format->dirty && !format->path.empty()) {
         auto resolved = vfs_->resolve(format->path);
         if(resolved) {
             std::ofstream out(resolved.value(), std::ios::binary | std::ios::trunc);
