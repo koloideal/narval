@@ -305,14 +305,16 @@ saved r4 → "invalid view dispatcher" на невинном вызове). Layo
 цикл уходит в 4G итераций и читает за границу backing. COUNT=1 с одной зануленной записью
 (sentinel) корректно завершает оба варианта итерации.
 
-### 4.4.2 Dirty-memory semantics (подтверждено dcf77_clock_spoof)
+### 4.4.2 Точные C-layout'ы с padding (подтверждено dcf77_clock_spoof)
 
-Heap и stacks НЕ зануляются: GuestHeap::create и runtime_session заполняют регионы 0xCD.
-На устройстве RAM всегда грязная — приложения, работающие на железе, уже терпимы к мусору в
-uninit slack. Занулённая память — нереалистичная роскошь, создающая краши, которых на железе нет:
-dcf77 читает ldrb за границей 8-байтного DateTime (`[struct+8]`, куда `update_offset_datetime`
-копирует u16 из хвоста stack-буфера) и индексирует таблицу имён дней `(byte-1) % 7` — при byte=0
-получается -1 и чтение `WEEKDAYS[-1]`. Любой ненулевой байт даёт валидный индекс 0..6.
+Структуры материализуются под **C-ABI с alignment-паддингом**, не packed-интуицией:
+firmware `DateTime` = `{u8 h,m,s,day,month; pad@5; u16 year@6; u8 weekday@8}` — 10 байт,
+год выровнен на +6, weekday на +8 (dcf77 индексировал `WEEKDAYS[(weekday-1)%7]` — при
+packed-записи year@5/weekday@7 читал ноль → `WEEKDAYS[-1]` → garbage `%s` → fault).
+Эксперимент с заполнением heap/stack маркером 0xCD («dirty RAM») дал 43 регрессии и был
+откачен: приложения валидно читают и занулённые slack-поля, а 0xCD попадает в length/flags
+поля структур сильно чаще, чем помогает. Правило: сначала точный layout из .h (включая
+alignment), грязная память — только при прямом доказательстве необходимости.
 
 Смежное правило для dispatch-таблиц: НЕЛЬЗЯ привязывать handler с out-параметром к имени функции
 с другой сигнатурой «для заполнения таблицы». `furi_hal_spi_release` был привязан к
@@ -320,6 +322,27 @@ dcf77 читает ldrb за границей 8-байтного DateTime (`[str
 в r1 гостя. Вызов `spi_release` попал на r1 = указатель в кадр caller'а и затёр saved r4 —
 corruption, невидимая watchpoint'ам записи (запись шла через host handler напрямую). Void-функции —
 `accept_noop`/`return_zero`/`return_one`, не чужой handler.
+
+Дополнительные подтверждённые контракты (BT/USB batch):
+- `bt_profile_start` → `FuriHalBleProfileBase*`: поле +0 = `config` = **указатель на шаблон**
+  (аргумент), не `template[0]` — `furi_hal_bt_check_profile_type` инлайнится приложениями и
+  сравнивает `profile->config == template`. Поля +4..+0x1c — указатели на writable буферы:
+  `BleProfileHid` (kb/mouse/consumer_report, svc) дереференсится инлайнированными
+  `ble_profile_hid_*` (в api_symbols помечены `-`, т.е. не экспортируются — приложения
+  встраивают доступ к полям).
+- `furi_hal_usb_set_config(FuriHalUsbInterface* new_if, void* ctx)`: arg1 — ctx, НЕ
+  out-pointer. Firmware вызывает `new_if->init(&udev, new_if, ctx)` **синхронно** до возврата
+  (api_lock). Воспроизведено: request_block на внутреннем EventFlagObject + finish-хук work
+  item'а. `udev[0]` = usbd_driver* — таблица fn-ptr'ов, которую init-колбэк хвостово вызывает
+  (`bx [drv+8]`): все слоты = synthetic no-op thunk.
+- `struct ViewPort` подтверждённый layout: `+0x10 draw_cb, +0x14 draw_ctx, +0x18 input_cb,
+  +0x1c input_ctx` (приложения читают сохранённые колбэки по этим офсетам и chain'ятся;
+  +0x14/+0x1c = dispatcher ptr как context).
+- `widget_add_button_element`'s `ButtonCallback(GuiButtonType, InputType, void* context)` —
+  context в **r2**, не r0.
+- Bool-пробы оборудования (`furi_hal_i2c_is_device_ready`, `furi_hal_spi_bus_trx` и т.п.) —
+  `return_one`: приложения furi_crash на «устройство не отвечает», а пустой backend обязан
+  отвечать «устройство есть».
 
 ### 4.5 Storage
 

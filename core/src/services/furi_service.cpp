@@ -139,7 +139,7 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_hal_spi_acquire", &FuriService::accept_noop},
         {"furi_hal_spi_release", &FuriService::accept_noop},
         {"bt_profile_restore_default", &FuriService::return_one},
-        {"bt_profile_start", &FuriService::generic_alloc},
+        {"bt_profile_start", &FuriService::bt_profile_start},
         {"bt_disconnect", &FuriService::accept_noop},
         {"furi_hal_power_suppress_charge_enter", &FuriService::accept_noop},
         {"furi_hal_power_suppress_charge_exit", &FuriService::accept_noop},
@@ -264,6 +264,12 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         });
         if(!registered) return registered;
     }
+    // Synthetic thunk for materialized usbd_device driver tables:
+    // interface->init() callbacks tail-call dev->driver->fn (field reads from
+    // firmware-internal structs), so the slot must be a guest-executable
+    // address that routes back to a harmless host handler.
+    usb_noop_thunk_ = dispatcher.register_synthetic_thunk(
+        "usb_driver_noop", [this](ApiInvocation& i) { return accept_noop(i); }).value;
     return Result<void>::success();
 }
 
@@ -2076,17 +2082,61 @@ Result<void> FuriService::expansion_control(ApiInvocation& invocation) {
 
 
 Result<void> FuriService::hal_usb_set_config(ApiInvocation& invocation) {
-    // Firmware semantics: returns false only when usb is locked or args are
-    // invalid. With an empty backend the config swap always "succeeds";
-    // remember the interface so get_config reports it back.
+    // Firmware signature: furi_hal_usb_set_config(FuriHalUsbInterface* new_if,
+    // void* ctx) — arg1 is the app context, NOT an out-pointer (writing it
+    // corrupts caller state). usb_process_mode_start() invokes
+    // interface->init(&udev, interface, ctx): struct FuriHalUsbInterface has
+    // the init function pointer at +0x00. With an empty backend the config
+    // swap always "succeeds"; remember the interface for get_config and run
+    // the guest init callback so apps store their interface instance.
     auto new_mode = arg(invocation, 0);
-    auto old_mode_out = arg(invocation, 1);
-    if(old_mode_out && old_mode_out.value() != 0) {
-        auto bytes = std::array<std::byte, 4>{};
-        std::memcpy(bytes.data(), &usb_current_config_, 4);
-        (void)invocation.memory().write(GuestPtr{old_mode_out.value()}, bytes);
-    }
+    auto ctx = arg(invocation, 1);
     usb_current_config_ = new_mode ? new_mode.value() : 0;
+    if(new_mode && new_mode.value() != 0) {
+        auto init_ptr = invocation.memory().read_u32(GuestPtr{new_mode.value()});
+        if(init_ptr && init_ptr.value() != 0) {
+            std::uint32_t udev_ptr = 0;
+            // usbd_device[0] is a usbd_driver* whose slots are function
+            // pointers the init callback tail-calls (e.g. ldr r3,[dev];
+            // ldr r3,[r3,#8]; bx r3). Materialize a small driver table filled
+            // with the no-op thunk so every slot is guest-callable.
+            auto udev = heap_->allocate(0x80, 4);
+            auto drv = heap_->allocate(0x40, 4);
+            if(udev && drv) {
+                udev_ptr = udev.value().value;
+                std::vector<std::byte> udev_body(0x80, std::byte{0});
+                std::vector<std::byte> drv_body(0x40, std::byte{0});
+                const auto w32 = [](std::vector<std::byte>& b, std::size_t off, std::uint32_t v) {
+                    for(int i = 0; i < 4; ++i) b[off + i] = static_cast<std::byte>((v >> (8u * i)) & 0xffu);
+                };
+                w32(udev_body, 0, drv.value().value);
+                for(std::size_t off = 0; off < 0x40; off += 4) w32(drv_body, off, usb_noop_thunk_);
+                (void)invocation.memory().write(udev.value(), udev_body);
+                (void)invocation.memory().write(drv.value(), drv_body);
+            }
+            // Firmware blocks the caller on an api_lock until the usb thread
+            // has run init — apps rely on their interface object being live
+            // right after set_config returns (ccid_test stores callbacks into
+            // it immediately). Reproduce the ordering: suspend the calling
+            // context on an internal event flag raised by the item's finish
+            // hook.
+            auto flag = std::make_shared<EventFlagObject>();
+            flag->wait_mask = 1;
+            const auto flag_handle = handles_->insert(flag);
+            GuestWorkItem item;
+            item.function = GuestPtr{init_ptr.value()};
+            item.args = {udev_ptr, new_mode.value(), ctx ? ctx.value() : 0, 0};
+            item.arg_count = 3;
+            item.debug_name = "usb-if-init";
+            item.finish = [flag](GuestMemory&) { flag->flags |= 1u; };
+            work_queue_->push(std::move(item));
+            WaitDescriptor wait;
+            wait.reason = WaitReason::EventFlag;
+            wait.object_handle = flag_handle;
+            invocation.request_block(wait, 1);
+            return Result<void>::success();
+        }
+    }
     invocation.set_result_u32(1);
     return Result<void>::success();
 }
@@ -2528,6 +2578,42 @@ Result<void> FuriService::pseudo_thread_id(ApiInvocation& invocation) {
     // Cooperative scheduler: the calling context's identity is not observable
     // through a pointer, so a stable pseudo id distinguishes "some thread".
     invocation.set_result_u32(0x10000001u);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bt_profile_start(ApiInvocation& invocation) {
+    // Returns FuriHalBleProfileBase* — apps furi_check it and deref fields, so
+    // it must be real guest memory, not a handle. The base struct's field 0 is
+    // `config`: a pointer back to the FuriHalBleProfileTemplate the caller
+    // passed — furi_hal_bt_check_profile_type (inlined by apps) verifies
+    // profile->config == template, so store the template pointer itself.
+    auto template_ptr = arg(invocation, 1);
+    auto allocation = heap_->allocate(0x40, 4);
+    if(!allocation) return Result<void>::failure(allocation.error());
+    std::vector<std::byte> body(0x40, std::byte{0});
+    if(template_ptr && template_ptr.value() != 0) {
+        const auto tp = template_ptr.value();
+        body[0] = static_cast<std::byte>(tp & 0xff);
+        body[1] = static_cast<std::byte>((tp >> 8) & 0xff);
+        body[2] = static_cast<std::byte>((tp >> 16) & 0xff);
+        body[3] = static_cast<std::byte>((tp >> 24) & 0xff);
+    }
+    // Apps inline BleProfileHid/BleProfileSerial field access (report buffers,
+    // service pointers) — give every pointer field a writable guest buffer so
+    // reads/writes land in real memory instead of dereferencing zero.
+    const std::vector<std::byte> zeros(0x40, std::byte{0});
+    for(std::size_t field = 4; field < 0x20; field += 4) {
+        auto sub = heap_->allocate(0x40, 4);
+        if(!sub) break;
+        (void)invocation.memory().write(sub.value(), zeros);
+        const auto sp = sub.value().value;
+        body[field + 0] = static_cast<std::byte>(sp & 0xff);
+        body[field + 1] = static_cast<std::byte>((sp >> 8) & 0xff);
+        body[field + 2] = static_cast<std::byte>((sp >> 16) & 0xff);
+        body[field + 3] = static_cast<std::byte>((sp >> 24) & 0xff);
+    }
+    (void)invocation.memory().write(allocation.value(), body);
+    invocation.set_result_u32(allocation.value().value);
     return Result<void>::success();
 }
 

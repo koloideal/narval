@@ -1954,11 +1954,12 @@ Result<void> GuiService::view_dispatcher_alloc(ApiInvocation& invocation) {
     const std::uint32_t handle = handles_->insert(object);
     // Firmware-internal apps dereference struct ViewDispatcher directly:
     //   +0x04 event_loop, +0x10 gui, +0x14 view_port
-    // and struct ViewPort inside it:
-    //   +0x10 draw_callback, +0x18 draw_ctx, +0x1c input_callback, +0x20 input_ctx
-    // (esubghz_chat hooks the dispatcher viewport exactly this way). Structs
-    // are materialized in guest memory with synthetic-thunk callbacks so a
-    // saved-and-chained callback lands back in host dispatch.
+    // and struct ViewPort inside it (offsets verified against guest reads in
+    // esubghz_chat: ldr [vp,#0x10] draw_cb, ldr [vp,#0x18] input_cb — matching
+    // {gui,mutex,is_enabled,orientation:u32,...} packing):
+    //   +0x10 draw_callback, +0x14 draw_ctx, +0x18 input_callback, +0x1c input_ctx
+    // Structs are materialized in guest memory with synthetic-thunk callbacks
+    // so a saved-and-chained callback lands back in host dispatch.
     auto dp = heap_->allocate(0x40, 4);
     auto vp = heap_->allocate(0x28, 4);
     auto gui = heap_->allocate(0x10, 4);
@@ -1982,12 +1983,11 @@ Result<void> GuiService::view_dispatcher_alloc(ApiInvocation& invocation) {
     put(object->struct_ptr + 0x14, object->view_port_ptr);
     const std::uint32_t v = object->view_port_ptr;
     put(v + 0x00, gui.value().value);
-    put(v + 0x08, 1); // is_enabled + orientation pad word
+    put(v + 0x08, 1); // is_enabled
     put(v + 0x10, dispatcher_draw_thunk_);
-    put(v + 0x14, dispatcher_draw_thunk_);
-    put(v + 0x18, object->struct_ptr);
-    put(v + 0x1c, dispatcher_input_thunk_);
-    put(v + 0x20, object->struct_ptr);
+    put(v + 0x14, object->struct_ptr); // draw ctx = dispatcher
+    put(v + 0x18, dispatcher_input_thunk_);
+    put(v + 0x1c, object->struct_ptr); // input ctx = dispatcher
     invocation.set_result_u32(object->struct_ptr);
     return Result<void>::success();
 }
@@ -3248,10 +3248,11 @@ bool GuiService::handle_widget_input_host(WidgetObject& widget, InputKey key, In
             (element.aux == 1 && key == InputKey::Right) ||
             (element.aux == 2 && key == InputKey::Ok);
         if(!matches) continue;
+        // ButtonCallback(GuiButtonType result, InputType type, void* context).
         GuestWorkItem work;
         work.function = GuestPtr{element.callback};
-        work.args = {element.context, 0, 0, 0};
-        work.arg_count = 1;
+        work.args = {element.aux, static_cast<std::uint32_t>(type), element.context, 0};
+        work.arg_count = 3;
         work.debug_name = "widget-button";
         work_queue_->push(std::move(work));
         return true;

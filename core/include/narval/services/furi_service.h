@@ -159,6 +159,7 @@ private:
     // Currently installed usb interface (furi_hal_usb_set_config/get_config
     // on the empty backend echo each other).
     std::uint32_t usb_current_config_ = 0;
+    std::uint32_t usb_noop_thunk_ = 0;
     // Materialized `struct Bt` record ptr — firmware-internal settings apps
     // dereference bt->message_queue at +0x18 for request/response RPC.
     std::uint32_t bt_record_ptr_ = 0;
@@ -332,6 +333,7 @@ private:
     Result<void> record_create(ApiInvocation& invocation);
     Result<void> record_destroy(ApiInvocation& invocation);
     Result<void> generic_alloc(ApiInvocation& invocation);
+    Result<void> bt_profile_start(ApiInvocation& invocation);
     Result<void> generic_free(ApiInvocation& invocation);
     Result<void> generic_value(ApiInvocation& invocation);
     Result<void> power_get_pubsub(ApiInvocation& invocation);
