@@ -138,6 +138,8 @@ private:
     Result<void> string_alloc_set(ApiInvocation& invocation);
     Result<void> string_alloc_set_str(ApiInvocation& invocation);
     Result<void> string_alloc_printf(ApiInvocation& invocation);
+    Result<void> string_alloc_vprintf(ApiInvocation& invocation);
+    Result<void> string_alloc_printf_common(ApiInvocation& invocation, bool va_list_form);
     Result<void> string_set(ApiInvocation& invocation);
     Result<void> string_set_str(ApiInvocation& invocation);
     Result<void> string_push_back(ApiInvocation& invocation);
@@ -145,7 +147,11 @@ private:
     Result<void> string_cat_str(ApiInvocation& invocation);
     Result<void> string_cat_char(ApiInvocation& invocation);
     Result<void> string_cat_printf(ApiInvocation& invocation);
+    Result<void> string_cat_vprintf(ApiInvocation& invocation);
+    Result<void> string_cat_printf_common(ApiInvocation& invocation, bool va_list_form);
     Result<void> string_printf(ApiInvocation& invocation);
+    Result<void> string_vprintf(ApiInvocation& invocation);
+    Result<void> string_printf_common(ApiInvocation& invocation, bool va_list_form);
     Result<void> string_get_cstr(ApiInvocation& invocation);
     Result<void> string_size(ApiInvocation& invocation);
     Result<void> string_empty(ApiInvocation& invocation);

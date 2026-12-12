@@ -42,6 +42,8 @@ private:
     Result<void> abs(ApiInvocation& invocation);
     Result<void> rand(ApiInvocation& invocation);
     Result<void> snprintf(ApiInvocation& invocation);
+    Result<void> vsnprintf(ApiInvocation& invocation);
+    Result<void> snprintf_common(ApiInvocation& invocation, bool va_list_form);
 
     GuestHeap* heap_;
     std::uint32_t errno_cell_ = 0;

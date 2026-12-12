@@ -53,7 +53,7 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_string_alloc_set", &FuriService::string_alloc_set},
         {"furi_string_alloc_set_str", &FuriService::string_alloc_set_str},
         {"furi_string_alloc_printf", &FuriService::string_alloc_printf},
-        {"furi_string_alloc_vprintf", &FuriService::string_alloc_printf},
+        {"furi_string_alloc_vprintf", &FuriService::string_alloc_vprintf},
         {"furi_string_set", &FuriService::string_set},
         {"furi_string_set_str", &FuriService::string_set_str},
         {"furi_string_push_back", &FuriService::string_push_back},
@@ -65,9 +65,9 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_string_cat_str", &FuriService::string_cat_str},
         {"furi_string_cat_char", &FuriService::string_cat_char},
         {"furi_string_cat_printf", &FuriService::string_cat_printf},
-        {"furi_string_cat_vprintf", &FuriService::string_cat_printf},
+        {"furi_string_cat_vprintf", &FuriService::string_cat_vprintf},
         {"furi_string_printf", &FuriService::string_printf},
-        {"furi_string_vprintf", &FuriService::string_printf},
+        {"furi_string_vprintf", &FuriService::string_vprintf},
         {"furi_string_get_cstr", &FuriService::string_get_cstr},
         {"furi_string_size", &FuriService::string_size},
         {"furi_string_empty", &FuriService::string_empty},
@@ -887,10 +887,31 @@ Result<void> FuriService::string_alloc_set_str(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+namespace {
+
+// printf and vprintf forms differ only in where the arguments live: after
+// the format in registers/stack, or behind a va_list pointer.
+Result<std::string> format_from(ApiInvocation& invocation, std::size_t format_index, bool va_list_form) {
+    auto format_ptr = invocation.arg32(format_index);
+    if(!format_ptr) return Result<std::string>::failure(format_ptr.error());
+    if(!va_list_form) return format_guest_printf(invocation, GuestPtr{format_ptr.value()}, format_index + 1);
+    auto va_list = invocation.arg32(format_index + 1);
+    if(!va_list) return Result<std::string>::failure(va_list.error());
+    return format_guest_vprintf(invocation, GuestPtr{format_ptr.value()}, GuestPtr{va_list.value()});
+}
+
+} // namespace
+
 Result<void> FuriService::string_alloc_printf(ApiInvocation& invocation) {
-    auto format_ptr = arg(invocation, 0);
-    if(!format_ptr) return Result<void>::failure(format_ptr.error());
-    auto formatted = format_guest_printf(invocation, GuestPtr{format_ptr.value()}, 1);
+    return string_alloc_printf_common(invocation, false);
+}
+
+Result<void> FuriService::string_alloc_vprintf(ApiInvocation& invocation) {
+    return string_alloc_printf_common(invocation, true);
+}
+
+Result<void> FuriService::string_alloc_printf_common(ApiInvocation& invocation, bool va_list_form) {
+    auto formatted = format_from(invocation, 0, va_list_form);
     if(!formatted) return Result<void>::failure(formatted.error());
     auto object = std::make_shared<StringObject>();
     const std::uint32_t handle = handles_->insert(object);
@@ -966,24 +987,36 @@ Result<void> FuriService::string_cat_char(ApiInvocation& invocation) {
 }
 
 Result<void> FuriService::string_cat_printf(ApiInvocation& invocation) {
+    return string_cat_printf_common(invocation, false);
+}
+
+Result<void> FuriService::string_cat_vprintf(ApiInvocation& invocation) {
+    return string_cat_printf_common(invocation, true);
+}
+
+Result<void> FuriService::string_cat_printf_common(ApiInvocation& invocation, bool va_list_form) {
     auto object = string_from(invocation);
     if(!object) return Result<void>::failure(object.error());
     const std::uint32_t handle = arg(invocation, 0).value();
     auto base = read_string_object(handle, invocation.memory());
     if(!base) return Result<void>::failure(base.error());
-    auto format_ptr = arg(invocation, 1);
-    if(!format_ptr) return Result<void>::failure(format_ptr.error());
-    auto formatted = format_guest_printf(invocation, GuestPtr{format_ptr.value()}, 2);
+    auto formatted = format_from(invocation, 1, va_list_form);
     if(!formatted) return Result<void>::failure(formatted.error());
     return write_string_object(handle, base.value() + formatted.value(), invocation.memory());
 }
 
 Result<void> FuriService::string_printf(ApiInvocation& invocation) {
+    return string_printf_common(invocation, false);
+}
+
+Result<void> FuriService::string_vprintf(ApiInvocation& invocation) {
+    return string_printf_common(invocation, true);
+}
+
+Result<void> FuriService::string_printf_common(ApiInvocation& invocation, bool va_list_form) {
     auto object = string_from(invocation);
     if(!object) return Result<void>::failure(object.error());
-    auto format_ptr = arg(invocation, 1);
-    if(!format_ptr) return Result<void>::failure(format_ptr.error());
-    auto formatted = format_guest_printf(invocation, GuestPtr{format_ptr.value()}, 2);
+    auto formatted = format_from(invocation, 1, va_list_form);
     if(!formatted) return Result<void>::failure(formatted.error());
     return write_string_object(arg(invocation, 0).value(), formatted.value(), invocation.memory());
 }

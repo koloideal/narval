@@ -415,7 +415,12 @@ int command_run(const std::string& path, bool trace) {
         }
         bool nfc_injected = false;
         std::uint64_t total_instructions = 0;
-        for(int slice = 0; slice < 60; ++slice) {
+        // NARVAL_SLICES=<n> extends the run past the default 60 slices
+        // (10 ms of virtual time each) for apps whose interesting state
+        // takes seconds to reach.
+        int slice_budget = 60;
+        if(const char* slices_env = std::getenv("NARVAL_SLICES")) slice_budget = std::max(1, std::atoi(slices_env));
+        for(int slice = 0; slice < slice_budget; ++slice) {
             for(const auto& event : input_script) {
                 if(event.slice != slice) continue;
                 auto injected = host->inject_input(event.key, event.type);

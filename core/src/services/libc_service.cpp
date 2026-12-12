@@ -41,7 +41,8 @@ Result<void> LibcService::register_handlers(ApiDispatcher& dispatcher) {
         {"strtol", &LibcService::strtol_impl},
         {"strtoul", &LibcService::strtol_impl},
         {"sscanf", &LibcService::sscanf_impl},
-        {"__wrap_vsnprintf", &LibcService::snprintf},
+        {"__wrap_vsnprintf", &LibcService::vsnprintf},
+        {"vsnprintf", &LibcService::vsnprintf},
         {"abort", &LibcService::abort_impl},
         {"strlcat", &LibcService::strlcat},
         {"strncpy", &LibcService::strncpy},
@@ -357,6 +358,14 @@ Result<void> LibcService::rand(ApiInvocation& invocation) {
 }
 
 Result<void> LibcService::snprintf(ApiInvocation& invocation) {
+    return snprintf_common(invocation, false);
+}
+
+Result<void> LibcService::vsnprintf(ApiInvocation& invocation) {
+    return snprintf_common(invocation, true);
+}
+
+Result<void> LibcService::snprintf_common(ApiInvocation& invocation, bool va_list_form) {
     auto dest = required_arg(invocation, 0);
     if(!dest) return Result<void>::failure(dest.error());
     auto capacity = required_arg(invocation, 1);
@@ -364,7 +373,9 @@ Result<void> LibcService::snprintf(ApiInvocation& invocation) {
     auto format = required_arg(invocation, 2);
     if(!format) return Result<void>::failure(format.error());
 
-    auto formatted = format_guest_printf(invocation, GuestPtr{format.value()}, 3);
+    auto formatted = va_list_form
+        ? format_guest_vprintf(invocation, GuestPtr{format.value()}, GuestPtr{required_arg(invocation, 3).value()})
+        : format_guest_printf(invocation, GuestPtr{format.value()}, 3);
     if(!formatted) return Result<void>::failure(formatted.error());
     if(capacity.value() != 0) {
         auto written = write_guest_cstring(

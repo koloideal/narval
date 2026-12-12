@@ -443,8 +443,12 @@ Result<void> StorageService::common_stat(ApiInvocation& invocation) {
     info[0] = static_cast<std::byte>(is_directory ? 1 : 0);
     const std::uint64_t size64 = error ? 0 : static_cast<std::uint64_t>(size);
     for(int i = 0; i < 8; ++i) info[8 + i] = static_cast<std::byte>((size64 >> (i * 8)) & 0xffu);
-    auto written = invocation.memory().write(GuestPtr{fileinfo_ptr.value()}, info);
-    if(!written) return written;
+    // fileinfo is optional in firmware: storage_common_stat(path, NULL) is
+    // the idiomatic existence check.
+    if(fileinfo_ptr.value() != 0) {
+        auto written = invocation.memory().write(GuestPtr{fileinfo_ptr.value()}, info);
+        if(!written) return written;
+    }
     invocation.set_result_u32(fse_ok);
     return Result<void>::success();
 }
