@@ -177,6 +177,7 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_message_queue_get_count", &FuriService::queue_get_count},
         {"furi_message_queue_get_space", &FuriService::queue_get_count},
         {"furi_string_reserve", &FuriService::string_reserve},
+        {"furi_string_replace_all_str", &FuriService::string_replace_all_str},
         {"furi_record_exists", &FuriService::record_exists},
         {"furi_log_set_level", &FuriService::log_set_level},
         {"furi_log_get_level", &FuriService::log_set_level},
@@ -989,6 +990,37 @@ Result<void> FuriService::string_set_str(ApiInvocation& invocation) {
         text = std::move(read.value());
     }
     return write_string_object(arg(invocation, 0).value(), text, invocation.memory());
+}
+
+Result<void> FuriService::string_replace_all_str(ApiInvocation& invocation) {
+    // void furi_string_replace_all_str(FuriString*, const char* needle, const char* replacement)
+    auto handle = arg(invocation, 0);
+    auto needle_ptr = arg(invocation, 1);
+    auto repl_ptr = arg(invocation, 2);
+    if(!handle || !needle_ptr || !repl_ptr) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "replace_all args"));
+    }
+    auto text = read_string_object(handle.value(), invocation.memory());
+    if(!text) return Result<void>::failure(text.error());
+    std::string needle, replacement;
+    if(needle_ptr.value() != 0) {
+        auto read = read_guest_cstring(invocation.memory(), GuestPtr{needle_ptr.value()});
+        if(!read) return Result<void>::failure(read.error());
+        needle = std::move(read.value());
+    }
+    if(repl_ptr.value() != 0) {
+        auto read = read_guest_cstring(invocation.memory(), GuestPtr{repl_ptr.value()});
+        if(!read) return Result<void>::failure(read.error());
+        replacement = std::move(read.value());
+    }
+    if(!needle.empty()) {
+        std::size_t pos = 0;
+        while((pos = text.value().find(needle, pos)) != std::string::npos) {
+            text.value().replace(pos, needle.size(), replacement);
+            pos += replacement.size();
+        }
+    }
+    return write_string_object(handle.value(), text.value(), invocation.memory());
 }
 
 Result<void> FuriService::string_cat(ApiInvocation& invocation) {
@@ -1980,8 +2012,11 @@ Result<void> FuriService::queue_get_count(ApiInvocation& invocation) {
 }
 
 Result<void> FuriService::string_reserve(ApiInvocation& invocation) {
-    // Host strings grow implicitly; reserve is a capacity hint only.
-    invocation.set_result_u32(0);
+    // Host strings grow implicitly; reserve is a capacity hint only. The API
+    // returns the same FuriString*, so pass the handle through.
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    invocation.set_result_u32(handle.value());
     return Result<void>::success();
 }
 

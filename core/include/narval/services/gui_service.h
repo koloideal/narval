@@ -29,6 +29,7 @@ public:
     void set_pixel(std::int32_t x, std::int32_t y, std::uint32_t color);
     bool pixel(std::uint32_t x, std::uint32_t y) const;
     const std::array<std::byte, byte_size>& bytes() const;
+    std::array<std::byte, byte_size>& bytes_mut() { return bytes_; }
 
 private:
     std::array<std::byte, byte_size> bytes_{};
@@ -59,8 +60,10 @@ public:
     void set_guest_invoker(GuestInvoker* invoker);
     using DirectoryLister = std::function<std::vector<FileBrowserEntry>(const std::string&)>;
     using StringWriter = std::function<bool(std::uint32_t, const std::string&, GuestMemory&)>;
+    using StringReader = std::function<std::string(std::uint32_t, GuestMemory&)>;
     void set_directory_lister(DirectoryLister lister);
     void set_string_writer(StringWriter writer);
+    void set_string_reader(StringReader reader) { string_reader_ = std::move(reader); }
     std::optional<std::uint32_t> try_satisfy_file_browser(const WaitDescriptor& wait);
 
 private:
@@ -143,6 +146,60 @@ private:
         std::uint32_t result_string_handle = 0;
         bool completed = false;
         bool picked = false;
+        // Module-mode browser (file_browser_alloc): on pick the result string
+        // is filled and this callback invoked instead of the dialog protocol.
+        std::uint32_t select_callback = 0;
+        std::uint32_t select_context = 0;
+        bool callback_sent = false;
+    };
+    struct ByteInputObject {
+        std::string header;
+        std::uint32_t result_callback = 0;
+        std::uint32_t changed_callback = 0;
+        std::uint32_t context = 0;
+        std::uint32_t buffer_ptr = 0;
+        std::uint32_t bytes_count = 0;
+        std::vector<std::uint8_t> bytes;
+        std::uint32_t selected_byte = 0;
+        bool high_nibble = true;
+    };
+    struct NumberInputObject {
+        std::string header;
+        std::uint32_t result_callback = 0;
+        std::uint32_t context = 0;
+        std::string digits;
+        std::uint32_t selected_key = 0;
+        std::int32_t min_value = 0;
+        std::int32_t max_value = 0;
+    };
+    struct DecodedIcon {
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::vector<std::uint8_t> bits;
+    };
+    struct MenuItem {
+        std::string label;
+        std::uint32_t icon_ptr = 0;
+        std::uint32_t index = 0;
+        std::uint32_t callback = 0;
+        std::uint32_t context = 0;
+        // Decoded once at add_item time (no guest memory at redraw).
+        DecodedIcon icon;
+    };
+    struct MenuObject {
+        std::vector<MenuItem> items;
+        std::uint32_t selected = 0;
+        std::uint32_t window_position = 0;
+    };
+    struct ViewStackObject {
+        std::vector<std::uint32_t> views; // view handles, back() is top
+    };
+    struct IconAnimationObject {
+        std::uint32_t icon_ptr = 0;
+        std::uint32_t update_callback = 0;
+        std::uint32_t context = 0;
+        std::uint32_t current_frame = 0;
+        bool running = false;
     };
     struct TextBoxObjectT {
         std::string text;
@@ -352,6 +409,52 @@ private:
     Result<void> elements_slightly_rounded_box(ApiInvocation& invocation);
     Result<void> elements_slightly_rounded_frame(ApiInvocation& invocation);
     Result<void> elements_scrollbar_pos(ApiInvocation& invocation);
+    Result<void> elements_scrollbar(ApiInvocation& invocation);
+    Result<void> elements_frame(ApiInvocation& invocation);
+    Result<void> elements_progress_bar(ApiInvocation& invocation);
+    Result<void> elements_progress_bar_with_text(ApiInvocation& invocation);
+    Result<void> elements_bubble(ApiInvocation& invocation);
+    Result<void> elements_bubble_str(ApiInvocation& invocation);
+    Result<void> elements_scrollable_text_line(ApiInvocation& invocation);
+    Result<void> canvas_get_buffer(ApiInvocation& invocation);
+    Result<void> canvas_get_buffer_size(ApiInvocation& invocation);
+    Result<void> canvas_draw_icon_animation(ApiInvocation& invocation);
+    Result<void> byte_input_alloc(ApiInvocation& invocation);
+    Result<void> byte_input_free(ApiInvocation& invocation);
+    Result<void> byte_input_get_view(ApiInvocation& invocation);
+    Result<void> byte_input_set_header_text(ApiInvocation& invocation);
+    Result<void> byte_input_set_result_callback(ApiInvocation& invocation);
+    Result<void> number_input_alloc(ApiInvocation& invocation);
+    Result<void> number_input_free(ApiInvocation& invocation);
+    Result<void> number_input_get_view(ApiInvocation& invocation);
+    Result<void> number_input_set_header_text(ApiInvocation& invocation);
+    Result<void> number_input_set_result_callback(ApiInvocation& invocation);
+    Result<void> menu_alloc(ApiInvocation& invocation);
+    Result<void> menu_free(ApiInvocation& invocation);
+    Result<void> menu_get_view(ApiInvocation& invocation);
+    Result<void> menu_add_item(ApiInvocation& invocation);
+    Result<void> menu_reset(ApiInvocation& invocation);
+    Result<void> menu_set_selected_item(ApiInvocation& invocation);
+    Result<void> file_browser_alloc(ApiInvocation& invocation);
+    Result<void> file_browser_free(ApiInvocation& invocation);
+    Result<void> file_browser_get_view(ApiInvocation& invocation);
+    Result<void> file_browser_configure(ApiInvocation& invocation);
+    Result<void> file_browser_start(ApiInvocation& invocation);
+    Result<void> file_browser_stop(ApiInvocation& invocation);
+    Result<void> file_browser_set_callback(ApiInvocation& invocation);
+    Result<void> view_stack_alloc(ApiInvocation& invocation);
+    Result<void> view_stack_free(ApiInvocation& invocation);
+    Result<void> view_stack_get_view(ApiInvocation& invocation);
+    Result<void> view_stack_add_view(ApiInvocation& invocation);
+    Result<void> view_stack_remove_view(ApiInvocation& invocation);
+    Result<void> icon_animation_alloc(ApiInvocation& invocation);
+    Result<void> icon_animation_free(ApiInvocation& invocation);
+    Result<void> icon_animation_set_update_callback(ApiInvocation& invocation);
+    Result<void> icon_animation_get_width(ApiInvocation& invocation);
+    Result<void> icon_animation_get_height(ApiInvocation& invocation);
+    Result<void> icon_animation_start(ApiInvocation& invocation);
+    Result<void> icon_animation_stop(ApiInvocation& invocation);
+    Result<void> icon_animation_is_last_frame(ApiInvocation& invocation);
     void draw_loading_host();
     struct LoadingObject {
         std::uint32_t unused = 0;
@@ -369,6 +472,32 @@ private:
     void draw_variable_item_list_host(VariableItemListObject& list);
     bool handle_variable_item_list_input_host(VariableItemListObject& list, InputKey key, InputType type);
     bool handle_widget_input_host(WidgetObject& widget, InputKey key, InputType type);
+    void draw_byte_input_host(ByteInputObject& input);
+    bool handle_byte_input_key(ByteInputObject& input, InputKey key, InputType type, GuestMemory& memory);
+    void draw_number_input_host(NumberInputObject& input);
+    bool handle_number_input_key(NumberInputObject& input, InputKey key, InputType type);
+    void draw_menu_host(MenuObject& menu);
+    bool handle_menu_input_host(MenuObject& menu, InputKey key, InputType type);
+    void dispatch_view_stack_draw(ViewStackObject& stack);
+    bool handle_view_stack_key(ViewStackObject& stack, InputKey key, InputType type);
+    void invoke_navigation();
+    struct IconFrameInfo {
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::uint32_t frame_count = 0;
+        std::uint32_t frame_rate = 0;
+    };
+    // Decodes a guest Icon struct and renders one frame; info may be null.
+    bool draw_icon_frame(
+        CanvasObject& canvas, GuestMemory& memory,
+        std::int32_t x, std::int32_t y, std::uint32_t icon_ptr,
+        std::uint32_t frame_index, IconFrameInfo* info);
+    std::optional<DecodedIcon> decode_icon_frame(
+        GuestMemory& memory, std::uint32_t icon_ptr, std::uint32_t frame_index);
+    void paint_icon(CanvasObject& canvas, std::int32_t x, std::int32_t y, const DecodedIcon& icon);
+    IconFrameInfo read_icon_info(GuestMemory& memory, std::uint32_t icon_ptr);
+    void sync_guest_canvas_buffer(GuestMemory& memory, bool to_guest);
+    void emit_back_navigation(const std::shared_ptr<ViewDispatcherObject>& dispatcher);
     std::optional<bool> invoke_scene_event(std::shared_ptr<struct SceneManagerObjectT>& manager, std::uint32_t event_type, std::uint32_t event_data);
     Result<void> view_dispatcher_set_tick_event_callback(ApiInvocation& invocation);
     Result<void> canvas_clear(ApiInvocation& invocation);
@@ -417,6 +546,7 @@ private:
     GuestInvoker* invoker_ = nullptr;
     DirectoryLister directory_lister_;
     StringWriter string_writer_;
+    StringReader string_reader_;
     struct InputResultMeta {
         InputKey key;
         InputType type;
@@ -430,6 +560,10 @@ private:
     MonoFramebuffer framebuffer_;
     std::uint32_t direct_draw_handle_ = 0;
     std::uint32_t canvas_handle_ = 0;
+    // Guest-facing mirror of the framebuffer for canvas_get_buffer apps
+    // (Arduboy ports and framebuffer hackers read/write it raw).
+    GuestPtr guest_canvas_buffer_{0};
+    bool guest_buffer_active_ = false;
     std::uint32_t input_sequence_ = 0;
     std::uint32_t active_input_viewport_ = 0;
 };

@@ -542,6 +542,11 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
                 auto content = furi_ptr->read_string_content(handle, memory);
                 return content ? content.value() : std::string{};
             });
+        impl_->gui->set_string_reader(
+            [furi_ptr](std::uint32_t handle, GuestMemory& memory) {
+                auto content = furi_ptr->read_string_content(handle, memory);
+                return content ? content.value() : std::string{};
+            });
     }
     impl_->session->set_guest_work_queue(impl_->work_queue);
 

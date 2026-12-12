@@ -184,6 +184,7 @@ private:
     Result<void> string_mid(ApiInvocation& invocation);
     Result<void> string_right(ApiInvocation& invocation);
     Result<void> string_trim(ApiInvocation& invocation);
+    Result<void> string_replace_all_str(ApiInvocation& invocation);
 
     static constexpr std::uint32_t status_ok = 0;
     static constexpr std::uint32_t wait_forever = 0xFFFFFFFFu;
