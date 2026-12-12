@@ -527,7 +527,20 @@ input идут host-side в `GuiService` без guest callbacks. Правила:
 
 - kind ids: 1 submenu, 2 widget, 3 variable_item_list, 4 text_input, 5 file_browser(dialog),
   6 popup, 7 text_box, 8 dialog_ex, 9 loading, 10 byte_input, 11 number_input, 12 menu,
-  13 file_browser(module), 14 view_stack.
+  13 file_browser(module), 14 view_stack, 15 button_menu, 16 empty_screen.
+- `view_dispatcher_alloc` возвращает **указатель на материализованный struct ViewDispatcher**
+  в guest heap, не handle: firmware-internal приложения дереференсят его (esubghz_chat читает
+  `view_port` по +0x14, `draw_callback` по +0x10 и `draw_ctx` по +0x18 — layout старой
+  прошивки, официальный `_i.h` держит draw_cb по +0x14). struct пишется по layout'у из
+  `view_dispatcher_i.h`/`view_port_i.h`; поля callback'ов заполняются synthetic-thunk
+  адресами (`view_dispatcher_draw_callback`/`view_dispatcher_input_callback`), поэтому
+  приложение, сохранившее старый callback и chain'ящееся к нему, попадает обратно в host
+  dispatch (`dispatch_current_view_draw`/`handle_dispatcher_input`). `*_callback_set`
+  с struct-ptr аргументом ставит override в dispatcher (`vp_*_callback`) — pump/input
+  гонят через guest-hook. Все dispatcher-аргументы проходят через `resolve_dispatcher`
+  (ptr→handle map + fallback handle) — оба представления валидны.
+- `furi_thread_flags_wait` блокирует (WaitReason::EventFlag на shared flag word);
+  `furi_thread_flags_set` из timer callbacks будит — dab_timer 1 Hz ticker.
 - Отрисовка происходит в `pump_redraw` — у неё нет guest memory. Guest-структуры (icon bitmaps)
   декодируются один раз при конфигурировании (`menu_add_item` → `decode_icon_frame`) и хранятся
   в host-объекте.
@@ -536,6 +549,16 @@ input идут host-side в `GuiService` без guest callbacks. Правила:
 - `canvas_get_buffer` отдаёт guest-указатель на зеркало framebuffer в guest heap; `canvas_commit`
   синхронизирует guest→host→guest, поэтому raw-пиксельные записи гостя (Arduboy-порты) попадают
   в кадр.
+- `Canvas` тоже материализован: `canvas_arg()` лениво создаёт struct Canvas (0x40) с указателем
+  на зеркало framebuffer по **+0x34** (u8g2 tile buffer внутри `fb`), и ВСЕ draw-callback'и
+  (`view`, `view_port`, dispatcher hook, view_holder, view_stack) получают его как arg0 вместо
+  handle. Arduboy-runtime (`rt_view_port_draw_callback`) и doom-порты читают +0x34 и blit'ят
+  0x400 байт напрямую, `canvas_commit` НИКОГДА не вызывая — поэтому у draw-WorkItem'ов есть
+  пара хуков: `prepare` (после clear) снапшотит host fb в `draw_fb_snapshot_` и пишет его в
+  зеркало, а `finish` (новый `GuestWorkItem::finish(GuestMemory&)`, вызывается сессией по
+  завершении item) копирует обратно только изменённые гостем байты — API-рисунки и сырой blit
+  композитятся в одном кадре. `canvas_from` резолвит и handle, и struct ptr в один CanvasObject;
+  `gui_direct_draw_acquire` возвращает тот же struct ptr.
 
 ## 5. FAP/ELF facts, которые считаются подтверждёнными
 

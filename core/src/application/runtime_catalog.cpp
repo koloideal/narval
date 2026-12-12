@@ -155,6 +155,41 @@ void register_extra_firmware_variables(ApiCatalog& catalog) {
 }
 
 
+void register_bus_variables(ApiCatalog& catalog) {
+    const std::pair<const char*, std::size_t> sizes[] = {
+        {"furi_hal_spi_bus_handle_external", 24},
+        {"furi_hal_spi_bus_handle_subghz", 24},
+        {"furi_hal_spi_bus_handle_nfc", 24},
+        {"furi_hal_spi_bus_handle_display", 24},
+        {"furi_hal_spi_bus_handle_sd_fast", 24},
+        {"furi_hal_spi_bus_handle_sd_slow", 24},
+        {"furi_hal_spi_bus_r", 12},
+        {"furi_hal_spi_bus_d", 12},
+        {"furi_hal_i2c_handle_external", 8},
+        {"furi_hal_i2c_handle_power", 8},
+        {"furi_hal_i2c_bus_external", 12},
+        {"furi_hal_i2c_bus_power", 12},
+        {"gpio_pins", 180}, // 15 GpioPinRecord * 12 bytes
+        {"gpio_pins_count", 4},
+        {"input_pins", 96}, // 6 InputPin * 16 bytes
+        {"input_pins_count", 4},
+        {"furi_hal_spi_preset_2edge_low_8m", 40},
+        {"furi_hal_spi_preset_1edge_low_8m", 40},
+        {"furi_hal_spi_preset_1edge_low_4m", 40},
+        {"furi_hal_spi_preset_1edge_low_16m", 40},
+        {"furi_hal_spi_preset_1edge_low_2m", 40},
+    };
+    for(const auto& [name, size] : sizes) {
+        ApiSymbolDescription variable;
+        variable.name = name;
+        variable.kind = ApiSymbolKind::Variable;
+        variable.availability = ApiSymbolAvailability::Implemented;
+        variable.backing_size = size;
+        variable.backing_alignment = 4;
+        (void)catalog.register_symbol(variable);
+    }
+}
+
 void register_note_variables(ApiCatalog& catalog) {
     for(const char* variable_name : {
             "message_note_c2",
@@ -306,6 +341,7 @@ Result<ApiCatalog> build_runtime_catalog() {
     register_gpio_ext_pins(catalog);
     register_extra_firmware_variables(catalog);
     register_note_variables(catalog);
+    register_bus_variables(catalog);
     return Result<ApiCatalog>::success(std::move(catalog));
 }
 

@@ -157,6 +157,10 @@ std::size_t GuestHeap::allocated_bytes() const {
     return total;
 }
 
+GuestMemory& GuestHeap::memory() {
+    return memory_;
+}
+
 std::vector<GuestHeap::Block>::iterator GuestHeap::find_allocation(GuestPtr address) {
     if(address.value < base_.value) return blocks_.end();
     const std::uint32_t offset = address.value - base_.value;

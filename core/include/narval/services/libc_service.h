@@ -35,6 +35,8 @@ private:
     Result<void> strncpy(ApiInvocation& invocation);
     Result<void> strcat(ApiInvocation& invocation);
     Result<void> strchr(ApiInvocation& invocation);
+    Result<void> strcspn(ApiInvocation& invocation);
+    Result<void> itoa(ApiInvocation& invocation);
     Result<void> strrchr(ApiInvocation& invocation);
     Result<void> strstr(ApiInvocation& invocation);
     Result<void> strdup(ApiInvocation& invocation);

@@ -49,6 +49,9 @@ Result<void> LibcService::register_handlers(ApiDispatcher& dispatcher) {
         {"strncpy", &LibcService::strncpy},
         {"strcat", &LibcService::strcat},
         {"strchr", &LibcService::strchr},
+        {"strcspn", &LibcService::strcspn},
+        {"strspn", &LibcService::strcspn},
+        {"itoa", &LibcService::itoa},
         {"strrchr", &LibcService::strrchr},
         {"strstr", &LibcService::strstr},
         {"strdup", &LibcService::strdup},
@@ -315,6 +318,53 @@ Result<void> LibcService::strchr(ApiInvocation& invocation) {
     } else {
         invocation.set_result_u32(0);
     }
+    return Result<void>::success();
+}
+
+Result<void> LibcService::strcspn(ApiInvocation& invocation) {
+    auto ptr = required_arg(invocation, 0);
+    if(!ptr) return Result<void>::failure(ptr.error());
+    auto reject_ptr = required_arg(invocation, 1);
+    if(!reject_ptr) return Result<void>::failure(reject_ptr.error());
+    auto str = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+    if(!str) return Result<void>::failure(str.error());
+    auto reject = read_guest_cstring(invocation.memory(), GuestPtr{reject_ptr.value()});
+    if(!reject) return Result<void>::failure(reject.error());
+    const bool span = std::string(invocation.placement().name) == "strspn";
+    std::size_t count = 0;
+    for(char c : str.value()) {
+        const bool in_set = reject.value().find(c) != std::string::npos;
+        if(in_set == !span) break;
+        ++count;
+    }
+    invocation.set_result_u32(static_cast<std::uint32_t>(count));
+    return Result<void>::success();
+}
+
+Result<void> LibcService::itoa(ApiInvocation& invocation) {
+    auto value = required_arg(invocation, 0);
+    auto buffer = required_arg(invocation, 1);
+    auto base = required_arg(invocation, 2);
+    if(!value || !buffer || !base) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "itoa args"));
+    }
+    const int v = static_cast<std::int32_t>(value.value());
+    const unsigned b = base.value() ? base.value() : 10;
+    std::string digits;
+    if(b == 10 && v < 0) {
+        digits = "-" + std::to_string(-static_cast<std::int64_t>(v));
+    } else if(b == 16) {
+        char tmp[16];
+        ::snprintf(tmp, sizeof(tmp), "%x", static_cast<unsigned>(v));
+        digits = tmp;
+    } else {
+        digits = std::to_string(static_cast<unsigned>(v));
+    }
+    std::vector<std::byte> raw(digits.size() + 1);
+    for(std::size_t i = 0; i < digits.size(); ++i) raw[i] = static_cast<std::byte>(digits[i]);
+    raw.back() = std::byte{0};
+    (void)invocation.memory().write(GuestPtr{buffer.value()}, raw);
+    invocation.set_result_u32(buffer.value());
     return Result<void>::success();
 }
 

@@ -1,4 +1,5 @@
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <narval/services/furi_service.h>
 
@@ -181,6 +182,51 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_record_exists", &FuriService::record_exists},
         {"furi_record_create", &FuriService::record_create},
         {"furi_record_destroy", &FuriService::record_destroy},
+        {"furi_thread_set_current_priority", &FuriService::accept_noop},
+        {"furi_thread_enumerate", &FuriService::return_zero},
+        {"furi_thread_list_alloc", &FuriService::generic_alloc},
+        {"furi_thread_list_free", &FuriService::generic_free},
+        {"furi_thread_list_size", &FuriService::generic_value},
+        {"furi_thread_list_item", &FuriService::return_zero},
+        {"furi_event_loop_alloc", &FuriService::generic_alloc},
+        {"furi_event_loop_free", &FuriService::generic_free},
+        {"furi_event_loop_subscribe_message_queue", &FuriService::accept_noop},
+        {"furi_event_loop_unsubscribe", &FuriService::accept_noop},
+        {"furi_event_loop_tick", &FuriService::return_zero},
+        {"furi_event_loop_pend", &FuriService::return_zero},
+        {"furi_event_loop_run", &FuriService::accept_noop},
+        {"furi_event_loop_stop", &FuriService::accept_noop},
+        {"power_get_pubsub", &FuriService::power_get_pubsub},
+        {"furi_delay_until_tick", &FuriService::accept_noop},
+        {"furi_string_set_char", &FuriService::string_set_char},
+        {"cli_vcp_enable", &FuriService::accept_noop},
+        {"cli_vcp_disable", &FuriService::accept_noop},
+        {"cli_vcp_is_connected", &FuriService::return_zero},
+        {"flipper_application_alloc", &FuriService::generic_alloc},
+        {"flipper_application_free", &FuriService::generic_free},
+        {"flipper_application_is_plugin", &FuriService::return_zero},
+        {"flipper_application_preload", &FuriService::return_zero},
+        {"flipper_application_load", &FuriService::return_zero},
+        {"plugin_manager_alloc", &FuriService::generic_alloc},
+        {"plugin_manager_free", &FuriService::generic_free},
+        {"plugin_manager_start", &FuriService::return_zero},
+        {"plugin_manager_get_type", &FuriService::return_zero},
+        {"ibutton_protocols_alloc", &FuriService::generic_alloc},
+        {"ibutton_protocols_free", &FuriService::generic_free},
+        {"nfc_device_set_loading_callback", &FuriService::accept_noop},
+        {"saved_struct_get_metadata", &FuriService::accept_noop},
+        {"path_append", &FuriService::path_append},
+        {"path_concat", &FuriService::path_concat},
+        {"bit_buffer_alloc", &FuriService::bit_buffer_alloc},
+        {"bit_buffer_free", &FuriService::bit_buffer_free},
+        {"bit_buffer_reset", &FuriService::bit_buffer_reset},
+        {"bit_buffer_clear", &FuriService::bit_buffer_reset},
+        {"bit_buffer_get_size_bytes", &FuriService::bit_buffer_get_size},
+        {"bit_buffer_get_size", &FuriService::bit_buffer_get_size},
+        {"bit_buffer_write_bytes", &FuriService::bit_buffer_write_bytes},
+        {"bit_buffer_get_byte", &FuriService::bit_buffer_get_byte},
+        {"bit_buffer_set_byte", &FuriService::bit_buffer_append_byte},
+        {"bit_buffer_append_byte", &FuriService::bit_buffer_append_byte},
         {"furi_log_set_level", &FuriService::log_set_level},
         {"furi_log_get_level", &FuriService::log_set_level},
         {"__furi_critical_enter", &FuriService::return_zero},
@@ -438,8 +484,67 @@ Result<void> FuriService::queue_put(ApiInvocation& invocation) {
     auto bytes = invocation.memory().read(GuestPtr{message_ptr.value()}, queue->message_size);
     if(!bytes) return Result<void>::failure(bytes.error());
     queue->messages.push_back(std::move(bytes.value()));
+    while(queue->power_api && !queue->messages.empty()) {
+        auto message = std::move(queue->messages.front());
+        queue->messages.pop_front();
+        process_power_api_message(message, invocation);
+    }
     invocation.set_result_u32(status_ok);
     return Result<void>::success();
+}
+
+void FuriService::process_power_api_message(
+    const std::vector<std::byte>& message,
+    ApiInvocation& invocation) {
+    // PowerMessage { u8 type; union { PowerBootMode; PowerInfo*; bool* } @4;
+    // FuriApiLock lock @8 } — 12 bytes under -fshort-enums and regular enums
+    // alike. Firmware answers api messages in the power thread; Narval answers
+    // synchronously at put time so the blocked api_lock_wait always sees the
+    // flag already raised.
+    if(message.size() < 12) return;
+    const auto u32 = [&message](std::size_t off) {
+        return static_cast<std::uint32_t>(message[off]) |
+            (static_cast<std::uint32_t>(message[off + 1]) << 8u) |
+            (static_cast<std::uint32_t>(message[off + 2]) << 16u) |
+            (static_cast<std::uint32_t>(message[off + 3]) << 24u);
+    };
+    const std::uint32_t type = static_cast<std::uint32_t>(message[0]);
+    const std::uint32_t param = u32(4);
+    const std::uint32_t lock = u32(8);
+    if(type == 2 && param != 0) {
+        // PowerMessageTypeGetInfo — write a plausible PowerInfo (48 bytes).
+        std::vector<std::byte> info(48, std::byte{0});
+        const auto w32 = [&info](std::size_t off, std::uint32_t v) {
+            for(int i = 0; i < 4; ++i) info[off + i] = static_cast<std::byte>((v >> (8u * i)) & 0xffu);
+        };
+        const auto wf = [&w32](std::size_t off, float f) {
+            std::uint32_t raw = 0;
+            std::memcpy(&raw, &f, 4);
+            w32(off, raw);
+        };
+        info[0] = std::byte{1};                       // gauge_is_ok
+        info[1] = std::byte{1};                       // is_charging
+        wf(12, 4.2f);                                 // voltage_battery_charge_limit
+        wf(16, 5.0f);                                 // voltage_charger
+        wf(20, 4.05f);                                // voltage_gauge
+        wf(24, 5.0f);                                 // voltage_vbus
+        w32(28, 1900);                                // capacity_remaining
+        w32(32, 2100);                                // capacity_full
+        wf(36, 27.0f);                                // temperature_charger
+        wf(40, 29.0f);                                // temperature_gauge
+        info[44] = std::byte{87};                     // charge %
+        info[45] = std::byte{95};                     // health %
+        (void)invocation.memory().write(GuestPtr{param}, info);
+    } else if((type == 3 || type == 5) && param != 0) {
+        // IsBatteryHealthy / SwitchOTG — bool out-params answered "ok".
+        const std::vector<std::byte> yes{std::byte{1}};
+        (void)invocation.memory().write(GuestPtr{param}, yes);
+    }
+    if(lock != 0) {
+        if(auto flag = handles_->get<EventFlagObject>(lock)) {
+            flag->flags |= 0xffffffffu;
+        }
+    }
 }
 
 Result<void> FuriService::queue_get(ApiInvocation& invocation) {
@@ -579,7 +684,10 @@ std::optional<std::uint32_t> FuriService::try_satisfy_wait(
         auto stream = handles_->get<StreamBufferObject>(wait.object_handle);
         if(stream == nullptr) return static_cast<std::uint32_t>(0);
         if(stream->length < stream->trigger_level) {
-            if(timed_out) return status_timeout;
+            // furi_stream_buffer_receive returns a byte count, not an error:
+            // timeout means 0 bytes were delivered (c5_lab treated -2 as a
+            // huge unsigned length and scanned past its stack buffer).
+            if(timed_out) return static_cast<std::uint32_t>(0);
             return std::nullopt;
         }
         // Re-run the receive inline using the captured argument registers:
@@ -694,6 +802,9 @@ Result<void> FuriService::record_open(ApiInvocation& invocation) {
     if(!name_ptr) return Result<void>::failure(name_ptr.error());
     auto name = read_guest_cstring(invocation.memory(), GuestPtr{name_ptr.value()});
     if(!name) return Result<void>::failure(name.error());
+    if(std::getenv("NARVAL_TRACE_API") != nullptr) {
+        std::fprintf(stderr, "[api] furi_record_open name=\"%s\"\n", name.value().c_str());
+    }
     // input_events is the firmware input service broadcast channel: every
     // open yields the same shared pubsub so host key injection reaches all
     // subscribers regardless of when they opened the record.
@@ -702,6 +813,86 @@ Result<void> FuriService::record_open(ApiInvocation& invocation) {
             input_pubsub_handle_ = handles_->insert(std::make_shared<PubSubObject>());
         }
         invocation.set_result_u32(input_pubsub_handle_);
+        return Result<void>::success();
+    }
+    if(name.value() == "power") {
+        // Firmware-internal apps (settings suite) dereference the Power record:
+        // struct Power { ViewHolder*; FuriPubSub* event_pubsub; FuriEventLoop*;
+        // FuriMessageQueue* message_queue; ... }. message_queue at +0xc carries
+        // PowerMessage requests the host power service must answer.
+        if(power_record_ptr_ == 0) {
+            if(power_pubsub_handle_ == 0) {
+                power_pubsub_handle_ = handles_->insert(std::make_shared<PubSubObject>());
+            }
+            auto queue = std::make_shared<MessageQueueObject>();
+            queue->capacity = 8;
+            queue->message_size = 12;
+            queue->power_api = true;
+            const std::uint32_t queue_handle = handles_->insert(queue);
+            const std::uint32_t event_loop_handle = handles_->insert(std::make_shared<GenericObject>());
+            auto allocation = heap_->allocate(64, 4);
+            if(allocation) {
+                power_record_ptr_ = allocation.value().value;
+                std::vector<std::byte> body(16, std::byte{0});
+                for(int i = 0; i < 4; ++i) {
+                    body[4 + i] = static_cast<std::byte>((power_pubsub_handle_ >> (8u * i)) & 0xffu);
+                    body[8 + i] = static_cast<std::byte>((event_loop_handle >> (8u * i)) & 0xffu);
+                    body[12 + i] = static_cast<std::byte>((queue_handle >> (8u * i)) & 0xffu);
+                }
+                (void)invocation.memory().write(GuestPtr{power_record_ptr_}, body);
+            }
+        }
+        invocation.set_result_u32(power_record_ptr_);
+        return Result<void>::success();
+    }
+    if(name.value() == "notification") {
+        // Firmware-internal apps dereference the record: struct NotificationApp
+        // {queue, event_record, display_timer, display layer, led[3],
+        // display_led_lock, NotificationSettings settings}. Settings carry
+        // brightness/volume floats apps read to save-and-restore levels
+        // (doom reads speaker_volume via vldr). Materialize with sane
+        // firmware defaults; queue/pubsub/timer slots point at zeroed blocks
+        // so any incidental dereference stays mapped.
+        if(notification_record_ptr_ == 0) {
+            auto record = heap_->allocate(0x58, 4);
+            auto filler = heap_->allocate(0x40, 4);
+            if(!record || !filler) {
+                invocation.set_result_u32(0);
+                return Result<void>::success();
+            }
+            notification_record_ptr_ = record.value().value;
+            const auto put = [&](std::uint32_t off, std::uint32_t v) {
+                const std::vector<std::byte> word{
+                    static_cast<std::byte>(v & 0xffu),
+                    static_cast<std::byte>((v >> 8u) & 0xffu),
+                    static_cast<std::byte>((v >> 16u) & 0xffu),
+                    static_cast<std::byte>((v >> 24u) & 0xffu)};
+                (void)invocation.memory().write(
+                    GuestPtr{notification_record_ptr_ + off}, word);
+            };
+            const std::uint32_t filler_ptr = filler.value().value;
+            if(notification_pubsub_handle_ == 0) {
+                notification_pubsub_handle_ = handles_->insert(std::make_shared<PubSubObject>());
+            }
+            put(0x00, filler_ptr); // queue
+            put(0x04, notification_pubsub_handle_); // event_record pubsub
+            put(0x08, filler_ptr); // display_timer
+            const std::uint32_t one_f = 0x3f800000u; // 1.0f
+            // NotificationSettings {version u8, display_brightness f,
+            // led_brightness f, speaker_volume f, display_off_delay_ms u32,
+            // contrast i8, vibro_on bool} at +0x40 in current firmware.
+            put(0x40, 0x02);
+            put(0x44, one_f);
+            put(0x48, one_f);
+            put(0x4c, one_f);
+            put(0x50, 30000);
+            put(0x54, 0x100); // contrast i8 = 0, vibro_on = true
+            // Older firmware revisions put speaker_volume lower in the
+            // struct; +0x34 is the observed read site (doom). Keep it a
+            // plausible float instead of a zero.
+            put(0x34, one_f);
+        }
+        invocation.set_result_u32(notification_record_ptr_);
         return Result<void>::success();
     }
     auto guest_record = guest_records_.find(name.value());
@@ -1377,12 +1568,23 @@ Result<void> FuriService::thread_get_state(ApiInvocation& invocation) {
 }
 
 Result<void> FuriService::thread_flags_set(ApiInvocation& invocation) {
+    // furi_thread_flags_set(FuriThreadId, flags): furi_thread_get_current_id
+    // yields the stable pseudo id 0x10000001 and the cooperative scheduler
+    // has a single flag word per context, so all ids share one object.
+    auto flags = arg(invocation, 1);
+    if(shared_thread_flags_handle_ == 0) {
+        shared_thread_flags_handle_ = handles_->insert(std::make_shared<EventFlagObject>());
+    }
+    auto object = handles_->get<EventFlagObject>(shared_thread_flags_handle_);
+    if(object && flags) object->flags |= flags.value();
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
 
 Result<void> FuriService::thread_flags_get(ApiInvocation& invocation) {
-    invocation.set_result_u32(0);
+    auto object = shared_thread_flags_handle_ != 0
+        ? handles_->get<EventFlagObject>(shared_thread_flags_handle_) : nullptr;
+    invocation.set_result_u32(object ? object->flags : 0);
     return Result<void>::success();
 }
 
@@ -1456,9 +1658,40 @@ Result<void> FuriService::thread_set_stack_size(ApiInvocation& invocation) {
 }
 
 Result<void> FuriService::thread_flags_wait(ApiInvocation& invocation) {
-    // Threads in Narval are cooperative: flags are never signalled externally,
-    // so a wait would deadlock. Return immediately with no flags.
-    invocation.set_result_u32(0);
+    // furi_thread_flags_wait(flags, options, timeout): same semantics as
+    // event_flag_wait on the calling thread's flag word. Timer callbacks
+    // (dab_timer's 1 Hz ticker) set flags via furi_thread_flags_set.
+    auto flags = arg(invocation, 0);
+    auto options = arg(invocation, 1);
+    auto timeout = arg(invocation, 2);
+    if(!flags || !options || !timeout) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "thread flags wait args"));
+    }
+    if(shared_thread_flags_handle_ == 0) {
+        shared_thread_flags_handle_ = handles_->insert(std::make_shared<EventFlagObject>());
+    }
+    auto object = handles_->get<EventFlagObject>(shared_thread_flags_handle_);
+    const bool wait_all = (options.value() & 0x2u) != 0;
+    const bool matched = wait_all
+        ? (object->flags & flags.value()) == flags.value()
+        : (object->flags & flags.value()) != 0;
+    if(matched) {
+        const std::uint32_t result = object->flags & flags.value();
+        if((options.value() & 0x4u) == 0) object->flags &= ~flags.value();
+        invocation.set_result_u32(result);
+        return Result<void>::success();
+    }
+    if(timeout.value() == 0) {
+        invocation.set_result_u32(status_timeout);
+        return Result<void>::success();
+    }
+    object->wait_mask = flags.value();
+    object->wait_options = options.value();
+    WaitDescriptor wait;
+    wait.reason = WaitReason::EventFlag;
+    wait.object_handle = shared_thread_flags_handle_;
+    if(timeout.value() != 0xffffffffu) wait.wake_tick = current_tick_ + timeout.value();
+    invocation.request_block(wait, status_timeout);
     return Result<void>::success();
 }
 
@@ -2131,6 +2364,199 @@ Result<void> FuriService::pseudo_thread_id(ApiInvocation& invocation) {
     // Cooperative scheduler: the calling context's identity is not observable
     // through a pointer, so a stable pseudo id distinguishes "some thread".
     invocation.set_result_u32(0x10000001u);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::generic_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<GenericObject>()));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::generic_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::generic_value(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto object = handles_->get<GenericObject>(handle.value());
+    invocation.set_result_u32(object ? object->value : 0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::power_get_pubsub(ApiInvocation& invocation) {
+    if(power_pubsub_handle_ == 0) {
+        power_pubsub_handle_ = handles_->insert(std::make_shared<PubSubObject>());
+    }
+    invocation.set_result_u32(power_pubsub_handle_);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::path_append(ApiInvocation& invocation) {
+    // void path_append(FuriString* path, const char* suffix)
+    auto string_handle = arg(invocation, 0);
+    auto suffix_ptr = arg(invocation, 1);
+    if(!string_handle || !suffix_ptr) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "path append args"));
+    }
+    auto path = read_string_object(string_handle.value(), invocation.memory());
+    if(!path) return Result<void>::failure(path.error());
+    std::string suffix;
+    if(suffix_ptr.value() != 0) {
+        auto read = read_guest_cstring(invocation.memory(), GuestPtr{suffix_ptr.value()});
+        if(read) suffix = std::move(read.value());
+    }
+    std::string result = path.value();
+    if(!result.empty() && result.back() != '/' &&
+       (suffix.empty() || suffix.front() != '/')) {
+        result += '/';
+    }
+    result += suffix;
+    auto written = write_string_object(string_handle.value(), result, invocation.memory());
+    if(!written) return written;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::path_concat(ApiInvocation& invocation) {
+    // void path_concat(const char* path, const char* suffix, FuriString* out)
+    auto path_ptr = arg(invocation, 0);
+    auto suffix_ptr = arg(invocation, 1);
+    auto out_handle = arg(invocation, 2);
+    if(!path_ptr || !suffix_ptr || !out_handle) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "path concat args"));
+    }
+    std::string path;
+    if(path_ptr.value() != 0) {
+        auto read = read_guest_cstring(invocation.memory(), GuestPtr{path_ptr.value()});
+        if(read) path = std::move(read.value());
+    }
+    std::string suffix;
+    if(suffix_ptr.value() != 0) {
+        auto read = read_guest_cstring(invocation.memory(), GuestPtr{suffix_ptr.value()});
+        if(read) suffix = std::move(read.value());
+    }
+    if(!path.empty() && path.back() != '/' &&
+       (suffix.empty() || suffix.front() != '/')) {
+        path += '/';
+    }
+    path += suffix;
+    auto written = write_string_object(out_handle.value(), path, invocation.memory());
+    if(!written) return written;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::string_set_char(ApiInvocation& invocation) {
+    auto string_handle = arg(invocation, 0);
+    auto index = arg(invocation, 1);
+    auto ch = arg(invocation, 2);
+    if(!string_handle || !index || !ch) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "string set char args"));
+    }
+    auto content = read_string_object(string_handle.value(), invocation.memory());
+    if(!content) return Result<void>::failure(content.error());
+    if(index.value() < content.value().size()) {
+        content.value()[index.value()] = static_cast<char>(ch.value() & 0xff);
+        auto written = write_string_object(string_handle.value(), content.value(), invocation.memory());
+        if(!written) return written;
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_alloc(ApiInvocation& invocation) {
+    auto capacity = arg(invocation, 0);
+    if(!capacity) return Result<void>::failure(capacity.error());
+    auto buffer = std::make_shared<BitBufferObject>();
+    buffer->capacity = capacity.value();
+    invocation.set_result_u32(handles_->insert(buffer));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_reset(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    if(auto buffer = handles_->get<BitBufferObject>(handle.value())) buffer->bytes.clear();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_get_size(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto buffer = handles_->get<BitBufferObject>(handle.value());
+    const auto count = buffer ? buffer->bytes.size() : 0;
+    // bit_buffer_get_size answers in bits; *_get_size_bytes in bytes.
+    invocation.set_result_u32(static_cast<std::uint32_t>(
+        std::string(invocation.placement().name) == "bit_buffer_get_size" ? count * 8 : count));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_write_bytes(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto dest = arg(invocation, 1);
+    auto size = arg(invocation, 2);
+    if(!handle || !dest || !size) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "bit buffer write args"));
+    }
+    auto buffer = handles_->get<BitBufferObject>(handle.value());
+    if(!buffer || dest.value() == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const std::size_t count = std::min<std::size_t>(size.value(), buffer->bytes.size());
+    std::vector<std::byte> raw(count);
+    for(std::size_t i = 0; i < count; ++i) raw[i] = static_cast<std::byte>(buffer->bytes[i]);
+    (void)invocation.memory().write(GuestPtr{dest.value()}, raw);
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_get_byte(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto index = arg(invocation, 1);
+    if(!handle || !index) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "bit buffer byte args"));
+    }
+    auto buffer = handles_->get<BitBufferObject>(handle.value());
+    invocation.set_result_u32(
+        buffer && index.value() < buffer->bytes.size()
+            ? buffer->bytes[index.value()] : 0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_append_byte(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto byte = arg(invocation, 1);
+    if(!handle || !byte) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "bit buffer append args"));
+    }
+    const bool append = std::string(invocation.placement().name) == "bit_buffer_append_byte";
+    auto buffer = handles_->get<BitBufferObject>(handle.value());
+    if(buffer) {
+        if(append) {
+            buffer->bytes.push_back(static_cast<std::uint8_t>(byte.value()));
+        } else {
+            auto index = arg(invocation, 2);
+            if(index && index.value() < buffer->bytes.size()) {
+                buffer->bytes[index.value()] = static_cast<std::uint8_t>(byte.value());
+            }
+        }
+    }
+    invocation.set_result_u32(0);
     return Result<void>::success();
 }
 

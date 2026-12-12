@@ -536,6 +536,21 @@ Result<RunOutcome> UnicornCpuEngine::run_slice(RunBudget budget) {
         diagnostic += std::to_string(impl_->mem_fault_size);
         diagnostic += ")";
     }
+    if(outcome.reason == RunStopReason::MemoryFault ||
+       outcome.reason == RunStopReason::InvalidInstruction) {
+        char regs[160];
+        std::uint32_t rv[8] = {0};
+        static const uc_arm_reg names[8] = {
+            UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
+            UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_LR, UC_ARM_REG_SP};
+        for(int i = 0; i < 8; ++i) {
+            uc_reg_read(impl_->uc, names[i], &rv[i]);
+        }
+        (void)snprintf(regs, sizeof(regs),
+            " r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x lr=%08x sp=%08x",
+            rv[0], rv[1], rv[2], rv[3], rv[4], rv[5], rv[6], rv[7]);
+        diagnostic += regs;
+    }
     outcome.diagnostic = diagnostic;
     return Result<RunOutcome>::success(outcome);
 }

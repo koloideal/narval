@@ -21,6 +21,10 @@ class PeripheralService {
 public:
     PeripheralService(HandleTable& handles, GuestHeap& heap, GuestWorkQueue& work_queue);
 
+    // Fills imported-variable backing with firmware-shaped bus structs so
+    // guests that deref them directly (CS pin pokes, reg pokes) keep working.
+    Result<void> populate_variables(const struct LoadedFapImage& image, GuestMemory& memory);
+
     Result<void> register_handlers(ApiDispatcher& dispatcher);
     // Attaches the peripheral MMIO windows to the cpu engine.
     Result<void> attach(CpuEngine& engine);
@@ -90,6 +94,20 @@ private:
     Result<void> adc_convert_to_voltage(ApiInvocation& invocation);
     Result<void> resources_ext_pin_number(ApiInvocation& invocation);
     Result<void> power_float_result(ApiInvocation& invocation);
+    Result<void> generic_alloc(ApiInvocation& invocation);
+    Result<void> generic_free(ApiInvocation& invocation);
+    Result<void> default_subghz_frequency(ApiInvocation& invocation);
+    Result<void> subghz_frequency_at(ApiInvocation& invocation);
+    Result<void> subghz_preset_data(ApiInvocation& invocation);
+    Result<void> subghz_preset_data_size(ApiInvocation& invocation);
+    Result<void> subghz_preset_name(ApiInvocation& invocation);
+    Result<void> subghz_preset_count(ApiInvocation& invocation);
+    Result<void> subghz_frequency_count(ApiInvocation& invocation);
+
+    // Opaque handle for subghz worker/setting/environment objects.
+    struct OpaqueObject {
+        std::uint32_t value = 0;
+    };
 
     HandleTable* handles_;
     GuestHeap* heap_;
@@ -98,6 +116,8 @@ private:
     WindowDevice peripheral_window_;
     WindowDevice ppb_window_;
     std::unordered_map<std::uint32_t, std::uint32_t> regs_;
+    std::uint32_t subghz_preset_ptr_ = 0;
+    std::uint32_t subghz_preset_size_ = 0;
     std::array<InterruptLine, 26> interrupts_{};
     std::unordered_map<std::uint32_t, TimerState> timers_;
     std::unordered_map<std::uint32_t, GuestPtr> cached_strings_;

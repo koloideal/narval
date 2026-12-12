@@ -3,6 +3,7 @@
 #include <vector>
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <narval/api/api_import_layout.h>
 #include <narval/api/api_invocation.h>
@@ -34,6 +35,11 @@ using ApiTraceSink = std::function<void(const ApiTraceEvent&)>;
 class ApiDispatcher {
 public:
     Result<void> register_handler(std::string name, ApiHandler handler);
+    // Hands out a guest-callable function pointer inside the mapped thunk
+    // window that routes into `handler` through the normal dispatch path —
+    // for firmware vtables (SubGhzDeviceInterconnect and friends) where the
+    // guest blx'es raw pointers rather than imported symbols.
+    GuestPtr register_synthetic_thunk(std::string name, ApiHandler handler);
     void set_fallback_handler(ApiHandler handler);
     std::vector<std::string> handler_names() const;
     const ApiHandler* handler_for(const std::string& name) const;
@@ -49,6 +55,13 @@ private:
     std::unordered_map<std::string, ApiHandler> handlers_;
     ApiHandler fallback_;
     ApiTraceSink trace_sink_;
+    struct SyntheticThunk {
+        ApiImportPlacement placement;
+        ApiHandler handler;
+    };
+    // Stable storage: dispatch() hands out pointers into this deque.
+    std::deque<SyntheticThunk> synthetic_thunks_;
+    std::uint32_t next_synthetic_thunk_ = 0x60010000;
 };
 
 } // namespace narval

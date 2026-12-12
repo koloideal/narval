@@ -697,12 +697,30 @@ Result<void> NfcService::device_save_impl(ApiInvocation& invocation) {
 }
 
 Result<void> NfcService::protocol_data_alloc(ApiInvocation& invocation) {
-    invocation.set_result_u32(handles_->insert(std::make_shared<NfcObject>()));
+    // MfUltralight/MfClassic/etc are firmware-internal structs: member0 is the
+    // iso14443-3a base-data pointer and apps reach in directly (esubghz_chat
+    // reads it to zero session buffers). Hand out real guest memory: a fat
+    // zeroed container whose first word points at a base-data block.
+    auto container = heap_->allocate(2048, 4);
+    auto base = heap_->allocate(64, 4);
+    if(!container || !base) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const std::uint32_t base_ptr = base.value().value;
+    std::vector<std::byte> head{
+        static_cast<std::byte>(base_ptr & 0xffu),
+        static_cast<std::byte>((base_ptr >> 8u) & 0xffu),
+        static_cast<std::byte>((base_ptr >> 16u) & 0xffu),
+        static_cast<std::byte>((base_ptr >> 24u) & 0xffu)};
+    (void)invocation.memory().write(container.value(), head);
+    invocation.set_result_u32(container.value().value);
     return Result<void>::success();
 }
 
 Result<void> NfcService::protocol_data_free(ApiInvocation& invocation) {
-    handles_->remove(invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0);
+    auto ptr = invocation.arg32(0);
+    if(ptr && ptr.value() != 0) (void)heap_->free(GuestPtr{ptr.value()});
     invocation.set_result_u32(0);
     return Result<void>::success();
 }

@@ -98,7 +98,12 @@ Result<ApiImportLayoutPlan> ApiImportPlanner::plan(
         plan.placements.push_back(std::move(placement));
     }
 
-    plan.thunk_span_size = static_cast<std::size_t>(thunk_cursor - thunk_base.value);
+    // Always map at least the synthetic-thunk window as well: services may hand
+    // out guest-callable function pointers (device vtables) that land above the
+    // per-import placements and must still hit the API boundary hook.
+    plan.thunk_span_size = std::max<std::size_t>(
+        static_cast<std::size_t>(thunk_cursor - thunk_base.value),
+        0x20000);
     plan.variable_span_size = static_cast<std::size_t>(variable_cursor - variable_base.value);
     return Result<ApiImportLayoutPlan>::success(std::move(plan));
 }

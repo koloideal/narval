@@ -14,9 +14,22 @@ Result<void> ApiDispatcher::register_handler(std::string name, ApiHandler handle
     }
     const auto [_, inserted] = handlers_.emplace(std::move(name), std::move(handler));
     if(!inserted) {
-        return Result<void>::failure(Error::make(ErrorCode::AlreadyExists, "API handler is already registered"));
+        return Result<void>::failure(Error::make(ErrorCode::AlreadyExists, "API handler is already registered: " + name));
     }
     return Result<void>::success();
+}
+
+GuestPtr ApiDispatcher::register_synthetic_thunk(std::string name, ApiHandler handler) {
+    SyntheticThunk entry;
+    entry.placement.name = std::move(name);
+    entry.placement.kind = ApiSymbolKind::Function;
+    entry.placement.state = ApiResolutionState::Implemented;
+    entry.placement.resolved_address = GuestPtr{next_synthetic_thunk_ | 1u};
+    entry.placement.thunk_offset = next_synthetic_thunk_;
+    next_synthetic_thunk_ += 8;
+    entry.handler = std::move(handler);
+    synthetic_thunks_.push_back(std::move(entry));
+    return synthetic_thunks_.back().placement.resolved_address;
 }
 
 std::vector<std::string> ApiDispatcher::handler_names() const {
@@ -52,6 +65,16 @@ Result<ApiDispatchOutcome> ApiDispatcher::dispatch(
             break;
         }
     }
+    const ApiHandler* synthetic_handler = nullptr;
+    if(placement == nullptr) {
+        for(const auto& entry : synthetic_thunks_) {
+            if((entry.placement.resolved_address.value & ~1u) == thunk_pc.value) {
+                placement = &entry.placement;
+                synthetic_handler = &entry.handler;
+                break;
+            }
+        }
+    }
     if(placement == nullptr) {
         return Result<ApiDispatchOutcome>::failure(Error::make(
             ErrorCode::NotFound,
@@ -69,7 +92,9 @@ Result<ApiDispatchOutcome> ApiDispatcher::dispatch(
     ApiInvocation invocation{*placement, cpu, memory};
     const auto handler = handlers_.find(placement->name);
     Result<void> result = Result<void>::failure(Error::make(ErrorCode::Unimplemented, "API handler result was not set"));
-    if(handler != handlers_.end()) {
+    if(synthetic_handler != nullptr) {
+        result = (*synthetic_handler)(invocation);
+    } else if(handler != handlers_.end()) {
         result = handler->second(invocation);
     } else if(fallback_) {
         // Compatibility measurement: which unimplemented imports a run

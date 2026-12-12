@@ -87,6 +87,14 @@ public:
     Result<std::string> read_string_content(std::uint32_t handle, GuestMemory& memory) {
         return read_string_object(handle, memory);
     }
+    // FuriString backing: a handle-table object whose data field is the guest
+    // cstring pointer. Public so sibling services (storage) can resolve
+    // FuriString* arguments arriving as handles.
+    struct StringObject {
+        std::uint32_t data = 0;
+        std::uint32_t size = 0;
+        std::uint32_t capacity = 0;
+    };
 
 private:
     struct MutexObject {
@@ -102,6 +110,9 @@ private:
         std::uint32_t capacity = 0;
         std::uint32_t message_size = 0;
         std::deque<std::vector<std::byte>> messages;
+        // The power record's api_queue: firmware-internal apps push PowerMessage
+        // values here and expect the power service to answer synchronously.
+        bool power_api = false;
     };
     struct TimerObject {
         std::uint32_t callback = 0;
@@ -113,6 +124,15 @@ private:
     };
     struct RecordObject {
         std::string name;
+    };
+    // Shared handle for opaque guest objects that only need alloc/free
+    // identity (event loops, thread lists, app/plugin handles, protocol sets).
+    struct GenericObject {
+        std::uint32_t value = 0;
+    };
+    struct BitBufferObject {
+        std::vector<std::uint8_t> bytes;
+        std::size_t capacity = 0;
     };
     struct PubSubObject {
         struct Subscription {
@@ -133,11 +153,9 @@ private:
         std::uint32_t wait_mask = 0;
         std::uint32_t wait_options = 0;
     };
-    struct StringObject {
-        std::uint32_t data = 0;
-        std::uint32_t size = 0;
-        std::uint32_t capacity = 0;
-    };
+    // Shared flag word backing furi_thread_flags_*: the cooperative scheduler
+    // gives every context one pseudo id, so all ids alias this object.
+    std::uint32_t shared_thread_flags_handle_ = 0;
 
 
 
@@ -303,6 +321,20 @@ private:
     Result<void> record_exists(ApiInvocation& invocation);
     Result<void> record_create(ApiInvocation& invocation);
     Result<void> record_destroy(ApiInvocation& invocation);
+    Result<void> generic_alloc(ApiInvocation& invocation);
+    Result<void> generic_free(ApiInvocation& invocation);
+    Result<void> generic_value(ApiInvocation& invocation);
+    Result<void> power_get_pubsub(ApiInvocation& invocation);
+    Result<void> path_append(ApiInvocation& invocation);
+    Result<void> path_concat(ApiInvocation& invocation);
+    Result<void> string_set_char(ApiInvocation& invocation);
+    Result<void> bit_buffer_alloc(ApiInvocation& invocation);
+    Result<void> bit_buffer_free(ApiInvocation& invocation);
+    Result<void> bit_buffer_reset(ApiInvocation& invocation);
+    Result<void> bit_buffer_get_size(ApiInvocation& invocation);
+    Result<void> bit_buffer_write_bytes(ApiInvocation& invocation);
+    Result<void> bit_buffer_get_byte(ApiInvocation& invocation);
+    Result<void> bit_buffer_append_byte(ApiInvocation& invocation);
     Result<void> log_set_level(ApiInvocation& invocation);
     Result<void> datetime_to_timestamp(ApiInvocation& invocation);
     Result<void> locale_enum(ApiInvocation& invocation);
@@ -313,6 +345,11 @@ private:
     GuestWorkQueue* work_queue_;
     PeripheralService* peripherals_ = nullptr;
     std::uint32_t input_pubsub_handle_ = 0;
+    std::uint32_t power_pubsub_handle_ = 0;
+    std::uint32_t power_record_ptr_ = 0;
+    std::uint32_t notification_record_ptr_ = 0;
+    std::uint32_t notification_pubsub_handle_ = 0;
+    void process_power_api_message(const std::vector<std::byte>& message, ApiInvocation& invocation);
     // Records created by the guest itself via furi_record_create: open must
     // hand back the very data pointer it registered (cross-app data sharing).
     std::unordered_map<std::string, std::uint32_t> guest_records_;

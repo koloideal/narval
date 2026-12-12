@@ -25,6 +25,7 @@ public:
     GuestPtr base() const;
     std::size_t size() const;
     std::size_t allocated_bytes() const;
+    GuestMemory& memory();
 
 private:
     struct Block {

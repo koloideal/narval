@@ -369,6 +369,7 @@ Result<bool> RuntimeSession::pump_guest_work(std::uint64_t max_instructions) {
         work_queue_->push(std::move(*item));
         return Result<bool>::success(true);
     }
+    if(item->finish) item->finish(*memory_);
     if(item->result) {
         item->result->done = true;
         item->result->r0 = callback_context.r[0];

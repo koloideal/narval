@@ -3,6 +3,8 @@
 #include <array>
 #include <cstring>
 #include <functional>
+#include <map>
+#include <narval/application/fap_image_loader.h>
 #include <narval/memory/guest_string.h>
 #include <optional>
 
@@ -284,6 +286,263 @@ Result<void> PeripheralService::return_zero(ApiInvocation& invocation) {
 
 Result<void> PeripheralService::return_one(ApiInvocation& invocation) {
     invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::generic_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<OpaqueObject>()));
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::generic_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::default_subghz_frequency(ApiInvocation& invocation) {
+    // Sub-GHz correct-empty backend: the CC1101 ships with a 433.92 MHz
+    // default region preset.
+    invocation.set_result_u32(433920000);
+    return Result<void>::success();
+}
+
+static void materialize_subghz_preset(
+    GuestHeap* heap,
+    GuestMemory& memory,
+    std::uint32_t& ptr_out,
+    std::uint32_t& size_out) {
+    if(ptr_out != 0) return;
+    // CC1101 register pairs (addr,value) + 0,0 terminator + 8 PA-table bytes —
+    // the firmware preset_data wire format apps index into directly.
+    static const std::uint8_t preset[] = {
+        0x00, 0x29, 0x02, 0x0e, 0x03, 0x47, 0x08, 0x32,
+        0x0b, 0x06, 0x0c, 0x1d, 0x0d, 0x1c, 0x0e, 0x47,
+        0x10, 0xb0, 0x11, 0x32, 0x12, 0x14, 0x13, 0x22,
+        0x14, 0xe9, 0x15, 0xca, 0x18, 0x18, 0x19, 0x16,
+        0x1b, 0x43, 0x1c, 0x40, 0x1d, 0x91, 0x21, 0x56,
+        0x22, 0x11, 0x23, 0xe9, 0x24, 0x2a, 0x25, 0x00,
+        0x26, 0x1f, 0x29, 0x59, 0x2a, 0x81, 0x2b, 0x35,
+        0x2c, 0x09, 0x2d, 0x51, 0x2e, 0x31, 0x2f, 0x41,
+        0x30, 0x04, 0x00, 0x00,
+        0x00, 0x12, 0x35, 0x67, 0x8c, 0x50, 0xc0, 0xc0,
+    };
+    auto allocation = heap->allocate(sizeof(preset), 4);
+    if(!allocation) return;
+    std::vector<std::byte> bytes(sizeof(preset));
+    for(std::size_t i = 0; i < sizeof(preset); ++i) {
+        bytes[i] = static_cast<std::byte>(preset[i]);
+    }
+    (void)memory.write(allocation.value(), bytes);
+    ptr_out = allocation.value().value;
+    size_out = sizeof(preset);
+}
+
+Result<void> PeripheralService::subghz_preset_data(ApiInvocation& invocation) {
+    materialize_subghz_preset(heap_, invocation.memory(), subghz_preset_ptr_, subghz_preset_size_);
+    invocation.set_result_u32(subghz_preset_ptr_);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::subghz_preset_data_size(ApiInvocation& invocation) {
+    materialize_subghz_preset(heap_, invocation.memory(), subghz_preset_ptr_, subghz_preset_size_);
+    invocation.set_result_u32(subghz_preset_size_);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::subghz_preset_name(ApiInvocation& invocation) {
+    invocation.set_result_u32(guest_cstring(invocation.memory(), "AM650").value);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::subghz_preset_count(ApiInvocation& invocation) {
+    invocation.set_result_u32(4);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::subghz_frequency_count(ApiInvocation& invocation) {
+    invocation.set_result_u32(8);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::subghz_frequency_at(ApiInvocation& invocation) {
+    static const std::uint32_t frequencies[8] = {
+        300000000, 315000000, 348000000, 390000000,
+        418000000, 433920000, 868350000, 915000000,
+    };
+    auto index = arg(invocation, 1);
+    const std::uint32_t idx = index ? index.value() % 8 : 0;
+    invocation.set_result_u32(frequencies[idx]);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::populate_variables(const LoadedFapImage& image, GuestMemory& memory) {
+    const auto w32 = [&memory](GuestPtr at, std::uint32_t value) {
+        std::vector<std::byte> bytes(4);
+        for(int i = 0; i < 4; ++i) bytes[i] = static_cast<std::byte>((value >> (8u * i)) & 0xffu);
+        return memory.write(at, bytes);
+    };
+    const auto alloc_struct = [this, &memory](std::uint32_t size) -> std::uint32_t {
+        auto allocation = heap_->allocate(size, 4);
+        if(!allocation) return 0;
+        std::vector<std::byte> zeros(size, std::byte{0});
+        (void)memory.write(allocation.value(), zeros);
+        return allocation.value().value;
+    };
+    // Unique pin backing cache so repeated handles share GpioPin structs.
+    std::map<std::pair<std::uint32_t, std::uint16_t>, std::uint32_t> pins;
+    const auto pin = [&alloc_struct, &w32, &pins, &memory](
+                         std::uint32_t port, std::uint16_t mask) -> std::uint32_t {
+        const auto key = std::make_pair(port, mask);
+        const auto cached = pins.find(key);
+        if(cached != pins.end()) return cached->second;
+        const std::uint32_t at = alloc_struct(8);
+        if(at == 0) return 0;
+        (void)w32(GuestPtr{at}, port);
+        const std::vector<std::byte> pin_bytes{
+            static_cast<std::byte>(mask & 0xffu), static_cast<std::byte>((mask >> 8u) & 0xffu),
+            std::byte{0}, std::byte{0}};
+        (void)memory.write(GuestPtr{at + 4}, pin_bytes);
+        pins[key] = at;
+        return at;
+    };
+    constexpr std::uint32_t gpioa = 0x48000000;
+    constexpr std::uint32_t gpiob = 0x48000400;
+    constexpr std::uint32_t spi1 = 0x40013000; // STM32WB55 SPI1 (bus_r)
+    constexpr std::uint32_t spi2 = 0x40003800; // SPI2 (bus_d)
+    constexpr std::uint32_t i2c1 = 0x40005400; // internal power bus
+    constexpr std::uint32_t i2c3 = 0x40005C00; // external bus
+    for(const auto& placement : image.api_import_plan.placements) {
+        if(placement.kind != ApiSymbolKind::Variable) continue;
+        const GuestPtr at = placement.resolved_address;
+        if(at.value == 0) continue;
+        const std::string& name = placement.name;
+        if(name == "furi_hal_spi_bus_r" || name == "furi_hal_spi_bus_d") {
+            if(placement.backing_size < 12) continue;
+            // FuriHalSpiBus { spi, callback, current_handle }
+            (void)w32(at, name == "furi_hal_spi_bus_r" ? spi1 : spi2);
+        } else if(name.rfind("furi_hal_spi_bus_handle_", 0) == 0) {
+            if(placement.backing_size < 24) continue;
+            const bool bus_d =
+                name.find("display") != std::string::npos ||
+                name.find("sd_") != std::string::npos;
+            // FuriHalSpiBus { spi, callback, current_handle }
+            const std::uint32_t bus = alloc_struct(12);
+            if(bus != 0) (void)w32(GuestPtr{bus}, bus_d ? spi2 : spi1);
+            // External connector: miso pa6, mosi pa7, sck pb3, cs pa4.
+            const std::uint32_t miso = pin(gpioa, 1u << 6u);
+            const std::uint32_t mosi = pin(gpioa, 1u << 7u);
+            const std::uint32_t sck = pin(gpiob, 1u << 3u);
+            const std::uint32_t cs = pin(gpioa, 1u << 4u);
+            // FuriHalSpiBusHandle { bus, callback, miso, mosi, sck, cs }
+            (void)w32(at, bus);
+            (void)w32(at + 4, 0);
+            (void)w32(at + 8, miso);
+            (void)w32(at + 12, mosi);
+            (void)w32(at + 16, sck);
+            (void)w32(at + 20, cs);
+        } else if(name == "furi_hal_i2c_handle_external" || name == "furi_hal_i2c_handle_power") {
+            if(placement.backing_size < 8) continue;
+            const std::uint32_t bus = alloc_struct(12);
+            if(bus != 0) {
+                (void)w32(GuestPtr{bus}, name == "furi_hal_i2c_handle_power" ? i2c1 : i2c3);
+            }
+            (void)w32(at, bus);
+            (void)w32(at + 4, 0);
+        } else if(name == "furi_hal_i2c_bus_external" || name == "furi_hal_i2c_bus_power") {
+            if(placement.backing_size < 12) continue;
+            (void)w32(at, name == "furi_hal_i2c_bus_power" ? i2c1 : i2c3);
+        } else if(name == "gpio_pins" || name == "input_pins") {
+            // Firmware resource tables apps iterate directly (12/16-byte
+            // records). GpioPinRecord {pin, name, channel u8, pwm u8, number
+            // u8, debug u8}; InputPin {pin, key u32, inverted u8, name}.
+            const auto name_ptr = [&alloc_struct, &memory](const char* text) -> std::uint32_t {
+                const std::size_t len = std::strlen(text) + 1;
+                const std::uint32_t at2 = alloc_struct(static_cast<std::uint32_t>(len));
+                if(at2 == 0) return 0;
+                std::vector<std::byte> bytes(len);
+                for(std::size_t i = 0; i < len; ++i) {
+                    bytes[i] = static_cast<std::byte>(static_cast<unsigned char>(text[i]));
+                }
+                (void)memory.write(GuestPtr{at2}, bytes);
+                return at2;
+            };
+            if(name == "gpio_pins") {
+                constexpr std::uint32_t gpioc = 0x48000800;
+                struct Record { std::uint32_t port; std::uint16_t mask; const char* text; std::uint8_t channel; std::uint8_t pwm; std::uint8_t number; std::uint8_t debug; };
+                static const Record records[] = {
+                    {gpioa, 1u << 7, "PA7", 12, 1, 2, 0},
+                    {gpioa, 1u << 6, "PA6", 11, 0, 3, 0},
+                    {gpioa, 1u << 4, "PA4", 9, 2, 4, 0},
+                    {gpiob, 1u << 3, "PB3", 0, 0, 5, 0},
+                    {gpiob, 1u << 2, "PB2", 0, 0, 6, 0},
+                    {gpioc, 1u << 3, "PC3", 4, 0, 7, 0},
+                    {gpioa, 1u << 14, "PA14", 0, 0, 10, 1},
+                    {gpioa, 1u << 13, "PA13", 0, 0, 12, 1},
+                    {gpiob, 1u << 6, "PB6", 0, 0, 13, 1},
+                    {gpiob, 1u << 7, "PB7", 0, 0, 14, 1},
+                    {gpioc, 1u << 1, "PC1", 2, 0, 15, 0},
+                    {gpioc, 1u << 0, "PC0", 1, 0, 16, 0},
+                    {gpiob, 1u << 14, "PB14", 0, 0, 17, 1},
+                    {gpiob, 1u << 8, "PB8", 0, 0, 0, 1},
+                    {gpiob, 1u << 9, "PB9", 0, 0, 0, 1},
+                };
+                constexpr std::size_t record_size = 12;
+                constexpr std::size_t count = sizeof(records) / sizeof(records[0]);
+                if(placement.backing_size < count * record_size) continue;
+                std::vector<std::byte> table(count * record_size, std::byte{0});
+                for(std::size_t i = 0; i < count; ++i) {
+                    const Record& rec = records[i];
+                    const std::uint32_t off = static_cast<std::uint32_t>(i * record_size);
+                    const std::uint32_t pin_ptr = pin(rec.port, rec.mask);
+                    const std::uint32_t text_ptr = name_ptr(rec.text);
+                    for(int b = 0; b < 4; ++b) {
+                        table[off + b] = static_cast<std::byte>((pin_ptr >> (8u * b)) & 0xffu);
+                        table[off + 4 + b] = static_cast<std::byte>((text_ptr >> (8u * b)) & 0xffu);
+                    }
+                    table[off + 8] = static_cast<std::byte>(rec.channel);
+                    table[off + 9] = static_cast<std::byte>(rec.pwm);
+                    table[off + 10] = static_cast<std::byte>(rec.number);
+                    table[off + 11] = static_cast<std::byte>(rec.debug);
+                }
+                (void)memory.write(at, table);
+            } else {
+                constexpr std::uint32_t gpioc = 0x48000800;
+                constexpr std::uint32_t gpioh = 0x48001c00;
+                struct Record { std::uint32_t port; std::uint16_t mask; std::uint32_t key; std::uint8_t inverted; const char* text; };
+                static const Record records[] = {
+                    {gpiob, 1u << 10, 0, 1, "Up"},
+                    {gpioc, 1u << 6, 1, 1, "Down"},
+                    {gpiob, 1u << 12, 2, 1, "Right"},
+                    {gpiob, 1u << 11, 3, 1, "Left"},
+                    {gpioh, 1u << 3, 4, 0, "OK"},
+                    {gpioc, 1u << 13, 5, 1, "Back"},
+                };
+                constexpr std::size_t record_size = 16;
+                constexpr std::size_t count = sizeof(records) / sizeof(records[0]);
+                if(placement.backing_size < count * record_size) continue;
+                std::vector<std::byte> table(count * record_size, std::byte{0});
+                for(std::size_t i = 0; i < count; ++i) {
+                    const Record& rec = records[i];
+                    const std::size_t off = i * record_size;
+                    const std::uint32_t pin_ptr = pin(rec.port, rec.mask);
+                    const std::uint32_t text_ptr = name_ptr(rec.text);
+                    for(int b = 0; b < 4; ++b) {
+                        table[off + b] = static_cast<std::byte>((pin_ptr >> (8u * b)) & 0xffu);
+                        table[off + 4 + b] = static_cast<std::byte>((rec.key >> (8u * b)) & 0xffu);
+                        table[off + 12 + b] = static_cast<std::byte>((text_ptr >> (8u * b)) & 0xffu);
+                    }
+                    table[off + 8] = static_cast<std::byte>(rec.inverted);
+                }
+                (void)memory.write(at, table);
+            }
+        } else if(name == "gpio_pins_count" || name == "input_pins_count") {
+            if(placement.backing_size < 4) continue;
+            (void)w32(at, name == "gpio_pins_count" ? 15u : 6u);
+        }
+    }
     return Result<void>::success();
 }
 
@@ -779,6 +1038,39 @@ Result<void> PeripheralService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_hal_subghz_sleep", &PeripheralService::return_zero},
         {"furi_hal_subghz_is_frequency_valid", &PeripheralService::return_one},
         {"furi_hal_subghz_is_tx_allowed", &PeripheralService::return_one},
+        {"subghz_tx_rx_worker_alloc", &PeripheralService::generic_alloc},
+        {"subghz_tx_rx_worker_free", &PeripheralService::generic_free},
+        {"subghz_tx_rx_worker_start", &PeripheralService::return_zero},
+        {"subghz_tx_rx_worker_stop", &PeripheralService::return_zero},
+        {"subghz_tx_rx_worker_write", &PeripheralService::return_zero},
+        {"subghz_tx_rx_worker_read", &PeripheralService::return_zero},
+        {"subghz_tx_rx_worker_is_running", &PeripheralService::return_zero},
+        {"subghz_tx_rx_worker_set_callback_have_read", &PeripheralService::return_zero},
+        {"subghz_devices_is_connect", &PeripheralService::return_zero},
+        {"subghz_devices_set_async_mirror_pin", &PeripheralService::return_zero},
+        {"subghz_setting_alloc", &PeripheralService::generic_alloc},
+        {"subghz_setting_free", &PeripheralService::generic_free},
+        {"subghz_setting_load", &PeripheralService::return_one},
+        {"subghz_setting_get_default_frequency", &PeripheralService::default_subghz_frequency},
+        {"subghz_setting_get_frequency_count", &PeripheralService::subghz_frequency_count},
+        {"subghz_setting_get_hopper_frequency_count", &PeripheralService::return_zero},
+        {"subghz_setting_get_hopper_frequency", &PeripheralService::default_subghz_frequency},
+        {"subghz_setting_get_preset_count", &PeripheralService::subghz_preset_count},
+        {"subghz_setting_get_frequency", &PeripheralService::subghz_frequency_at},
+        {"subghz_setting_get_frequency_default_index", &PeripheralService::return_zero},
+        {"subghz_setting_get_preset_name", &PeripheralService::subghz_preset_name},
+        {"subghz_setting_get_inx_preset_by_name", &PeripheralService::return_zero},
+        {"subghz_setting_get_preset_data", &PeripheralService::subghz_preset_data},
+        {"subghz_setting_get_preset_data_by_name", &PeripheralService::subghz_preset_data},
+        {"subghz_setting_get_preset_data_size", &PeripheralService::subghz_preset_data_size},
+        {"subghz_setting_load_custom_preset", &PeripheralService::return_one},
+        {"subghz_setting_delete_custom_preset", &PeripheralService::return_one},
+        {"subghz_environment_alloc", &PeripheralService::generic_alloc},
+        {"subghz_environment_free", &PeripheralService::generic_free},
+        {"subghz_environment_set_came_atomo_rainbow_table_file_name", &PeripheralService::return_zero},
+        {"subghz_environment_set_protocol_registry", &PeripheralService::return_zero},
+        {"subghz_environment_get_protocol_name_registry", &PeripheralService::return_zero},
+        {"infrared_worker_rx_enable_blink_on_receiving", &PeripheralService::return_zero},
         {"furi_hal_subghz_load_custom_preset", &PeripheralService::return_zero},
         {"furi_hal_subghz_set_frequency_and_path", &PeripheralService::return_zero},
         {"furi_hal_subghz_set_frequency", &PeripheralService::return_zero},

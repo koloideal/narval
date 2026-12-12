@@ -166,6 +166,43 @@ void register_extra_firmware_variables(ApiCatalog& catalog) {
 }
 
 
+void register_bus_variables(ApiCatalog& catalog) {
+    // Firmware bus structs guests dereference directly: spi bus handles carry
+    // GpioPin pointers apps poke via raw MMIO (CS toggling in nrf24 drivers).
+    const std::pair<const char*, std::size_t> sizes[] = {
+        {"furi_hal_spi_bus_handle_external", 24},
+        {"furi_hal_spi_bus_handle_subghz", 24},
+        {"furi_hal_spi_bus_handle_nfc", 24},
+        {"furi_hal_spi_bus_handle_display", 24},
+        {"furi_hal_spi_bus_handle_sd_fast", 24},
+        {"furi_hal_spi_bus_handle_sd_slow", 24},
+        {"furi_hal_spi_bus_r", 12},
+        {"furi_hal_spi_bus_d", 12},
+        {"furi_hal_i2c_handle_external", 8},
+        {"furi_hal_i2c_handle_power", 8},
+        {"furi_hal_i2c_bus_external", 12},
+        {"furi_hal_i2c_bus_power", 12},
+        {"gpio_pins", 180}, // 15 GpioPinRecord * 12 bytes
+        {"gpio_pins_count", 4},
+        {"input_pins", 96}, // 6 InputPin * 16 bytes
+        {"input_pins_count", 4},
+        {"furi_hal_spi_preset_2edge_low_8m", 40},
+        {"furi_hal_spi_preset_1edge_low_8m", 40},
+        {"furi_hal_spi_preset_1edge_low_4m", 40},
+        {"furi_hal_spi_preset_1edge_low_16m", 40},
+        {"furi_hal_spi_preset_1edge_low_2m", 40},
+    };
+    for(const auto& [name, size] : sizes) {
+        ApiSymbolDescription variable;
+        variable.name = name;
+        variable.kind = ApiSymbolKind::Variable;
+        variable.availability = ApiSymbolAvailability::Implemented;
+        variable.backing_size = size;
+        variable.backing_alignment = 4;
+        (void)catalog.register_symbol(variable);
+    }
+}
+
 void register_note_variables(ApiCatalog& catalog) {
     for(const char* variable_name : {
             "message_note_c2",
@@ -365,6 +402,7 @@ Result<std::unique_ptr<RuntimeHost>> RuntimeHost::create(RuntimeHostOptions opti
     register_gpio_ext_pins(host->impl_->catalog);
     register_extra_firmware_variables(host->impl_->catalog);
     register_note_variables(host->impl_->catalog);
+    register_bus_variables(host->impl_->catalog);
     host->impl_->dispatcher.set_fallback_handler([](ApiInvocation& invocation) {
         invocation.set_result_u32(0);
         return Result<void>::success();
@@ -466,7 +504,7 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
     auto bt_registered = impl_->bt->register_handlers(impl_->dispatcher);
     if(!bt_registered) return bt_registered;
 
-    impl_->subghz = std::make_unique<SubGhzService>(impl_->handles);
+    impl_->subghz = std::make_unique<SubGhzService>(impl_->handles, &impl_->session->heap());
     auto subghz_registered = impl_->subghz->register_handlers(impl_->dispatcher);
     if(!subghz_registered) return subghz_registered;
     auto notification_registered = impl_->notification->register_handlers(impl_->dispatcher);
@@ -555,6 +593,11 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
         impl_->session->image(),
         *impl_->peripherals);
     if(!hardware_prepared) return hardware_prepared;
+
+    auto variables_populated = impl_->peripherals->populate_variables(
+        impl_->session->image(),
+        impl_->engine->memory());
+    if(!variables_populated) return variables_populated;
 
     return Result<void>::success();
 #else

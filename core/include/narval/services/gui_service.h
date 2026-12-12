@@ -100,6 +100,9 @@ private:
         std::uint32_t index = 0;
         std::uint32_t callback = 0;
         std::uint32_t context = 0;
+        // submenu_add_item_ex: callback fires for any Ok input type with
+        // (context, input_type, index) instead of (context, index) on Short.
+        bool has_extended = false;
     };
     struct SubmenuObject {
         std::vector<SubmenuItem> items;
@@ -213,6 +216,30 @@ private:
         std::uint32_t result_callback = 0;
         std::uint32_t context = 0;
         std::uint32_t icon_ptr = 0;
+        std::int32_t icon_x = 0;
+        std::int32_t icon_y = 0;
+    };
+    struct ViewHolderObject {
+        std::uint32_t view_handle = 0;
+        std::uint32_t back_callback = 0;
+        std::uint32_t back_context = 0;
+        bool attached = false;
+        bool dirty = false;
+    };
+    struct ButtonMenuItem {
+        std::string label;
+        std::int32_t index = 0;
+        std::uint32_t callback = 0;
+        std::uint32_t context = 0;
+        std::uint32_t type = 0; // ButtonMenuItemType
+    };
+    struct ButtonMenuObject {
+        std::vector<ButtonMenuItem> items;
+        std::string header;
+        std::int32_t selected = 0;
+    };
+    struct EmptyScreenObject {
+        std::uint32_t unused = 0;
     };
     struct PopupObject {
         std::string header;
@@ -245,6 +272,21 @@ private:
         std::map<std::uint32_t, std::uint32_t> scene_states;
     };
     struct ViewDispatcherObject {
+        // Materialized firmware struct ViewDispatcher in guest memory; the
+        // object also lives in the handle table and dispatcher_ptr_map_
+        // translates struct pointer -> handle for API args.
+        std::uint32_t struct_ptr = 0;
+        // Materialized struct ViewPort reachable through struct_ptr + 0x14;
+        // apps that hook the dispatcher's viewport read draw/input callbacks
+        // straight out of it.
+        std::uint32_t view_port_ptr = 0;
+        // App-installed overrides on the dispatcher's internal viewport (set
+        // through view_port_*_callback_set with the struct pointer).
+        std::uint32_t vp_draw_callback = 0;
+        std::uint32_t vp_draw_context = 0;
+        std::uint32_t vp_input_callback = 0;
+        std::uint32_t vp_input_context = 0;
+        std::uint32_t event_loop_handle = 0;
         std::map<std::uint32_t, std::uint32_t> views;
         std::uint32_t current_view = 0xffffffffu;
         std::uint32_t navigation_callback = 0;
@@ -286,6 +328,11 @@ private:
     Result<void> view_set_draw_callback(ApiInvocation& invocation);
     Result<void> view_set_input_callback(ApiInvocation& invocation);
     Result<void> view_set_context(ApiInvocation& invocation);
+    Result<void> view_holder_alloc(ApiInvocation& invocation);
+    Result<void> view_holder_free(ApiInvocation& invocation);
+    Result<void> view_holder_set_view(ApiInvocation& invocation);
+    Result<void> view_holder_set_back_callback(ApiInvocation& invocation);
+    Result<void> view_holder_attach_to_gui(ApiInvocation& invocation);
     Result<void> view_allocate_model(ApiInvocation& invocation);
     Result<void> view_get_model(ApiInvocation& invocation);
     Result<void> view_commit_model(ApiInvocation& invocation);
@@ -310,6 +357,30 @@ private:
     Result<void> submenu_reset(ApiInvocation& invocation);
     Result<void> submenu_set_header(ApiInvocation& invocation);
     Result<void> submenu_set_selected_item(ApiInvocation& invocation);
+    Result<void> submenu_get_selected_item(ApiInvocation& invocation);
+    Result<void> submenu_add_item_ex(ApiInvocation& invocation);
+    Result<void> submenu_add_lockable_item(ApiInvocation& invocation);
+    Result<void> submenu_change_item_label(ApiInvocation& invocation);
+    Result<void> submenu_remove_item(ApiInvocation& invocation);
+    Result<void> canvas_reset(ApiInvocation& invocation);
+    Result<void> icon_get_width(ApiInvocation& invocation);
+    Result<void> elements_string_fit_width(ApiInvocation& invocation);
+    Result<void> dialog_message_set_icon(ApiInvocation& invocation);
+    Result<void> button_menu_alloc(ApiInvocation& invocation);
+    Result<void> button_menu_free(ApiInvocation& invocation);
+    Result<void> button_menu_get_view(ApiInvocation& invocation);
+    Result<void> button_menu_add_item(ApiInvocation& invocation);
+    Result<void> button_menu_set_header(ApiInvocation& invocation);
+    Result<void> button_menu_set_selected_item(ApiInvocation& invocation);
+    Result<void> button_menu_reset(ApiInvocation& invocation);
+    Result<void> empty_screen_alloc(ApiInvocation& invocation);
+    Result<void> empty_screen_free(ApiInvocation& invocation);
+    Result<void> empty_screen_get_view(ApiInvocation& invocation);
+    Result<void> view_dispatcher_get_event_loop(ApiInvocation& invocation);
+    Result<void> scene_manager_get_current_scene(ApiInvocation& invocation);
+    Result<void> elements_text_box(ApiInvocation& invocation);
+    void draw_button_menu_host(ButtonMenuObject& menu);
+    bool handle_button_menu_key(ButtonMenuObject& menu, InputKey key, InputType type);
     Result<void> scene_manager_alloc(ApiInvocation& invocation);
     Result<void> scene_manager_free(ApiInvocation& invocation);
     Result<void> scene_manager_next_scene(ApiInvocation& invocation);
@@ -341,6 +412,7 @@ private:
     Result<void> variable_item_list_get_view(ApiInvocation& invocation);
     Result<void> variable_item_list_add(ApiInvocation& invocation);
     Result<void> variable_item_list_get_selected_item_index(ApiInvocation& invocation);
+    Result<void> variable_item_list_get(ApiInvocation& invocation);
     Result<void> canvas_set_bitmap_mode(ApiInvocation& invocation);
     Result<void> variable_item_list_set_enter_callback(ApiInvocation& invocation);
     Result<void> variable_item_set_current_value_index(ApiInvocation& invocation);
@@ -499,6 +571,12 @@ private:
     void paint_icon(CanvasObject& canvas, std::int32_t x, std::int32_t y, const DecodedIcon& icon);
     IconFrameInfo read_icon_info(GuestMemory& memory, std::uint32_t icon_ptr);
     void sync_guest_canvas_buffer(GuestMemory& memory, bool to_guest);
+    // Lazily materializes the canvas struct + guest framebuffer mirror and
+    // returns the value passed to guests wherever firmware passes `Canvas*`.
+    std::uint32_t canvas_arg();
+    // Wraps a draw work item's prepare (snapshot + mirror refresh) and adds a
+    // finish hook that merges guest-modified mirror bytes into framebuffer_.
+    void attach_framebuffer_mirror(GuestWorkItem& item);
     void emit_back_navigation(const std::shared_ptr<ViewDispatcherObject>& dispatcher);
     std::optional<bool> invoke_scene_event(std::shared_ptr<struct SceneManagerObjectT>& manager, std::uint32_t event_type, std::uint32_t event_data);
     Result<void> view_dispatcher_set_tick_event_callback(ApiInvocation& invocation);
@@ -520,12 +598,26 @@ private:
 
     Result<std::shared_ptr<CanvasObject>> canvas_from(ApiInvocation& invocation);
     Result<std::shared_ptr<ViewPortObject>> view_port_from(ApiInvocation& invocation, std::size_t index);
+    // ViewDispatcher can arrive either as a handle (normal apps) or as the
+    // materialized struct pointer (firmware-internal apps that reach in).
+    std::shared_ptr<ViewDispatcherObject> resolve_dispatcher(std::uint32_t value);
+    // Synthetic-thunk targets standing in for firmware-internal
+    // view_dispatcher_draw_callback / view_dispatcher_input_callback: an app
+    // that hooks the dispatcher viewport chains to these.
+    Result<void> dispatcher_view_port_draw_thunk(ApiInvocation& invocation);
+    Result<void> dispatcher_view_port_input_thunk(ApiInvocation& invocation);
+    void dispatch_current_view_draw(const std::shared_ptr<ViewDispatcherObject>& dispatcher);
+    Result<bool> handle_dispatcher_input(std::shared_ptr<ViewDispatcherObject> dispatcher,
+                                         InputKey key, InputType type, GuestMemory& memory);
     void enqueue_view_port_draw(const std::shared_ptr<ViewPortObject>& view_port);
     std::shared_ptr<FileBrowserObject> modal_file_browser_;
     // dialog_message_show is the blocking dialogs-service API: the guest waits
     // on WaitReason::DialogMessage until a key maps to a DialogMessageButton.
     std::shared_ptr<DialogExObject> modal_dialog_message_;
     std::optional<std::uint32_t> dialog_message_result_;
+    // view_holder renders a plain View attached straight to the GUI record —
+    // no view dispatcher involved.
+    std::shared_ptr<ViewHolderObject> view_holder_;
     void set_canvas_pixel(CanvasObject& canvas, std::int32_t x, std::int32_t y);
     void draw_text(CanvasObject& canvas, std::int32_t x, std::int32_t y, const std::string& text);
     void draw_aligned_line(
@@ -570,8 +662,25 @@ private:
     // (Arduboy ports and framebuffer hackers read/write it raw).
     GuestPtr guest_canvas_buffer_{0};
     bool guest_buffer_active_ = false;
+    // Materialized `struct Canvas` for firmware-internal API consumers
+    // (Arduboy-family runtimes, doom-style ports): they read the u8g2
+    // framebuffer pointer at Canvas+0x34 and blit raw bytes into it without
+    // calling canvas_commit. canvas_arg() hands the guest this pointer in
+    // draw callbacks and from direct_draw_acquire.
+    GuestPtr canvas_struct_{0};
+    // Per-draw mirror bookkeeping: the draw item's prepare hook snapshots the
+    // host framebuffer into the guest mirror; the finish hook copies back
+    // only the bytes the guest modified.
+    std::vector<std::byte> draw_fb_snapshot_;
     std::uint32_t input_sequence_ = 0;
     std::uint32_t active_input_viewport_ = 0;
+    // Synthetic-thunk addresses planted in materialized dispatcher ViewPorts.
+    std::uint32_t dispatcher_draw_thunk_ = 0;
+    std::uint32_t dispatcher_input_thunk_ = 0;
+    // Materialized-struct translations: dispatcher struct ptr -> handle, and
+    // dispatcher-internal view_port struct ptr -> dispatcher handle.
+    std::map<std::uint32_t, std::uint32_t> dispatcher_ptr_map_;
+    std::map<std::uint32_t, std::uint32_t> dispatcher_view_port_map_;
 };
 
 } // namespace narval

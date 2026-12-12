@@ -6,6 +6,8 @@
 #include <narval/services/storage_service.h>
 
 #include <narval/memory/guest_string.h>
+#include <narval/services/furi_service.h>
+#include <optional>
 #include <system_error>
 
 namespace narval {
@@ -542,15 +544,29 @@ Result<void> StorageService::common_copy(ApiInvocation& invocation) {
 }
 
 Result<void> StorageService::common_resolve_app_directory(ApiInvocation& invocation) {
-    // The path already points at the app data area; make sure it exists.
-    auto path_ptr = arg(invocation, 0);
-    if(!path_ptr) return Result<void>::failure(path_ptr.error());
-    auto path = read_guest_cstring(invocation.memory(), GuestPtr{path_ptr.value()});
-    if(!path) return Result<void>::failure(path.error());
-    auto resolved = vfs_->resolve(path.value());
-    if(resolved) {
-        std::error_code error;
-        std::filesystem::create_directories(resolved.value(), error);
+    // Firmware signature: (Storage* storage, FuriString* path) — arg1 is a
+    // FuriString HANDLE, not a raw cstring. Resolve the string object's data
+    // pointer; fall back to reading the argument as a direct pointer for
+    // callers that pass a raw char*.
+    auto path_arg = arg(invocation, 1);
+    if(!path_arg) return Result<void>::failure(path_arg.error());
+    std::optional<std::string> path;
+    if(auto str = handles_->get<FuriService::StringObject>(path_arg.value())) {
+        if(str->data != 0) {
+            auto read = read_guest_cstring(invocation.memory(), GuestPtr{str->data});
+            if(read) path = read.value();
+        }
+    }
+    if(!path || path->empty()) {
+        auto read = read_guest_cstring(invocation.memory(), GuestPtr{path_arg.value()});
+        if(read) path = read.value();
+    }
+    if(path && !path->empty()) {
+        auto resolved = vfs_->resolve(*path);
+        if(resolved) {
+            std::error_code error;
+            std::filesystem::create_directories(resolved.value(), error);
+        }
     }
     invocation.set_result_u32(fse_ok);
     return Result<void>::success();
@@ -1459,7 +1475,9 @@ Result<void> StorageService::saved_struct_load(ApiInvocation& invocation) {
     if(!path) return Result<void>::failure(path.error());
     auto resolved = vfs_->resolve(path.value());
     bool ok = false;
-    if(resolved && std::filesystem::exists(resolved.value())) {
+    // is_regular_file, not exists: a resolved app-data directory satisfies
+    // exists() and ifstream read on it throws basic_filebuf::underflow.
+    if(resolved && std::filesystem::is_regular_file(resolved.value())) {
         std::ifstream in(resolved.value(), std::ios::binary);
         std::vector<char> content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         const std::size_t header_size = 8;
