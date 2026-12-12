@@ -380,6 +380,12 @@ Result<void> GuiService::view_port_input_callback_set(ApiInvocation& invocation)
 }
 
 Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory& memory) {
+    if(modal_dialog_message_ && !dialog_message_result_ && type == InputType::Short) {
+        if(auto result = dialog_key_result(*modal_dialog_message_, key)) {
+            dialog_message_result_ = *result;
+        }
+        return Result<bool>::success(true);
+    }
     if(modal_file_browser_ && !active_dispatcher()) {
         handle_file_browser_key(*modal_file_browser_, key, type, memory);
         return Result<bool>::success(true);
@@ -1266,6 +1272,11 @@ void GuiService::pump_redraw(std::uint32_t current_tick) {
         framebuffer_.clear();
         draw_file_browser_host(*modal_file_browser_);
     }
+    if(modal_dialog_message_) {
+        framebuffer_.clear();
+        draw_dialog_ex_host(*modal_dialog_message_);
+        return;
+    }
     if(!dispatcher || !dispatcher->running) return;
     const bool trace_pump = std::getenv("NARVAL_TRACE_PUMP") != nullptr;
 
@@ -1449,6 +1460,15 @@ void GuiService::process_callback_results() {
 }
 
 std::optional<std::uint32_t> GuiService::try_satisfy_wait(const WaitDescriptor& wait) {
+    if(wait.reason == WaitReason::DialogMessage) {
+        if(dialog_message_result_) {
+            const std::uint32_t result = *dialog_message_result_;
+            dialog_message_result_.reset();
+            modal_dialog_message_.reset();
+            return result;
+        }
+        return std::nullopt;
+    }
     if(wait.reason != WaitReason::ViewDispatcherRun) return std::nullopt;
     auto dispatcher = handles_->get<ViewDispatcherObject>(wait.object_handle);
     if(std::getenv("NARVAL_TRACE_PUMP")) {
@@ -3509,35 +3529,33 @@ void GuiService::draw_dialog_ex_host(DialogExObject& dialog) {
     }
 }
 
-bool GuiService::handle_dialog_ex_key(DialogExObject& dialog, InputKey key) {
+std::optional<std::uint32_t> GuiService::dialog_key_result(
+    const DialogExObject& dialog, InputKey key) {
     // DialogMessageButton mapping: back=0, left=1, center=2, right=3.
-    std::uint32_t result = 0;
-    bool matched = true;
     switch(key) {
     case InputKey::Left:
-        if(dialog.left_button.empty()) matched = false;
-        result = 1;
-        break;
+        if(dialog.left_button.empty()) return std::nullopt;
+        return 1;
     case InputKey::Ok:
-        if(dialog.center_button.empty()) matched = false;
-        result = 2;
-        break;
+        if(dialog.center_button.empty()) return std::nullopt;
+        return 2;
     case InputKey::Right:
-        if(dialog.right_button.empty()) matched = false;
-        result = 3;
-        break;
+        if(dialog.right_button.empty()) return std::nullopt;
+        return 3;
     case InputKey::Back:
-        result = 0;
-        break;
+        return 0;
     default:
-        matched = false;
-        break;
+        return std::nullopt;
     }
-    if(!matched) return false;
+}
+
+bool GuiService::handle_dialog_ex_key(DialogExObject& dialog, InputKey key) {
+    const auto result = dialog_key_result(dialog, key);
+    if(!result) return false;
     if(dialog.result_callback != 0) {
         GuestWorkItem work;
         work.function = GuestPtr{dialog.result_callback};
-        work.args = {result, dialog.context, 0, 0};
+        work.args = {*result, dialog.context, 0, 0};
         work.arg_count = 2;
         work.debug_name = "dialog-ex-result";
         work_queue_->push(std::move(work));
@@ -3729,11 +3747,19 @@ Result<void> GuiService::dialog_message_set_buttons(ApiInvocation& invocation) {
 }
 
 Result<void> GuiService::dialog_message_show(ApiInvocation& invocation) {
-    // The blocking message-dialog variant shares the ex object model. Full
-    // continuation semantics land with the dialogs service; meanwhile the
-    // dialog is shown through the dispatcher when the app provides one and
-    // the back result is returned immediately otherwise.
-    invocation.set_result_u32(0);
+    auto message_handle = arg(invocation, 1);
+    if(!message_handle) return Result<void>::failure(message_handle.error());
+    auto message = handles_->get<DialogExObject>(message_handle.value());
+    if(!message) return Result<void>::failure(
+        Error::make(ErrorCode::InvalidArgument, "invalid dialog message"));
+    // Firmware semantics: block until the user picks a button, then return
+    // the DialogMessageButton code. The dialog renders modally above the UI.
+    modal_dialog_message_ = message;
+    dialog_message_result_.reset();
+    WaitDescriptor wait;
+    wait.reason = WaitReason::DialogMessage;
+    wait.object_handle = message_handle.value();
+    invocation.request_block(wait, 0);
     return Result<void>::success();
 }
 

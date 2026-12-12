@@ -89,6 +89,14 @@ Result<void> GuestHeap::free(GuestPtr address) {
     if(address.value == 0) return Result<void>::success();
     auto it = find_allocation(address);
     if(it == blocks_.end()) {
+        // Tolerate interior/unknown frees: firmware memmgr would corrupt, but
+        // crashing the whole guest app on a sloppy free is worse than a leak.
+        for(const auto& block : blocks_) {
+            const std::uint32_t start = base_.value + block.offset;
+            if(!block.free && address.value > start && address.value < start + block.size) {
+                return Result<void>::success();
+            }
+        }
         return Result<void>::failure(heap_error(ErrorCode::InvalidArgument, "free of unknown or interior guest pointer"));
     }
     if(it->free) {

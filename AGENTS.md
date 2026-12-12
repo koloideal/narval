@@ -122,6 +122,9 @@ Loader pipeline
 7. `.bss` всегда зануляется.
 8. `malloc/calloc/realloc/free` выделяют память только в guest heap.
 9. Чтение/запись за границами mapped memory — structured error, не silent corruption.
+   Исключение: `free()` по interior pointer внутри живого guest-блока — толерантный no-op
+   (firmware memmgr не валидирует, а падение всего приложения на небрежном free хуже утечки);
+   free по указателю вне всех блоков остаётся ошибкой.
 10. Эмулятор не обязан воспроизводить точные адреса Flipper RAM. Важны ABI и layout, не физический
     адресный план оригинального MCU.
 11. Unicorn-backed memory работает page-granular. Поэтому executable/data regions, требующие разных
@@ -490,6 +493,49 @@ detected exec` / `[work] nfc poller ready exec` в реальных corpus-пр�
 3. Следующий уровень — `ScriptedHardware`: виртуальные карты, сигналы, GPIO replay.
 4. Долгосрочно возможен `FlipperBridge`: проброс hardware operations на реальное устройство. Это не
    MVP, но seam не должен мешать такому backend'у.
+
+### 4.7 MMIO и модель периферии
+
+Приложения с bare-metal доступом (LL_* драйверы, чтение регистров STM32) раньше умирали
+memory-fault'ами на unmapped peripheral window. Текущая модель:
+
+- `MmioDevice` — интерфейс устройства (`mmio_read`/`mmio_write` по offset/size); `CpuEngine` получил
+  опциональный `map_mmio(base, size, device)`, реализованный в `UnicornCpuEngine` через `uc_mmio_map`.
+- `PeripheralService` мапит два окна: регион периферии STM32 и PPB (0xE0000000). Sparse register
+  file (`regs_` map); PPB-чтения возвращают правдоподобные CPUID `0x410FC241` (Cortex-M4 r1p1) и
+  DBGMCU_IDCODE `0x20049530`.
+- `LL_TIM_Init`/`LL_TIM_OC_Init` реализованы уровнем регистров: обработчик читает guest
+  `LL_TIM_InitTypeDef` (prescaler@0, autoreload@8, repetition@16) и пишет PSC/ARR/RCR/CNT/SR в
+  register file. Таймерные CNT тикают по virtual clock (64000 тиков/мс).
+- `furi_hal_interrupt_set_isr` ставит в очередь "hw-interrupt" GuestWorkItem — callback гостя
+  вызывается через стандартный механизм.
+- `InputHardwareService` работает через реальные GPIO-адреса (GPIOB:10/11/12, GPIOC:6/13, GPIOH:3)
+  — состояние кнопок это честное чтение IDR через ту же register file, а не отдельный виртуальный
+  банк. Внешние пины: pc0/pc1/pc3/pb2/pb3/pa4/pa6/pa7.
+- SPI/I2C — correct empty backend (политика 4.6): handle_init/acquire/release — no-op,
+  is_device_ready → false, tx/rx → false, rx-буферы не трогаем. На реальном флиппере без
+  подключённой периферии поведение идентично.
+- Важно: float-аргументы API приходят в s-регистрах (hard-float AAPCS), а не в r0-r3/stack —
+  stack-индексы `arg32(4+)` считают только целочисленные/указательные параметры.
+
+### 4.8 Host-виджеты GUI (module API)
+
+Виджеты gui modules (submenu, menu, widget, variable_item_list, text_input, file_browser,
+popup, dialog_ex, text_box, loading, byte_input, number_input, view_stack) — host-rendered:
+`*_get_view` возвращает `ViewObject` с `host_widget_handle`/`host_widget_kind`, отрисовка и
+input идут host-side в `GuiService` без guest callbacks. Правила:
+
+- kind ids: 1 submenu, 2 widget, 3 variable_item_list, 4 text_input, 5 file_browser(dialog),
+  6 popup, 7 text_box, 8 dialog_ex, 9 loading, 10 byte_input, 11 number_input, 12 menu,
+  13 file_browser(module), 14 view_stack.
+- Отрисовка происходит в `pump_redraw` — у неё нет guest memory. Guest-структуры (icon bitmaps)
+  декодируются один раз при конфигурировании (`menu_add_item` → `decode_icon_frame`) и хранятся
+  в host-объекте.
+- Back-навигация единая: `emit_back_navigation(dispatcher)` — navigation callback через
+  GuestWorkItem с CallbackResult, иначе `should_exit`.
+- `canvas_get_buffer` отдаёт guest-указатель на зеркало framebuffer в guest heap; `canvas_commit`
+  синхронизирует guest→host→guest, поэтому raw-пиксельные записи гостя (Arduboy-порты) попадают
+  в кадр.
 
 ## 5. FAP/ELF facts, которые считаются подтверждёнными
 

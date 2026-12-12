@@ -112,6 +112,7 @@ if(BUILD_TESTING)
         tests/test_infrared_service.cpp
         tests/test_notification_service.cpp
         tests/test_guest_printf.cpp
+        tests/test_gui_widgets.cpp
         tests/test_scheduler.cpp
         tests/test_unicorn_cpu_engine.cpp
     )

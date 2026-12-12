@@ -301,6 +301,8 @@ private:
     Result<void> queue_get_count(ApiInvocation& invocation);
     Result<void> string_reserve(ApiInvocation& invocation);
     Result<void> record_exists(ApiInvocation& invocation);
+    Result<void> record_create(ApiInvocation& invocation);
+    Result<void> record_destroy(ApiInvocation& invocation);
     Result<void> log_set_level(ApiInvocation& invocation);
     Result<void> datetime_to_timestamp(ApiInvocation& invocation);
     Result<void> locale_enum(ApiInvocation& invocation);
@@ -311,6 +313,9 @@ private:
     GuestWorkQueue* work_queue_;
     PeripheralService* peripherals_ = nullptr;
     std::uint32_t input_pubsub_handle_ = 0;
+    // Records created by the guest itself via furi_record_create: open must
+    // hand back the very data pointer it registered (cross-app data sharing).
+    std::unordered_map<std::string, std::uint32_t> guest_records_;
     std::uint32_t input_sequence_ = 1;
     std::uint32_t current_tick_ = 0;
     std::uint32_t log_level_ = 6; // FuriLogLevelDefault

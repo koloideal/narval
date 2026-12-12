@@ -33,6 +33,7 @@ enum class WaitReason {
     StreamReceive,
     FileBrowserPick,
     EventFlag,
+    DialogMessage,
 };
 
 struct WaitDescriptor {

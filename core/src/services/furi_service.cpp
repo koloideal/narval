@@ -179,6 +179,8 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_string_reserve", &FuriService::string_reserve},
         {"furi_string_replace_all_str", &FuriService::string_replace_all_str},
         {"furi_record_exists", &FuriService::record_exists},
+        {"furi_record_create", &FuriService::record_create},
+        {"furi_record_destroy", &FuriService::record_destroy},
         {"furi_log_set_level", &FuriService::log_set_level},
         {"furi_log_get_level", &FuriService::log_set_level},
         {"__furi_critical_enter", &FuriService::return_zero},
@@ -700,6 +702,13 @@ Result<void> FuriService::record_open(ApiInvocation& invocation) {
             input_pubsub_handle_ = handles_->insert(std::make_shared<PubSubObject>());
         }
         invocation.set_result_u32(input_pubsub_handle_);
+        return Result<void>::success();
+    }
+    auto guest_record = guest_records_.find(name.value());
+    if(guest_record != guest_records_.end()) {
+        // Firmware returns the data pointer registered by furi_record_create;
+        // apps that publish a record dereference it as their own struct.
+        invocation.set_result_u32(guest_record->second);
         return Result<void>::success();
     }
     auto object = std::make_shared<RecordObject>();
@@ -2027,8 +2036,59 @@ Result<void> FuriService::record_exists(ApiInvocation& invocation) {
         return Result<void>::success();
     }
     auto name = read_guest_cstring(invocation.memory(), GuestPtr{name_ptr.value()});
-    // The emulator provides every standard firmware record.
-    invocation.set_result_u32(name ? 1u : 0u);
+    if(!name) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    if(guest_records_.count(name.value()) != 0) {
+        invocation.set_result_u32(1);
+        return Result<void>::success();
+    }
+    // Firmware furi_record_exists answers whether the record was created —
+    // claiming every name exists makes apps dereference handles of records
+    // they themselves never registered.
+    static const char* kBuiltinRecords[] = {
+        "storage", "gui", "input_events", "notification", "power", "loader",
+        "dialogs", "bt", "cli", "cli_vcp", "rpc", "expansion", "dolphin",
+        "desktop",
+    };
+    for(const char* builtin : kBuiltinRecords) {
+        if(name.value() == builtin) {
+            invocation.set_result_u32(1);
+            return Result<void>::success();
+        }
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::record_create(ApiInvocation& invocation) {
+    auto name_ptr = arg(invocation, 0);
+    auto data = arg(invocation, 1);
+    if(!name_ptr || !data) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "record create args"));
+    if(name_ptr.value() == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto name = read_guest_cstring(invocation.memory(), GuestPtr{name_ptr.value()});
+    if(!name) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    guest_records_[name.value()] = data.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::record_destroy(ApiInvocation& invocation) {
+    auto name_ptr = arg(invocation, 0);
+    if(!name_ptr) return Result<void>::failure(name_ptr.error());
+    if(name_ptr.value() == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto name = read_guest_cstring(invocation.memory(), GuestPtr{name_ptr.value()});
+    invocation.set_result_u32(name && guest_records_.erase(name.value()) > 0 ? 1u : 0u);
     return Result<void>::success();
 }
 

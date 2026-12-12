@@ -546,6 +546,8 @@ Result<void> PeripheralService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_hal_i2c_handle_power", &PeripheralService::return_zero},
         {"furi_hal_spi_bus_handle_init", &PeripheralService::return_zero},
         {"furi_hal_spi_bus_handle_deinit", &PeripheralService::return_zero},
+        {"furi_hal_spi_bus_init", &PeripheralService::return_zero},
+        {"furi_hal_spi_bus_deinit", &PeripheralService::return_zero},
         {"furi_hal_spi_bus_tx", &PeripheralService::return_one},
         {"furi_hal_spi_bus_rx", &PeripheralService::return_zero},
         {"furi_hal_spi_bus_trx", &PeripheralService::return_zero},

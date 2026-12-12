@@ -52,6 +52,8 @@ const char* to_string(WaitReason reason) {
         return "file-browser-pick";
     case WaitReason::EventFlag:
         return "event-flag";
+    case WaitReason::DialogMessage:
+        return "dialog-message";
     }
     return "unknown";
 }

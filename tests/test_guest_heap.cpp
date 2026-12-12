@@ -33,7 +33,7 @@ TEST(GuestHeapTest, AllocatesAlignedBlocksAndCoalescesFreeSpace) {
     ASSERT_TRUE(large) << large.error().message;
 }
 
-TEST(GuestHeapTest, ReallocPreservesBytesAndRejectsInteriorPointer) {
+TEST(GuestHeapTest, ReallocPreservesBytesAndToleratesInteriorFree) {
     SegmentedGuestMemory memory;
     auto heap_result = GuestHeap::create(memory, GuestPtr{0x20000000}, 4096);
     ASSERT_TRUE(heap_result) << heap_result.error().message;
@@ -53,7 +53,9 @@ TEST(GuestHeapTest, ReallocPreservesBytesAndRejectsInteriorPointer) {
     ASSERT_TRUE(copied) << copied.error().message;
     EXPECT_EQ(copied.value(), std::vector<std::byte>(original.begin(), original.end()));
 
-    EXPECT_FALSE(heap.free(grown.value() + 1));
+    // Interior frees are tolerated as no-ops (sloppy guest frees must not
+    // crash the app); only truly unknown pointers are rejected.
+    EXPECT_TRUE(heap.free(grown.value() + 1));
     ASSERT_TRUE(heap.free(grown.value()));
 }
 

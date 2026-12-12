@@ -460,6 +460,8 @@ private:
         std::uint32_t unused = 0;
     };
     void draw_dialog_ex_host(DialogExObject& dialog);
+    static std::optional<std::uint32_t> dialog_key_result(
+        const DialogExObject& dialog, InputKey key);
     bool handle_dialog_ex_key(DialogExObject& dialog, InputKey key);
     void draw_text_box_host(struct TextBoxObjectT& box);
     void draw_popup_host(PopupObject& popup);
@@ -520,6 +522,10 @@ private:
     Result<std::shared_ptr<ViewPortObject>> view_port_from(ApiInvocation& invocation, std::size_t index);
     void enqueue_view_port_draw(const std::shared_ptr<ViewPortObject>& view_port);
     std::shared_ptr<FileBrowserObject> modal_file_browser_;
+    // dialog_message_show is the blocking dialogs-service API: the guest waits
+    // on WaitReason::DialogMessage until a key maps to a DialogMessageButton.
+    std::shared_ptr<DialogExObject> modal_dialog_message_;
+    std::optional<std::uint32_t> dialog_message_result_;
     void set_canvas_pixel(CanvasObject& canvas, std::int32_t x, std::int32_t y);
     void draw_text(CanvasObject& canvas, std::int32_t x, std::int32_t y, const std::string& text);
     void draw_aligned_line(
