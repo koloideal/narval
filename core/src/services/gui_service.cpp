@@ -312,8 +312,8 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"canvas_commit", &GuiService::canvas_commit},
         {"gui_direct_draw_acquire", &GuiService::direct_draw_acquire},
         {"gui_direct_draw_release", &GuiService::direct_draw_release},
-        {"gui_add_framebuffer_callback", &GuiService::accept_noop_void},
-        {"gui_remove_framebuffer_callback", &GuiService::accept_noop_void},
+        {"gui_add_framebuffer_callback", &GuiService::add_framebuffer_callback},
+        {"gui_remove_framebuffer_callback", &GuiService::remove_framebuffer_callback},
         {"canvas_width", &GuiService::canvas_width},
         {"canvas_height", &GuiService::canvas_height},
         {"canvas_current_font_height", &GuiService::canvas_current_font_height},
@@ -345,8 +345,12 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
     return Result<void>::success();
 }
 
-MonoFramebuffer& GuiService::framebuffer() { return framebuffer_; }
-const MonoFramebuffer& GuiService::framebuffer() const { return framebuffer_; }
+MonoFramebuffer& GuiService::framebuffer() {
+    return has_published_frame_ ? published_frame_ : framebuffer_;
+}
+const MonoFramebuffer& GuiService::framebuffer() const {
+    return has_published_frame_ ? published_frame_ : framebuffer_;
+}
 
 Result<std::shared_ptr<GuiService::CanvasObject>> GuiService::canvas_from(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
@@ -1274,18 +1278,26 @@ void GuiService::attach_framebuffer_mirror(GuestWorkItem& item) {
     auto previous = std::move(item.prepare);
     item.prepare = [this, previous = std::move(previous)]() {
         if(previous) previous();
+        // gui_draw_view_port resets the compositor canvas (color/font) before
+        // every draw — guest callbacks rely on that rather than re-setting
+        // color each frame.
+        if(auto canvas = handles_->get<CanvasObject>(canvas_handle_)) {
+            canvas->color = 1;
+            canvas->font = 0;
+        }
         sync_guest_canvas_buffer(heap_->memory(), true);
     };
     item.finish = [this](GuestMemory& memory) {
-        sync_guest_canvas_buffer(memory, false);
+        merge_framebuffer_source(memory);
     };
 }
 
 Result<void> GuiService::canvas_commit(ApiInvocation& invocation) {
-    if(guest_buffer_active_) {
-        // Merge guest-side raw framebuffer writes, then republish so the
-        // next frame starts from a consistent mirror.
-        sync_guest_canvas_buffer(invocation.memory(), false);
+    if(canvas_struct_.value != 0 || guest_buffer_active_) {
+        // Merge guest-side raw framebuffer writes (mirror or a swapped
+        // canvas->fb buffer), then republish so the next frame starts from
+        // a consistent mirror.
+        merge_framebuffer_source(invocation.memory());
         sync_guest_canvas_buffer(invocation.memory(), true);
     }
     invocation.set_result_u32(0);
@@ -1299,6 +1311,30 @@ Result<void> GuiService::direct_draw_acquire(ApiInvocation& invocation) {
     // the compositor canvas via canvas_from.
     direct_draw_handle_ = canvas_arg();
     invocation.set_result_u32(direct_draw_handle_);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::add_framebuffer_callback(ApiInvocation& invocation) {
+    // gui_add_framebuffer_callback(Gui*, GuiCanvasFrameCallback cb,
+    // void* context, int priority). Firmware invokes each registered
+    // callback on the compositor canvas every frame — raw-blitting apps
+    // (arduboy-family) do all rendering inside it.
+    auto cb = arg(invocation, 1);
+    auto ctx = arg(invocation, 2);
+    if(cb && cb.value() != 0) {
+        framebuffer_callbacks_.emplace_back(cb.value(), ctx ? ctx.value() : 0);
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::remove_framebuffer_callback(ApiInvocation& invocation) {
+    auto cb = arg(invocation, 1);
+    if(cb) {
+        std::erase_if(framebuffer_callbacks_,
+            [cb](const auto& e) { return e.first == cb.value(); });
+    }
+    invocation.set_result_u32(0);
     return Result<void>::success();
 }
 
@@ -1654,11 +1690,31 @@ void GuiService::pump_redraw(std::uint32_t current_tick) {
     if((!dispatcher || !dispatcher->running) && modal_file_browser_) {
         framebuffer_.clear();
         draw_file_browser_host(*modal_file_browser_);
+        published_frame_ = framebuffer_;
+        has_published_frame_ = true;
     }
     if(modal_dialog_message_) {
         framebuffer_.clear();
         draw_dialog_ex_host(*modal_dialog_message_);
+        published_frame_ = framebuffer_;
+        has_published_frame_ = true;
         return;
+    }
+    if(!framebuffer_callbacks_.empty() && work_queue_->empty()) {
+        // Compositor framebuffer callbacks run once per frame independent of
+        // any dispatcher — direct-draw apps register one as their renderer.
+        const auto& [cb, ctx] = framebuffer_callbacks_.front();
+        const std::uint32_t canvas_ptr = canvas_arg(); // also allocates the mirror
+        GuestWorkItem item;
+        item.function = GuestPtr{cb};
+        // Firmware signature is (uint8_t* fb, size_t fb_size, Canvas* canvas,
+        // void* ctx) — the callback blits straight into the framebuffer.
+        item.args = {guest_canvas_buffer_.value, MonoFramebuffer::byte_size,
+                     canvas_ptr, ctx};
+        item.arg_count = 4;
+        item.debug_name = "framebuffer-callback";
+        attach_framebuffer_mirror(item);
+        work_queue_->push(std::move(item));
     }
     if(!dispatcher || !dispatcher->running) return;
     const bool trace_pump = std::getenv("NARVAL_TRACE_PUMP") != nullptr;
@@ -1701,6 +1757,11 @@ void GuiService::pump_redraw(std::uint32_t current_tick) {
     }
     dispatch_current_view_draw(dispatcher);
     dispatcher->redraw_pending = false;
+    // Anything drawn synchronously above (host widgets) is a completed frame.
+    if(work_queue_->empty()) {
+        published_frame_ = framebuffer_;
+        has_published_frame_ = true;
+    }
 }
 
 void GuiService::process_callback_results() {
@@ -5217,11 +5278,54 @@ void GuiService::sync_guest_canvas_buffer(GuestMemory& memory, bool to_guest) {
         auto raw = memory.read(guest_canvas_buffer_, MonoFramebuffer::byte_size);
         if(!raw || raw.value().size() < MonoFramebuffer::byte_size) return;
         const auto& mirror = raw.value();
+        if(std::getenv("NARVAL_TRACE_MERGE")) {
+            std::size_t ones = 0, diffs = 0;
+            for(std::size_t i = 0; i < MonoFramebuffer::byte_size; ++i) {
+                ones += __builtin_popcount(static_cast<unsigned char>(mirror[i]));
+                if(mirror[i] != guest_fb_baseline_[i]) ++diffs;
+            }
+            fprintf(stderr, "[merge] mirror-ones=%zu diff-bytes=%zu\n", ones, diffs);
+        }
         for(std::size_t i = 0; i < MonoFramebuffer::byte_size; ++i) {
             if(mirror[i] != guest_fb_baseline_[i]) host[i] = mirror[i];
         }
         guest_fb_baseline_.assign(host.begin(), host.end());
     }
+}
+
+void GuiService::merge_framebuffer_source(GuestMemory& memory) {
+    // u8g2_t fb pointer at Canvas+0x34 is authoritative: raw-blitting apps
+    // repoint it at their own .bss framebuffer instead of using
+    // canvas_get_buffer's mirror.
+    if(canvas_struct_.value != 0) {
+        auto fb = memory.read_u32(GuestPtr{canvas_struct_.value + 0x34});
+        if(std::getenv("NARVAL_TRACE_MERGE")) {
+            fprintf(stderr, "[merge] canvas+0x34=%08x mirror=%08x\n",
+                fb ? fb.value() : 0, guest_canvas_buffer_.value);
+        }
+        if(fb && fb.value() != 0 && fb.value() != guest_canvas_buffer_.value) {
+            auto raw = memory.read(GuestPtr{fb.value()}, MonoFramebuffer::byte_size);
+            if(raw && raw.value().size() == MonoFramebuffer::byte_size) {
+                auto& host = framebuffer_.bytes_mut();
+                for(std::size_t i = 0; i < MonoFramebuffer::byte_size; ++i) host[i] = raw.value()[i];
+                guest_fb_baseline_.assign(host.begin(), host.end());
+                if(std::getenv("NARVAL_TRACE_MERGE")) {
+                    std::size_t ones = 0;
+                    for(auto b : host) ones += __builtin_popcount(static_cast<unsigned char>(b));
+                    fprintf(stderr, "[merge] fb-src=%08x ink=%zu\n", fb.value(), ones);
+                }
+            }
+            return;
+        }
+    }
+    sync_guest_canvas_buffer(memory, false);
+    if(std::getenv("NARVAL_TRACE_MERGE")) {
+        std::size_t ones = 0;
+        for(auto b : framebuffer_.bytes()) ones += __builtin_popcount(static_cast<unsigned char>(b));
+        fprintf(stderr, "[merge] mirror ink=%zu\n", ones);
+    }
+    published_frame_ = framebuffer_;
+    has_published_frame_ = true;
 }
 
 Result<void> GuiService::canvas_get_buffer(ApiInvocation& invocation) {

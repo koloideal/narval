@@ -222,6 +222,21 @@ Loader pipeline
     memory по guest-указателю, пересчитанному на guest base. Парсеры embedded-данных продвигаются
     именно по endptr; его потеря = чтение нулевого указателя на следующей итерации.
     nested execution, это инкапсулируется там, а не протекает во всю систему.
+17. Mutex release обязан резервировать ownership за ожидающим waiter'ом (handoff), а не
+    открывать free-for-all. Satisfier видит `!locked` только в момент проверки: context,
+    держащий mutex почти всё время и re-acquire'ящий его внутри того же slice, вечно
+    побеждает гонку, и callback work item голодает навсегда (подтверждено microcity:
+    draw callback висел в furi_mutex_acquire, все view_port_update дропались —
+    queue никогда не пустела). Handoff: release при waiters>0 оставляет locked=true
+    и ставит handoff=true; satisfier грантит handoff'нутому waiter'у.
+18. `GuiService::framebuffer_` — рабочий буфер: prepare-hook draw work item'а чистит его
+    до guest-перерисовки, и снапшот в произвольный момент может поймать mid-render
+    состояние. Физический экран показывает последний ЗАВЕРШЁННЫЙ кадр — это
+    `published_frame_`, обновляемый после каждого успешного merge и после host-draws.
+    Читатели (PBM dump, UI sink) идут через accessor, который отдаёт published frame.
+    Также: firmware вызывает `canvas_reset()` перед каждым viewport draw — prepare-hook
+    обязан сбрасывать `canvas->color=1`/`font=0`, иначе `canvas_set_color(0)` из
+    одного draw callback прожигает все последующие кадры (dice_rm: чёрный экран).
 
 ### 4.3.1 Input event synthesis (firmware input service model)
 

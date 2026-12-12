@@ -594,6 +594,8 @@ private:
     Result<void> canvas_commit(ApiInvocation& invocation);
     Result<void> direct_draw_acquire(ApiInvocation& invocation);
     Result<void> direct_draw_release(ApiInvocation& invocation);
+    Result<void> add_framebuffer_callback(ApiInvocation& invocation);
+    Result<void> remove_framebuffer_callback(ApiInvocation& invocation);
     Result<void> accept_noop_void(ApiInvocation& invocation);
     Result<void> canvas_width(ApiInvocation& invocation);
     Result<void> canvas_height(ApiInvocation& invocation);
@@ -692,12 +694,24 @@ private:
     // (Arduboy ports and framebuffer hackers read/write it raw).
     GuestPtr guest_canvas_buffer_{0};
     bool guest_buffer_active_ = false;
+    // Merges whichever buffer Canvas+0x34 names (guest mirror or a swapped
+    // app-owned framebuffer) back into the host framebuffer.
+    void merge_framebuffer_source(GuestMemory& memory);
     // Materialized `struct Canvas` for firmware-internal API consumers
     // (Arduboy-family runtimes, doom-style ports): they read the u8g2
     // framebuffer pointer at Canvas+0x34 and blit raw bytes into it without
     // calling canvas_commit. canvas_arg() hands the guest this pointer in
     // draw callbacks and from direct_draw_acquire.
     GuestPtr canvas_struct_{0};
+    // Last fully-completed frame — what the physical display would show.
+    // framebuffer_ itself can be mid-clear when a draw work item is in
+    // flight, so dumps/UI read this snapshot instead.
+    MonoFramebuffer published_frame_;
+    bool has_published_frame_ = false;
+    // gui_add_framebuffer_callback registrations: (function ptr, context).
+    // Firmware runs every registered callback each frame on the compositor
+    // canvas — raw-blitting apps (arduboy-family) do all drawing there.
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> framebuffer_callbacks_;
     // Per-draw mirror bookkeeping: the draw item's prepare hook snapshots the
     // host framebuffer into the guest mirror; the finish hook copies back
     // only the bytes the guest modified.

@@ -100,6 +100,12 @@ private:
     struct MutexObject {
         std::uint32_t type = 0;
         bool locked = false;
+        // Firmware-faithful handoff: releasing a mutex with blocked waiters
+        // reserves it for a waiter instead of unlocking — a re-acquiring
+        // owner must queue behind them. Without this a context that holds the
+        // mutex across a slice boundary starves callback work items forever.
+        bool handoff = false;
+        std::uint32_t waiters = 0;
     };
 
     struct SemaphoreObject {

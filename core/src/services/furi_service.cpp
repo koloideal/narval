@@ -351,6 +351,7 @@ Result<void> FuriService::mutex_acquire(ApiInvocation& invocation) {
             if(timeout && timeout.value() != wait_forever) {
                 wait.wake_tick = current_tick_ + timeout.value();
             }
+            mutex->waiters += 1;
             invocation.request_block(wait, status_timeout);
         }
     } else {
@@ -367,7 +368,11 @@ Result<void> FuriService::mutex_release(ApiInvocation& invocation) {
     if(mutex == nullptr) {
         invocation.set_result_u32(status_parameter);
     } else {
-        mutex->locked = false;
+        if(mutex->waiters > 0) {
+            mutex->handoff = true;
+        } else {
+            mutex->locked = false;
+        }
         invocation.set_result_u32(status_ok);
     }
     return Result<void>::success();
@@ -668,11 +673,16 @@ std::optional<std::uint32_t> FuriService::try_satisfy_wait(
     case WaitReason::MutexLocked: {
         auto mutex = handles_->get<MutexObject>(wait.object_handle);
         if(mutex == nullptr) return status_timeout;
-        if(!mutex->locked) {
+        if(mutex->handoff || !mutex->locked) {
+            mutex->handoff = false;
             mutex->locked = true;
+            mutex->waiters = mutex->waiters > 0 ? mutex->waiters - 1 : 0;
             return status_ok;
         }
-        if(timed_out) return status_timeout;
+        if(timed_out) {
+            mutex->waiters = mutex->waiters > 0 ? mutex->waiters - 1 : 0;
+            return status_timeout;
+        }
         return std::nullopt;
     }
 
