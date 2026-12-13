@@ -400,15 +400,18 @@ private fun CatalogTab(
     fun install(app: CatalogApp) {
         if (installing != null) return
         installing = app.versionUid
+        dev.narval.diagnostics.NarvalLog.i("catalog", "installing ${app.alias}")
         scope.launch {
             val bytes = CatalogClient.downloadFap(app)
             if (bytes != null) {
                 val entry = library.import(bytes, app.alias)
                 if (entry != null) {
+                    dev.narval.diagnostics.NarvalLog.i("catalog", "installed: ${entry.displayName}")
                     statusLine = "installed: ${entry.displayName}"
                     installedEntries = library.list()
                     onInstalled()
                 } else {
+                    dev.narval.diagnostics.NarvalLog.e("catalog", "install failed, cannot write: ${app.alias}")
                     statusLine = "install failed: cannot write file"
                 }
             } else {
@@ -425,6 +428,7 @@ private fun CatalogTab(
     fun uninstall(app: CatalogApp) {
         val entry = installedEntryOf(installedEntries, app) ?: return
         library.delete(entry)
+        dev.narval.diagnostics.NarvalLog.i("catalog", "removed: ${entry.displayName}")
         installedEntries = library.list()
         statusLine = "removed: ${entry.displayName}"
         onInstalled()
@@ -438,10 +442,29 @@ private fun CatalogTab(
     // with a category id, the distinct set becomes the filter row.
     var categoryFilter by remember { mutableStateOf<String?>(null) }
     var categoryNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    LaunchedEffect(Unit) {
-        try {
-            categoryNames = CatalogClient.fetchCategories().associate { it.id to it.name }
-        } catch (_: Exception) {
+    // Retried whenever the listing changes and self-heals within the same
+    // composition: the first attempt can fire while the network is still
+    // down (offline disk cache fills the listing before connectivity comes
+    // back), and a one-shot effect would leave raw hex category ids on
+    // screen even after the network returns. A few spaced retries cover the
+    // reconnect window; after that the next listing refresh re-arms them.
+    LaunchedEffect(apps) {
+        repeat(5) {
+            val missing = apps.orEmpty().map { it.category }.distinct().filter { it !in categoryNames }
+            if (missing.isEmpty()) return@LaunchedEffect
+            val fetched = try {
+                CatalogClient.fetchCategories().associate { it.id to it.name }
+            } catch (_: Exception) {
+                emptyMap()
+            }
+            if (fetched.isNotEmpty()) {
+                categoryNames = fetched
+                return@LaunchedEffect
+            }
+            kotlinx.coroutines.delay(4000)
+        }
+        if (apps.orEmpty().map { it.category }.distinct().any { it !in categoryNames }) {
+            dev.narval.diagnostics.NarvalLog.w("catalog", "category names unresolved after retries")
         }
     }
     val presentIds = apps?.map { it.category }?.distinct() ?: emptyList()

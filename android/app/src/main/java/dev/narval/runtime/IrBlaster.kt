@@ -47,8 +47,12 @@ class IrBlaster(context: Context) {
         if(pattern.any { it <= 0 }) return
         try {
             blaster.transmit(frequency, pattern)
+            dev.narval.diagnostics.NarvalLog.i(
+                "ir",
+                "transmitted ${pattern.size} durations @ ${frequency}Hz",
+            )
         } catch(e: Exception) {
-            Log.w("IrBlaster", "transmit rejected: ${e.message}")
+            dev.narval.diagnostics.NarvalLog.e("ir", "transmit rejected", e)
         }
     }
 }

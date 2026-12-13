@@ -1022,6 +1022,22 @@ text_input/dialogs — следующие по весу кластеры в miss
    - adb-верификация: airplane_mode broadcast на Samsung НЕ отключает радио реально — только
      `svc data disable` + `svc wifi disable` дают настоящий offline. Тапы в device-пикселях
      (2340x1080 landscape), back-кнопка корпуса ≈ (1985, 574), long-press = `input swipe x y x y 1500`.
+   - Диагностика: `dev.narval.diagnostics.NarvalLog` — единая точка логирования shell. Каждая
+     строка идёт в logcat (tag `narval`) И в файл `files/logs/narval.log` (ring buffer 512K→384K,
+     writer на daemon-потоке — логирование не должно стопорить render loop). Экспорт из настроек
+     через ACTION_SEND text/plain. Ключевые теги: app/run/catalog/nfc/ir/settings/device.
+     `NarvalLog.init` + `device` вызываются из MainActivity.onCreate.
+   - Настройки показывают только железо, реально существующее на телефоне: NFC-ряд гейтится
+     `PackageManager.FEATURE_NFC`, IR-ряд — `ConsumerIrManager.hasIrEmitter()`. Sub-ghz/bluetooth
+     тогглов в UI нет: первого радио на телефонах не бывает, второй не имеет host-моста — мёртвые
+     настройки не показываем. Ключи в SettingsStore оставлены для совместимости.
+   - Runtime permissions на текущем feature-set НЕ нужны: NFC/VIBRATE/INTERNET/ACCESS_NETWORK_STATE —
+     install-time normal permissions, IR-blaster открыт. Правило безопасности: все hardware-мосты
+     (NfcReader/IrBlaster/EffectPlayer) обязаны деградировать без краша — try/catch вокруг каждого
+     системного вызова, потому что appops-отзыв и vendor quirks непредсказуемы.
+   - Категории каталога кешируются и на диске (`catalog_categories.json` рядом с listing). UI обязан
+     ретраить fetchCategories при смене listing'а + bounded retry loop — одноразовый LaunchedEffect
+     при оффлайн-старте оставлял hex-id категорий на экране навсегда.
 17. Input у Flipper имеет ДВА независимых механизма доставки, и оба обязаны работать:
     (a) gui routing — viewport input callbacks / view dispatcher, (b) pubsub-рассылка
     через record "input_events" — игры с собственным event loop подписываются через

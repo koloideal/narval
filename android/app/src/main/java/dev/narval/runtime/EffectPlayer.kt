@@ -77,11 +77,15 @@ class EffectPlayer(
             cursor = end
         }
         if (segments.isEmpty()) return
-        if (Build.VERSION.SDK_INT >= 26) {
-            vib.vibrate(AndroidVibrationEffect.createWaveform(segments.toLongArray(), -1))
-        } else {
-            @Suppress("DEPRECATION")
-            vib.vibrate(segments.sum())
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                vib.vibrate(AndroidVibrationEffect.createWaveform(segments.toLongArray(), -1))
+            } else {
+                @Suppress("DEPRECATION")
+                vib.vibrate(segments.sum())
+            }
+        } catch (_: Exception) {
+            // Haptics are feedback, never worth a crash.
         }
     }
 

@@ -299,6 +299,10 @@ fun EmulatorScreen(
                 System.nanoTime() - maxOf(chordHold.leftSinceNanos, chordHold.backSinceNanos) > 700_000_000L
             if (!chordHold.fired && (backLongHold || chord)) {
                 chordHold.fired = true
+                dev.narval.diagnostics.NarvalLog.i(
+                    "run",
+                    "force exit (${if (chord) "chord" else "back hold"})",
+                )
                 effectPlayer?.buzz(90)
                 onExit(null)
                 break
@@ -308,7 +312,12 @@ fun EmulatorScreen(
                 // lifecycle) — the firmware would land back in the loader
                 // menu, so the shell returns to the library. A cpu fault on
                 // the way is reported so it doesn't look like a silent exit.
-                onExit(runtime.runtimeError())
+                val crash = runtime.runtimeError()
+                dev.narval.diagnostics.NarvalLog.i(
+                    "run",
+                    if (crash != null) "guest fault: $crash" else "guest exited cleanly",
+                )
+                onExit(crash)
                 break
             }
             delay(33)

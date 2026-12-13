@@ -67,8 +67,12 @@ object CatalogClient {
     /** Hands the client a cache directory; called once from the library owner. */
     fun initDiskCache(cacheDir: java.io.File) {
         diskCacheFile = java.io.File(cacheDir, "catalog_listing.json")
+        categoriesDiskFile = java.io.File(cacheDir, "catalog_categories.json")
         if (memoryCache == null) {
             memoryCache = readDiskCache()
+        }
+        if (categoriesCache == null) {
+            categoriesCache = readCategoriesDisk()
         }
     }
 
@@ -119,10 +123,47 @@ object CatalogClient {
     }
 
     private var categoriesCache: List<CatalogCategory>? = null
+    private var categoriesDiskFile: java.io.File? = null
+
+    private fun readCategoriesDisk(): List<CatalogCategory>? {
+        val file = categoriesDiskFile ?: return null
+        return runCatching {
+            if (!file.exists()) return null
+            val array = JSONArray(file.readText())
+            (0 until array.length()).map { i ->
+                val o = array.getJSONObject(i)
+                CatalogCategory(
+                    id = o.getString("id"),
+                    name = o.getString("name"),
+                    priority = o.getInt("priority"),
+                )
+            }.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    private fun writeCategoriesDisk(categories: List<CatalogCategory>) {
+        val file = categoriesDiskFile ?: return
+        runCatching {
+            val array = JSONArray()
+            for (category in categories) {
+                array.put(
+                    JSONObject()
+                        .put("id", category.id)
+                        .put("name", category.name)
+                        .put("priority", category.priority),
+                )
+            }
+            file.writeText(array.toString())
+        }
+    }
 
     suspend fun fetchCategories(): List<CatalogCategory> = withContext(Dispatchers.IO) {
         categoriesCache?.let { return@withContext it }
-        val json = httpGet("$BASE/category") ?: return@withContext emptyList()
+        val json = httpGet("$BASE/category")
+        if (json == null) {
+            dev.narval.diagnostics.NarvalLog.w("catalog", "categories fetch failed — offline?")
+            return@withContext emptyList()
+        }
         val array = JSONArray(json)
         val result = mutableListOf<CatalogCategory>()
         for (i in 0 until array.length()) {
@@ -136,6 +177,8 @@ object CatalogClient {
             )
         }
         categoriesCache = result.sortedBy { it.priority }
+        writeCategoriesDisk(categoriesCache!!)
+        dev.narval.diagnostics.NarvalLog.i("catalog", "categories loaded: ${categoriesCache!!.size}")
         categoriesCache!!
     }
 
@@ -151,8 +194,13 @@ object CatalogClient {
         if (fresh != null) {
             memoryCache = fresh
             writeDiskCache(fresh)
+            dev.narval.diagnostics.NarvalLog.i("catalog", "listing refreshed: ${fresh.size} entries")
             fresh
         } else {
+            dev.narval.diagnostics.NarvalLog.w(
+                "catalog",
+                "listing fetch failed — ${if (memoryCache != null) "keeping stale cache" else "no cache"}",
+            )
             memoryCache
         }
     }
@@ -231,11 +279,19 @@ object CatalogClient {
         // Builds exist only for the sdk coordinates the catalog compiled
         // against; anything else answers a json detail error, not a fap.
         val bytes = httpGetBytes("$BASE/application/version/${app.versionUid}/build/${app.sdkTarget}/${app.sdkApi}")
-            ?: return@withContext null
+        if (bytes == null) {
+            dev.narval.diagnostics.NarvalLog.w("catalog", "download failed: ${app.alias}")
+            return@withContext null
+        }
         // Direct fap: ELF magic. Bundles (tar) are not unpacked yet.
         if (bytes.size > 4 && bytes[0] == 0x7f.toByte() && bytes[1] == 'E'.code.toByte()) {
+            dev.narval.diagnostics.NarvalLog.i("catalog", "downloaded ${app.alias}: ${bytes.size} bytes")
             bytes
         } else {
+            dev.narval.diagnostics.NarvalLog.w(
+                "catalog",
+                "download payload is not a fap: ${app.alias} (${bytes.size} bytes)",
+            )
             null
         }
     }

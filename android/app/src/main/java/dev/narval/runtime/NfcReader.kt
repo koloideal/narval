@@ -45,23 +45,44 @@ class NfcReader(
         } catch(_: Exception) {
         }
         runtime()?.injectNfcTag(protocols, id, atqa, sak)
-        Log.i("NfcReader", "tag injected: protocols=${protocols.joinToString()}")
+        dev.narval.diagnostics.NarvalLog.i(
+            "nfc",
+            "tag injected: protocols=${protocols.joinToString()} uid=${id.joinToString("") { "%02x".format(it) }}",
+        )
     }
 
     fun enable(activity: Activity) {
-        val adapter = NfcAdapter.getDefaultAdapter(activity) ?: return
-        if(!adapter.isEnabled) return
-        val flags = NfcAdapter.FLAG_READER_NFC_A or
-            NfcAdapter.FLAG_READER_NFC_B or
-            NfcAdapter.FLAG_READER_NFC_F or
-            NfcAdapter.FLAG_READER_NFC_V or
-NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK or
-            NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
-        adapter.enableReaderMode(activity, callback, flags, null)
+        try {
+            val adapter = NfcAdapter.getDefaultAdapter(activity)
+            if (adapter == null) {
+                dev.narval.diagnostics.NarvalLog.i("nfc", "no nfc hardware — reader disabled")
+                return
+            }
+            if(!adapter.isEnabled) {
+                dev.narval.diagnostics.NarvalLog.i("nfc", "nfc off in system — reader disabled")
+                return
+            }
+            val flags = NfcAdapter.FLAG_READER_NFC_A or
+                NfcAdapter.FLAG_READER_NFC_B or
+                NfcAdapter.FLAG_READER_NFC_F or
+                NfcAdapter.FLAG_READER_NFC_V or
+    NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK or
+                NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
+            adapter.enableReaderMode(activity, callback, flags, null)
+            dev.narval.diagnostics.NarvalLog.i("nfc", "reader mode enabled")
+        } catch (e: Exception) {
+            // Permission revocation via appops, vendor nfc stack quirks —
+            // hardware bridges degrade, they never crash the shell.
+            dev.narval.diagnostics.NarvalLog.e("nfc", "enableReaderMode failed", e)
+        }
     }
 
     fun disable(activity: Activity) {
-        NfcAdapter.getDefaultAdapter(activity)?.disableReaderMode(activity)
+        try {
+            NfcAdapter.getDefaultAdapter(activity)?.disableReaderMode(activity)
+        } catch (e: Exception) {
+            dev.narval.diagnostics.NarvalLog.e("nfc", "disableReaderMode failed", e)
+        }
         lastTagId = null
     }
 

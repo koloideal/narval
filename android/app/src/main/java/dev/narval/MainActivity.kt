@@ -26,6 +26,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        dev.narval.diagnostics.NarvalLog.init(applicationContext)
+        dev.narval.diagnostics.NarvalLog.device(applicationContext)
+        dev.narval.diagnostics.NarvalLog.i("app", "onCreate")
         pendingUri.value = intent?.data
         val library = FapLibrary(applicationContext).also {
             dev.narval.library.CatalogClient.initDiskCache(applicationContext.cacheDir)
@@ -57,11 +60,17 @@ class MainActivity : ComponentActivity() {
     // indistinguishable from a crash to the user.
     override fun onStart() {
         super.onStart()
+        if (ActiveRuntime.runtime != null) {
+            dev.narval.diagnostics.NarvalLog.i("app", "foreground — runtime resumed")
+        }
         ActiveRuntime.runtime?.setPaused(false)
     }
 
     override fun onStop() {
         super.onStop()
+        if (ActiveRuntime.runtime != null) {
+            dev.narval.diagnostics.NarvalLog.i("app", "backgrounded — runtime paused")
+        }
         ActiveRuntime.runtime?.setPaused(true)
     }
 }
@@ -120,8 +129,10 @@ fun NarvalApp(
     val context = androidx.compose.ui.platform.LocalContext.current
 
     fun launch(entry: FapEntry) {
+        dev.narval.diagnostics.NarvalLog.i("run", "launch: ${entry.file.name}")
         val bytes = library.readBytes(entry)
         if (bytes == null) {
+            dev.narval.diagnostics.NarvalLog.e("run", "cannot read ${entry.file.name}")
             state = AppState.Error("cannot read ${entry.file.name}")
             return
         }
@@ -129,16 +140,19 @@ fun NarvalApp(
         // must retire the old one first — adoption overwrites the holder, and
         // an overwritten runtime is a leaked native thread nobody can stop.
         ActiveRuntime.release()?.first?.let { old ->
+            dev.narval.diagnostics.NarvalLog.w("run", "launching over a live runtime — retiring it")
             old.stop()
             old.destroy()
         }
         val runtime = NarvalRuntime(java.io.File(context.filesDir, "vfs").absolutePath)
         val error = runtime.loadFap(bytes, entry.file.name.removeSuffix(".fap"))
         if (error != null) {
+            dev.narval.diagnostics.NarvalLog.e("run", "load failed for ${entry.file.name}: $error")
             runtime.destroy()
             state = AppState.Error(error)
         } else {
             runtime.start()
+            dev.narval.diagnostics.NarvalLog.i("run", "started: ${entry.file.name}")
             lastPlayedStore().edit().putString("last_fap", entry.file.name).apply()
             ActiveRuntime.adopt(runtime, entry)
             state = AppState.Running(runtime, entry)
@@ -150,6 +164,11 @@ fun NarvalApp(
     // teardown must happen exactly once.
     fun exitRuntime(crashError: String? = null) {
         val released = ActiveRuntime.release() ?: return
+        if (crashError != null) {
+            dev.narval.diagnostics.NarvalLog.e("run", "${released.second.file.name} crashed: $crashError")
+        } else {
+            dev.narval.diagnostics.NarvalLog.i("run", "exit: ${released.second.file.name}")
+        }
         released.first.stop()
         released.first.destroy()
         state = if (crashError != null) {
