@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <android/log.h>
 
 #include <atomic>
 #include <chrono>
@@ -56,6 +57,8 @@ void runtime_loop(std::shared_ptr<RuntimeEntry> entry) {
             auto result = entry->host->pump_once(4000);
             if(!result) {
                 entry->pump_error = result.error().message;
+                __android_log_print(
+                    ANDROID_LOG_ERROR, "narval", "pump died: %s", entry->pump_error.c_str());
                 break;
             }
             const auto now = clock::now();
@@ -150,7 +153,14 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeSetPaused(
     jboolean paused) {
     auto entry = find(handle);
     if(!entry) return;
-    entry->paused.store(paused == JNI_TRUE);
+    const bool next = paused == JNI_TRUE;
+    if(entry->paused.exchange(next) != next) {
+        // Cheap lifecycle telemetry: a frozen-game report needs to know
+        // whether the pump was asleep on purpose.
+        __android_log_print(
+            ANDROID_LOG_INFO, "narval", "runtime %lld %s",
+            static_cast<long long>(handle), next ? "paused" : "resumed");
+    }
 }
 
 JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeDestroy(JNIEnv*, jobject, jlong handle) {

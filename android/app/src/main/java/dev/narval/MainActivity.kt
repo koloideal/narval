@@ -50,6 +50,20 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         pendingUri.value = intent.data
     }
+
+    // Pause control lives in the activity, not in compose observers: event
+    // pairing across destruction/recreation is guaranteed here, and a game
+    // frozen because an ON_START never reached a composable observer is
+    // indistinguishable from a crash to the user.
+    override fun onStart() {
+        super.onStart()
+        ActiveRuntime.runtime?.setPaused(false)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        ActiveRuntime.runtime?.setPaused(true)
+    }
 }
 
 sealed interface AppState {

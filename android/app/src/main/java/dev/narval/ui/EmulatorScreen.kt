@@ -330,23 +330,11 @@ fun EmulatorScreen(
         }
     }
 
-    // Freeze the guest while the activity is backgrounded: virtual time stops,
-    // no timers fire, no sounds play — and the game resumes mid-frame on
-    // return instead of racing ahead or being killed with the activity.
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    DisposableEffect(runtime, lifecycleOwner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_STOP -> runtime.setPaused(true)
-                androidx.lifecycle.Lifecycle.Event.ON_START -> runtime.setPaused(false)
-                else -> {}
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            runtime.setPaused(false)
-        }
+    // Entering the emulator means foreground for certain — belt-and-braces
+    // unpause independent of how the activity lifecycle events paired up.
+    // Background freezing itself is driven by MainActivity.onStop.
+    LaunchedEffect(runtime) {
+        runtime.setPaused(false)
     }
 
     BackHandler(onBack = { onExit(null) })
