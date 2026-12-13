@@ -49,6 +49,7 @@ import dev.narval.library.CatalogApp
 import dev.narval.library.CatalogClient
 import dev.narval.library.FapEntry
 import dev.narval.library.FapLibrary
+import dev.narval.library.NetworkStatus
 import dev.narval.library.normalizedFapName
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
@@ -366,6 +367,7 @@ private fun CatalogTab(
 ) {
     var apps by remember { mutableStateOf<List<CatalogApp>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var offline by remember { mutableStateOf(false) }
     var installing by remember { mutableStateOf<String?>(null) }
     var statusLine by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
@@ -373,15 +375,23 @@ private fun CatalogTab(
     var installedEntries by remember { mutableStateOf(library.list()) }
     var refreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     fun refresh(force: Boolean) {
         scope.launch {
             refreshing = true
             error = null
             try {
-                apps = CatalogClient.fetchApplications(forceRefresh = force)
+                val result = CatalogClient.fetchApplications(forceRefresh = force)
+                offline = !NetworkStatus.isOnline(context)
+                if (result != null) {
+                    apps = result
+                } else if (apps == null) {
+                    error = if (offline) "offline" else "catalog unavailable"
+                }
             } catch (e: Exception) {
-                if (apps == null) error = e.message ?: "catalog unavailable"
+                offline = !NetworkStatus.isOnline(context)
+                if (apps == null) error = if (offline) "offline" else (e.message ?: "catalog unavailable")
             }
             refreshing = false
         }
@@ -402,7 +412,11 @@ private fun CatalogTab(
                     statusLine = "install failed: cannot write file"
                 }
             } else {
-                statusLine = "install failed: no compatible build"
+                statusLine = if (!NetworkStatus.isOnline(context)) {
+                    "install failed: no internet connection"
+                } else {
+                    "install failed: no compatible build"
+                }
             }
             installing = null
         }
@@ -516,10 +530,52 @@ private fun CatalogTab(
         }
         when {
             error != null -> Box(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 32.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("catalog error: $error", color = FlipperGray, fontFamily = mono)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (error == "offline") {
+                        Text(
+                            text = "no internet",
+                            color = FlipperWhite,
+                            fontFamily = mono,
+                            fontSize = 15.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "catalog needs network\ncheck connection and retry",
+                            color = FlipperGray,
+                            fontFamily = mono,
+                            fontSize = 9.sp,
+                            lineHeight = 14.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    } else {
+                        Text(
+                            text = "catalog error: $error",
+                            color = FlipperGray,
+                            fontFamily = mono,
+                            fontSize = 10.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Text(
+                        text = "retry",
+                        color = FlipperBlack,
+                        fontFamily = mono,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(FlipperOrange)
+                            .clickable { refresh(force = true) }
+                            .padding(horizontal = 22.dp, vertical = 8.dp),
+                    )
+                }
             }
             filtered == null -> Box(
                 modifier = Modifier.fillMaxSize(),
@@ -532,6 +588,27 @@ private fun CatalogTab(
                 onRefresh = { refresh(force = true) },
                 modifier = Modifier.fillMaxSize(),
             ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                if (offline) {
+                    // Stale cache beats an empty screen, but the user must
+                    // know installs and fresh entries are unavailable.
+                    Text(
+                        // Short on purpose: the pixel face is wide, and the
+                        // catalog context carries the rest of the meaning —
+                        // longer strings forced a tiny font or an ugly wrap.
+                        text = "offline · cached",
+                        color = FlipperBlack,
+                        fontFamily = mono,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(FlipperOrange)
+                            .padding(horizontal = 16.dp, vertical = 5.dp),
+                    )
+                }
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
                 items(filtered, key = { it.versionUid }) { app ->
                     val busy = installing == app.versionUid
@@ -594,6 +671,7 @@ private fun CatalogTab(
                         }
                     }
                     HorizontalDivider(color = FlipperDarkGray.copy(alpha = 0.5f))
+                }
                 }
                 }
             }

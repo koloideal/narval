@@ -18,7 +18,15 @@ struct RuntimeEntry {
     std::thread thread;
     std::atomic<bool> running{false};
     std::atomic<bool> stop_requested{false};
+    // While paused the pump loop idles without advancing virtual time — the
+    // guest is frozen exactly where it was, so a backgrounded game resumes
+    // mid-frame instead of racing ahead or dying with the activity.
+    std::atomic<bool> paused{false};
     std::string load_error;
+    // Set when the pump loop dies on a guest cpu fault. `host->finished()`
+    // only tracks clean exits, so without this a crashed app froze the
+    // emulator screen forever — nothing ever reported it done.
+    std::string pump_error;
 };
 
 std::mutex registry_mutex;
@@ -35,11 +43,21 @@ void runtime_loop(std::shared_ptr<RuntimeEntry> entry) {
     using clock = std::chrono::steady_clock;
     auto last = clock::now();
     while(!entry->stop_requested.load()) {
+        if(entry->paused.load()) {
+            // Frozen: virtual time must not advance, or input long-press
+            // synthesis and guest timers would fire while the user is away.
+            last = clock::now();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            continue;
+        }
         {
             std::lock_guard lock(entry->mutex);
             if(entry->host->finished()) break;
             auto result = entry->host->pump_once(4000);
-            if(!result) break;
+            if(!result) {
+                entry->pump_error = result.error().message;
+                break;
+            }
             const auto now = clock::now();
             const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - last);
             last = now;
@@ -125,6 +143,16 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeStop(JNIEnv
     if(entry->thread.joinable()) entry->thread.join();
 }
 
+JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeSetPaused(
+    JNIEnv*,
+    jobject,
+    jlong handle,
+    jboolean paused) {
+    auto entry = find(handle);
+    if(!entry) return;
+    entry->paused.store(paused == JNI_TRUE);
+}
+
 JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeDestroy(JNIEnv*, jobject, jlong handle) {
     std::shared_ptr<RuntimeEntry> entry;
     {
@@ -186,7 +214,20 @@ JNIEXPORT jboolean JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeIsFinis
     auto entry = find(handle);
     if(!entry) return JNI_TRUE;
     std::lock_guard lock(entry->mutex);
-    return entry->host->finished() ? JNI_TRUE : JNI_FALSE;
+    // A dead pump thread counts as finished even when the guest never exited
+    // cleanly — otherwise a crashed app freezes the shell on its last frame.
+    return (entry->host->finished() || !entry->pump_error.empty()) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeRuntimeError(
+    JNIEnv* env,
+    jobject,
+    jlong handle) {
+    auto entry = find(handle);
+    if(!entry) return nullptr;
+    std::lock_guard lock(entry->mutex);
+    if(entry->pump_error.empty()) return nullptr;
+    return env->NewStringUTF(entry->pump_error.c_str());
 }
 
 JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeInjectNfcTag(

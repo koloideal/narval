@@ -237,6 +237,19 @@ fun CatalogDetailScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("loading details…", color = FlipperGray, fontFamily = PixelFont, fontSize = 9.sp)
                 }
+                detail == null && failed -> Text(
+                    text = if (dev.narval.library.NetworkStatus.isOnline(
+                            androidx.compose.ui.platform.LocalContext.current,
+                        )
+                    ) {
+                        "details unavailable"
+                    } else {
+                        "no internet connection"
+                    },
+                    color = FlipperGray,
+                    fontFamily = PixelFont,
+                    fontSize = 9.sp,
+                )
                 detail != null -> {
                     if (detail!!.description.isNotBlank()) {
                         MarkdownText(detail!!.description.trim())

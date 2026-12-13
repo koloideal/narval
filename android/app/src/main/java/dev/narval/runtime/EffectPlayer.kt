@@ -41,6 +41,24 @@ class EffectPlayer(
         }
     }
 
+    /** Single shell-side buzz for ui affordances (force exit), distinct from
+     *  guest effects but honoring the same vibration setting. */
+    fun buzz(durationMs: Long) {
+        if (!vibrationEnabled()) return
+        val vib = vibrator ?: return
+        if (!vib.hasVibrator()) return
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                vib.vibrate(AndroidVibrationEffect.createOneShot(durationMs, AndroidVibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                vib.vibrate(durationMs)
+            }
+        } catch (_: Exception) {
+            // Haptics are feedback, never worth a crash.
+        }
+    }
+
     private fun playVibration(pulses: List<NotificationEffect.Pulse>) {
         val vib = vibrator ?: return
         if (!vib.hasVibrator()) return

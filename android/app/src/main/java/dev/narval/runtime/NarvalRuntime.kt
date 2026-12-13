@@ -16,6 +16,11 @@ class NarvalRuntime(storagePath: String) {
 
     fun stop() = nativeStop(handle)
 
+    /** Freezes the pump loop without tearing the runtime down: virtual time
+     *  stops advancing, so the guest resumes exactly where it was. Used when
+     *  the activity goes to the background. */
+    fun setPaused(paused: Boolean) = nativeSetPaused(handle, paused)
+
     fun destroy() {
         if (handle != 0L) {
             nativeDestroy(handle)
@@ -30,6 +35,10 @@ class NarvalRuntime(storagePath: String) {
         nativeInjectInput(handle, key.ordinal, type.ordinal)
 
     fun isFinished(): Boolean = nativeIsFinished(handle)
+
+    /** Non-null when the pump thread died on a guest fault — the app crashed
+     *  rather than exiting cleanly. */
+    fun runtimeError(): String? = nativeRuntimeError(handle)
 
     /**
      * Drains one completed infrared transmission, or null. Packed as
@@ -87,10 +96,12 @@ private external fun nativeCreate(storagePath: String): Long
 private external fun nativeLoadFap(handle: Long, bytes: ByteArray, appid: String): String?
 private external fun nativeStart(handle: Long): Boolean
 private external fun nativeStop(handle: Long)
+private external fun nativeSetPaused(handle: Long, paused: Boolean)
 private external fun nativeDestroy(handle: Long)
 private external fun nativeFramebuffer(handle: Long): IntArray?
 private external fun nativeInjectInput(handle: Long, key: Int, type: Int)
 private external fun nativeIsFinished(handle: Long): Boolean
+private external fun nativeRuntimeError(handle: Long): String?
 private external fun nativePollEffect(handle: Long): FloatArray?
 private external fun nativeLedColor(handle: Long): Int
 private external fun nativePollIr(handle: Long): LongArray?

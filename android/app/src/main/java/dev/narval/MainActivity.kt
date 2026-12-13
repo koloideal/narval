@@ -37,6 +37,7 @@ class MainActivity : ComponentActivity() {
                     library = library,
                     settings = settings,
                     initialUri = pendingUri.value,
+                    onUriConsumed = { pendingUri.value = null },
                     lastPlayedStore = {
                         getSharedPreferences("narval", MODE_PRIVATE)
                     },
@@ -59,16 +60,47 @@ sealed interface AppState {
     data class Error(val message: String) : AppState
 }
 
+/** Process-level holder for the one running guest. Configuration changes
+ *  (rotation, theme, multi-window) recreate the activity and would otherwise
+ *  orphan the native pump thread — still running, unreachable, unkillable.
+ *  Keeping the bridge object here lets the recreated composition re-attach
+ *  instead, so the game survives rotation exactly where it was. */
+object ActiveRuntime {
+    var runtime: NarvalRuntime? = null
+    var entry: FapEntry? = null
+
+    fun adopt(runtime: NarvalRuntime, entry: FapEntry) {
+        this.runtime = runtime
+        this.entry = entry
+    }
+
+    fun release(): Pair<NarvalRuntime, FapEntry>? {
+        val r = runtime
+        val e = entry
+        runtime = null
+        entry = null
+        return if (r != null && e != null) r to e else null
+    }
+}
+
 @Composable
 fun NarvalApp(
     library: FapLibrary,
     settings: dev.narval.settings.SettingsStore,
     initialUri: Uri? = null,
+    onUriConsumed: () -> Unit = {},
     lastPlayedStore: () -> android.content.SharedPreferences,
 ) {
     var state by remember {
         mutableStateOf<AppState>(
-            if (settings.onboardingSeen) AppState.Library else AppState.Onboarding,
+            when {
+                // A recreated activity re-attaches to the still-running guest
+                // instead of dropping it on the floor.
+                ActiveRuntime.runtime != null && ActiveRuntime.entry != null ->
+                    AppState.Running(ActiveRuntime.runtime!!, ActiveRuntime.entry!!)
+                settings.onboardingSeen -> AppState.Library
+                else -> AppState.Onboarding
+            },
         )
     }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -79,19 +111,46 @@ fun NarvalApp(
             state = AppState.Error("cannot read ${entry.file.name}")
             return
         }
+        // Launching over a live runtime (a new VIEW intent arriving mid-game)
+        // must retire the old one first — adoption overwrites the holder, and
+        // an overwritten runtime is a leaked native thread nobody can stop.
+        ActiveRuntime.release()?.first?.let { old ->
+            old.stop()
+            old.destroy()
+        }
         val runtime = NarvalRuntime(java.io.File(context.filesDir, "vfs").absolutePath)
         val error = runtime.loadFap(bytes, entry.file.name.removeSuffix(".fap"))
         if (error != null) {
+            runtime.destroy()
             state = AppState.Error(error)
         } else {
             runtime.start()
             lastPlayedStore().edit().putString("last_fap", entry.file.name).apply()
+            ActiveRuntime.adopt(runtime, entry)
             state = AppState.Running(runtime, entry)
+        }
+    }
+
+    // Exit is idempotent: the chord, the long-back hold, the guest finishing
+    // and the system back gesture can all fire within the same frame, but the
+    // teardown must happen exactly once.
+    fun exitRuntime(crashError: String? = null) {
+        val released = ActiveRuntime.release() ?: return
+        released.first.stop()
+        released.first.destroy()
+        state = if (crashError != null) {
+            AppState.Error("${released.second.displayName} crashed: $crashError")
+        } else {
+            AppState.Library
         }
     }
 
     androidx.compose.runtime.LaunchedEffect(initialUri) {
         if (initialUri != null) {
+            // Consumed immediately: configuration changes re-deliver the same
+            // VIEW intent, and re-importing it would spawn a second runtime
+            // over the one the activity just re-attached to.
+            onUriConsumed()
             try {
                 context.contentResolver.openInputStream(initialUri)?.use { input ->
                     val output = ByteArrayOutputStream()
@@ -139,11 +198,7 @@ fun NarvalApp(
                 runtime = current.runtime,
                 entry = current.entry,
                 settings = settings,
-                onExit = {
-                    current.runtime.stop()
-                    current.runtime.destroy()
-                    state = AppState.Library
-                },
+                onExit = { error -> exitRuntime(error) },
             )
             is AppState.Error -> dev.narval.ui.ErrorScreen(
                 message = current.message,

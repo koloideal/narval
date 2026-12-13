@@ -230,16 +230,17 @@ fun EmulatorScreen(
     runtime: NarvalRuntime,
     entry: FapEntry? = null,
     settings: dev.narval.settings.SettingsStore? = null,
-    onExit: () -> Unit,
+    onExit: (crashError: String?) -> Unit,
 ) {
     var pixels by remember { mutableStateOf<IntArray?>(null) }
     var pressedKey by remember { mutableStateOf<NarvalRuntime.InputKey?>(null) }
     var ledRgb by remember { mutableStateOf(0) }
     // Held-back timestamps are ordinary state, not compose state: the render
     // loop reads them every frame and they never drive recomposition.
-    // Hard exit chord: holding left+back together past the threshold abandons
-    // the runtime from any state, mirroring firmware-style force exit rather
-    // than asking the app nicely. Single-key holds are ordinary input.
+    // Two escape hatches, both firmware-flavored: a plain back hold past the
+    // long threshold exits when the navigation chain did not (the universal
+    // flipper gesture), and the faster left+back chord abandons the runtime
+    // from any state, including a guest stuck in a hard loop.
     val chordHold = remember {
         object {
             var leftSinceNanos = 0L
@@ -289,19 +290,25 @@ fun EmulatorScreen(
                 runtime.pollIr()?.let { irBlaster?.transmit(it) }
             }
             // The chord clocks from the later of the two presses: both keys
-            // must be down together past the threshold.
-            if (!chordHold.fired && chordHold.leftSinceNanos != 0L && chordHold.backSinceNanos != 0L &&
+            // must be down together past the threshold. A plain back hold is
+            // given longer — the app's own navigation chain gets the first
+            // chance to exit cleanly through the synthesized long press.
+            val backLongHold = chordHold.backSinceNanos != 0L &&
+                System.nanoTime() - chordHold.backSinceNanos > 1_200_000_000L
+            val chord = chordHold.leftSinceNanos != 0L && chordHold.backSinceNanos != 0L &&
                 System.nanoTime() - maxOf(chordHold.leftSinceNanos, chordHold.backSinceNanos) > 700_000_000L
-            ) {
+            if (!chordHold.fired && (backLongHold || chord)) {
                 chordHold.fired = true
-                onExit()
+                effectPlayer?.buzz(90)
+                onExit(null)
                 break
             }
             if (runtime.isFinished()) {
                 // The guest application exited (back navigation or its own
                 // lifecycle) — the firmware would land back in the loader
-                // menu, so the shell returns to the library.
-                onExit()
+                // menu, so the shell returns to the library. A cpu fault on
+                // the way is reported so it doesn't look like a silent exit.
+                onExit(runtime.runtimeError())
                 break
             }
             delay(33)
@@ -323,7 +330,26 @@ fun EmulatorScreen(
         }
     }
 
-    BackHandler(onBack = onExit)
+    // Freeze the guest while the activity is backgrounded: virtual time stops,
+    // no timers fire, no sounds play — and the game resumes mid-frame on
+    // return instead of racing ahead or being killed with the activity.
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(runtime, lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> runtime.setPaused(true)
+                androidx.lifecycle.Lifecycle.Event.ON_START -> runtime.setPaused(false)
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runtime.setPaused(false)
+        }
+    }
+
+    BackHandler(onBack = { onExit(null) })
 
     fun zoneAt(l: DeviceLayout, x: Float, y: Float): PadZone {
         fun dist(ax: Float, ay: Float, bx: Float, by: Float): Float {

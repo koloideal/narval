@@ -1002,6 +1002,26 @@ text_input/dialogs — следующие по весу кластеры в miss
    молча теряет новые сервисы. Каталог приложений: api catalog.flipperzero.one/api/v0/0, билды
    существуют только под sdk target/api конкретной версии (лежат в json current_build.sdk),
    payload — сырой fap ELF, при неверных координатах приходит json error вместо бинаря.
+7. Android lifecycle-факты, подтверждённые на устройстве (SM-S9420):
+   - **NFC permission обязателен в манифесте**: `enableReaderMode` регистрирует service callback,
+     который framework перевооружает в `NfcActivityManager.onActivityResumed` — без permission
+     весь процесс падает с SecurityException при КАЖДОМ resume после первого входа в эмулятор.
+     Краш в framework-коде, try/catch в нашем коде его не ловит — только манифест.
+   - Pause при уходе в фон реализован заморозкой pump-цикла (`nativeSetPaused`): виртуальное
+     время не должно догонять реальное, иначе таймеры срабатывают пачкой при возврате.
+   - Живой runtime хранится в process-level singleton (`ActiveRuntime`) — composition state
+     (`remember`) не переживает recreate, а сиротский native pump-поток некому остановить.
+   - `host->finished()` видит только чистый выход гостя. Cpu-фатал убивает pump-поток молча —
+     JNI обязан считать мёртвый pump завершением, иначе экран эмулятора замирает навсегда.
+   - Выход из приложения: long-press back (1.2с удержание) — безусловный force-exit в библиотеку;
+     навигационная цепочка firmware (unconsumed back → navigation callback) получает шанс первой.
+     Chord left+back (700мс) — быстрая альтернатива.
+   - Catalog offline: `fetchApplications` возвращает null при сетевой ошибке и НЕ затирает кеш —
+     пустой список не является валидным ответом каталога. ConnectivityManager проверяет
+     NET_CAPABILITY_INTERNET (permission ACCESS_NETWORK_STATE).
+   - adb-верификация: airplane_mode broadcast на Samsung НЕ отключает радио реально — только
+     `svc data disable` + `svc wifi disable` дают настоящий offline. Тапы в device-пикселях
+     (2340x1080 landscape), back-кнопка корпуса ≈ (1985, 574), long-press = `input swipe x y x y 1500`.
 17. Input у Flipper имеет ДВА независимых механизма доставки, и оба обязаны работать:
     (a) gui routing — viewport input callbacks / view dispatcher, (b) pubsub-рассылка
     через record "input_events" — игры с собственным event loop подписываются через
