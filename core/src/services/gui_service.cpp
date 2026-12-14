@@ -875,6 +875,11 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory&
     item.stack_payload = std::move(payload);
     item.debug_name = "view-port-input";
     work_queue_->push(std::move(item));
+    // Firmware gui redraws the viewport after every input event it consumes:
+    // games whose state advanced inside the input callback paint the result
+    // without calling view_port_update themselves. The redraw work queues
+    // behind the input callback, so ordering is preserved.
+    enqueue_view_port_draw(active_input_viewport_, view_port);
     return Result<bool>::success(true);
 }
 

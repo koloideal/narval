@@ -390,7 +390,13 @@ void write_pbm(const narval::MonoFramebuffer& framebuffer, const std::string& pa
 int command_run(const std::string& path, bool trace) {
     try {
         const auto bytes = read_file(path);
-        auto host_result = narval::RuntimeHost::create();
+        narval::RuntimeHostOptions host_options;
+        // NARVAL_STORAGE_ROOT seeds the vfs backing (e.g. a corpus apps_data
+        // tree) so asset-dependent apps find their files in headless runs.
+        if(const char* storage_env = std::getenv("NARVAL_STORAGE_ROOT")) {
+            host_options.storage_root = storage_env;
+        }
+        auto host_result = narval::RuntimeHost::create(host_options);
         if(!host_result) {
             std::cerr << "cpu error: " << host_result.error().message << '\n';
             return 5;
