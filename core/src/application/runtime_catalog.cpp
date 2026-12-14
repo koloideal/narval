@@ -87,6 +87,12 @@ void register_runtime_variable_symbols(ApiCatalog& catalog) {
         register_variable(catalog, sequence.name, (sequence.count + 1) * 4);
     }
 
+    // Plugin host applications pass firmware_api_interface to
+    // flipper_application_alloc; narval resolves plugin imports through its
+    // own catalog, so the backing content is never read — only the symbol
+    // must exist for the import to resolve.
+    register_variable(catalog, "firmware_api_interface", 4);
+
     // Hand-maintained extras the extraction does not cover: ctype table,
     // brightness force-settings (cfm/cfw variants) and the bus/struct
     // registry guests dereference directly.

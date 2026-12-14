@@ -40,6 +40,12 @@ public:
     // for firmware vtables (SubGhzDeviceInterconnect and friends) where the
     // guest blx'es raw pointers rather than imported symbols.
     GuestPtr register_synthetic_thunk(std::string name, ApiHandler handler);
+
+    // Plugin images bring their own thunk windows whose addresses are fixed by
+    // the loader's import plan, so they cannot use register_synthetic_thunk's
+    // fresh allocations. Adoption records the placements as-is; an empty
+    // handler makes dispatch fall through to the ordinary by-name lookup.
+    void adopt_external_placements(const ApiImportLayoutPlan& plan);
     void set_fallback_handler(ApiHandler handler);
     std::vector<std::string> handler_names() const;
     const ApiHandler* handler_for(const std::string& name) const;

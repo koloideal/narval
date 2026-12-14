@@ -107,9 +107,14 @@ Result<std::unique_ptr<RuntimeSession>> RuntimeSession::create(
         (void)w32(0x1FFF75E0, 0x00000400); // flash size: 1024 KB
     }
 
+    // The fetch hook watches the entire thunk neighborhood rather than the
+    // main image's exact span: plugin images load their own thunk windows
+    // into the same neighborhood later and their hits must dispatch too.
+    // Guest code never executes inside the neighborhood except on thunks, so
+    // the wider watch costs nothing.
     auto thunk_region = cpu.set_api_thunk_region(
         image.api_import_plan.thunk_base,
-        image.api_import_plan.thunk_span_size);
+        0x10000000 - (image.api_import_plan.thunk_base.value - 0x60000000));
     if(!thunk_region) {
         (void)memory.unmap(memory_options.callback_stack_base, memory_options.callback_stack_size);
         (void)memory.unmap(memory_options.stack_base, stack_size);

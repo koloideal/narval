@@ -16,6 +16,7 @@
 #include <narval/services/notification_service.h>
 #include <narval/services/storage_service.h>
 #include <narval/services/peripheral_service.h>
+#include <narval/services/plugin_service.h>
 #include <narval/storage/virtual_filesystem.h>
 #include <narval/runtime/guest_invoker.h>
 #include <utility>
@@ -58,6 +59,7 @@ struct RuntimeHost::Impl {
     std::unique_ptr<BtService> bt;
     std::unique_ptr<SubGhzService> subghz;
     std::unique_ptr<PeripheralService> peripherals;
+    std::unique_ptr<PluginService> plugins;
     std::unique_ptr<VirtualFilesystem> vfs;
     std::unique_ptr<StorageService> storage;
     std::unique_ptr<GuestInvoker> sync_invoker;
@@ -142,7 +144,17 @@ Result<std::unique_ptr<RuntimeHost>> RuntimeHost::create(RuntimeHostOptions opti
     }
     host->impl_->engine = std::move(engine_result.value());
 
-    register_runtime_variable_symbols(host->impl_->catalog);
+    // The runtime catalog carries the full harvested function symbol set, not
+    // just variables: the import planner's implemented/missing decisions feed
+    // plugin loading, whose preload must reject unresolvable images instead of
+    // leniently sliding into the dispatcher fallback like the main image can.
+    auto runtime_catalog = build_runtime_catalog();
+    if(!runtime_catalog) {
+        return Result<std::unique_ptr<RuntimeHost>>::failure(host_error(
+            runtime_catalog.error().code,
+            runtime_catalog.error().message));
+    }
+    host->impl_->catalog = std::move(runtime_catalog.value());
     host->impl_->dispatcher.set_fallback_handler([](ApiInvocation& invocation) {
         invocation.set_result_u32(0);
         return Result<void>::success();
@@ -248,6 +260,20 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
     impl_->subghz = std::make_unique<SubGhzService>(impl_->handles, &impl_->session->heap());
     auto subghz_registered = impl_->subghz->register_handlers(impl_->dispatcher);
     if(!subghz_registered) return subghz_registered;
+
+    impl_->plugins = std::make_unique<PluginService>(
+        impl_->handles, impl_->engine->memory(), impl_->catalog, impl_->dispatcher);
+    impl_->plugins->set_vfs(impl_->vfs.get());
+    impl_->plugins->set_variable_populator([host = this](const LoadedFapImage& image) {
+        auto& impl = host->impl_;
+        if(impl->gui) (void)impl->gui->populate_variables(image, impl->engine->memory());
+        if(impl->notification) {
+            (void)impl->notification->populate_variables(
+                image, impl->engine->memory(), impl->session->heap());
+        }
+    });
+    auto plugins_registered = impl_->plugins->register_handlers(impl_->dispatcher);
+    if(!plugins_registered) return plugins_registered;
     auto notification_registered = impl_->notification->register_handlers(impl_->dispatcher);
     if(!notification_registered) return notification_registered;
 

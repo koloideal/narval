@@ -19,6 +19,20 @@ Result<void> ApiDispatcher::register_handler(std::string name, ApiHandler handle
     return Result<void>::success();
 }
 
+void ApiDispatcher::adopt_external_placements(const ApiImportLayoutPlan& plan) {
+    for(const auto& placement : plan.placements) {
+        if(placement.kind != ApiSymbolKind::Function) continue;
+        if(placement.state != ApiResolutionState::Implemented &&
+           placement.state != ApiResolutionState::Missing) {
+            continue;
+        }
+        SyntheticThunk entry;
+        entry.placement = placement;
+        entry.handler = ApiHandler{}; // resolved by name at dispatch time
+        synthetic_thunks_.push_back(std::move(entry));
+    }
+}
+
 GuestPtr ApiDispatcher::register_synthetic_thunk(std::string name, ApiHandler handler) {
     SyntheticThunk entry;
     entry.placement.name = std::move(name);
@@ -92,7 +106,7 @@ Result<ApiDispatchOutcome> ApiDispatcher::dispatch(
     ApiInvocation invocation{*placement, cpu, memory};
     const auto handler = handlers_.find(placement->name);
     Result<void> result = Result<void>::failure(Error::make(ErrorCode::Unimplemented, "API handler result was not set"));
-    if(synthetic_handler != nullptr) {
+    if(synthetic_handler != nullptr && *synthetic_handler) {
         result = (*synthetic_handler)(invocation);
     } else if(handler != handlers_.end()) {
         result = handler->second(invocation);
