@@ -359,6 +359,18 @@ std::vector<ScriptedInput> parse_input_script(const char* script) {
     return events;
 }
 
+// FNV-1a over the visible framebuffer for cheap frame-diff telemetry.
+std::uint64_t fb_hash(const narval::MonoFramebuffer& framebuffer) {
+    std::uint64_t hash = 14695981039346656037ull;
+    for(int y = 0; y < 64; ++y) {
+        for(int x = 0; x < 128; ++x) {
+            hash ^= framebuffer.pixel(x, y) ? 1u : 0u;
+            hash *= 1099511628211ull;
+        }
+    }
+    return hash;
+}
+
 void write_pbm(const narval::MonoFramebuffer& framebuffer, const std::string& path) {
     std::ofstream out(path, std::ios::binary);
     out << "P4\n128 64\n";
@@ -452,6 +464,10 @@ int command_run(const std::string& path, bool trace) {
             std::cout << '\n';
 
             host->advance_time(10);
+
+            if(std::getenv("NARVAL_FB_HASH")) {
+                std::cout << "fbhash: slice " << slice << " hash=" << std::hex << fb_hash(host->framebuffer()) << std::dec << '\n';
+            }
 
             while(auto effect = host->poll_notification_effect()) {
                 std::cout << "effect: slice " << slice

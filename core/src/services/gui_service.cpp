@@ -45,6 +45,8 @@ u8g2::Font resolve_font(std::uint32_t font_enum) {
     }
 }
 
+
+
 } // namespace
 
 MonoFramebuffer::MonoFramebuffer() = default;
@@ -389,6 +391,10 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"icon_animation_is_last_frame", &GuiService::icon_animation_is_last_frame},
         {"view_dispatcher_set_tick_event_callback", &GuiService::view_dispatcher_set_tick_event_callback},
         {"canvas_draw_icon", &GuiService::canvas_draw_icon},
+        {"canvas_draw_icon_ex", &GuiService::canvas_draw_icon_ex},
+        {"canvas_draw_triangle", &GuiService::canvas_draw_triangle},
+        {"canvas_set_font_direction", &GuiService::canvas_set_font_direction},
+        {"canvas_set_custom_u8g2_font", &GuiService::canvas_set_custom_u8g2_font},
         {"canvas_clear", &GuiService::canvas_clear},
         {"canvas_commit", &GuiService::canvas_commit},
         {"gui_direct_draw_acquire", &GuiService::direct_draw_acquire},
@@ -948,6 +954,7 @@ Result<void> GuiService::canvas_set_font(ApiInvocation& invocation) {
     auto font = arg(invocation, 1);
     if(!font) return Result<void>::failure(font.error());
     canvas.value()->font = font.value();
+    canvas.value()->custom_font_bytes.clear();
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -1060,8 +1067,19 @@ void GuiService::draw_glyph(CanvasObject& canvas, std::int32_t x, std::int32_t y
     });
 }
 
+u8g2::Font GuiService::active_font(const CanvasObject& canvas) const {
+    // Firmware keeps a single current font pointer: a guest-supplied u8g2
+    // font fully replaces the builtin until canvas_set_font is called again.
+    if(!canvas.custom_font_bytes.empty()) {
+        u8g2::Font custom(std::span<const std::uint8_t>(
+            canvas.custom_font_bytes.data(), canvas.custom_font_bytes.size()));
+        if(custom.valid()) return custom;
+    }
+    return resolve_font(canvas.font);
+}
+
 void GuiService::draw_text(CanvasObject& canvas, std::int32_t x, std::int32_t baseline, const std::string& text) {
-    const u8g2::Font font = resolve_font(canvas.font);
+    const u8g2::Font font = active_font(canvas);
     font.draw_utf8(x, baseline, text, [&](std::int32_t px, std::int32_t py) {
         set_canvas_pixel(canvas, px, py);
     });
@@ -1466,7 +1484,7 @@ Result<void> GuiService::canvas_current_font_height(ApiInvocation& invocation) {
     auto canvas = canvas_from(invocation);
     std::uint32_t height = 8;
     if(canvas) {
-        const u8g2::Font font = resolve_font(canvas.value()->font);
+        const u8g2::Font font = active_font(*canvas.value());
         height = font.max_char_height();
         // Firmware quirk: canvas_current_font_height adds one for the
         // haxrcorp secondary font (canvas.c).
@@ -2473,7 +2491,7 @@ Result<void> GuiService::canvas_string_width(ApiInvocation& invocation) {
     if(ptr.value() != 0) {
         auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
         if(!text) return Result<void>::failure(text.error());
-        width = resolve_font(canvas.value()->font).utf8_width(text.value());
+        width = active_font(*canvas.value()).utf8_width(text.value());
     }
     invocation.set_result_u32(static_cast<std::uint32_t>(width));
     return Result<void>::success();
@@ -6640,6 +6658,132 @@ Result<void> GuiService::dialog_message_show_storage_error(ApiInvocation& invoca
     wait.reason = WaitReason::DialogMessage;
     wait.object_handle = 0;
     invocation.request_block(wait, 0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::canvas_set_custom_u8g2_font(ApiInvocation& invocation) {
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto font_ptr = arg(invocation, 1);
+    if(!font_ptr) return Result<void>::failure(font_ptr.error());
+    if(font_ptr.value() == 0) {
+        canvas.value()->custom_font_bytes.clear();
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    // The u8g2 font blob has no length prefix — copy in page chunks and stop
+    // at the first unmapped boundary, keeping what read cleanly. Glyph data
+    // past the blob end is never addressed because lookups walk the encoding
+    // tables inside the blob itself.
+    std::vector<std::uint8_t> bytes;
+    constexpr std::size_t kChunk = 512;
+    constexpr std::size_t kCap = 64 * 1024;
+    for(std::size_t offset = 0; offset < kCap; offset += kChunk) {
+        auto read = invocation.memory().read(
+            GuestPtr{font_ptr.value() + static_cast<std::uint32_t>(offset)}, kChunk);
+        if(!read) break;
+        for(std::byte b : read.value()) bytes.push_back(static_cast<std::uint8_t>(b));
+    }
+    u8g2::Font probe(std::span<const std::uint8_t>(bytes.data(), bytes.size()));
+    if(bytes.size() >= 23 && probe.valid()) {
+        canvas.value()->custom_font_bytes = std::move(bytes);
+    } else {
+        canvas.value()->custom_font_bytes.clear();
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::canvas_set_font_direction(ApiInvocation& invocation) {
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto dir = arg(invocation, 1);
+    if(!dir) return Result<void>::failure(dir.error());
+    canvas.value()->font_direction = dir.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::canvas_draw_triangle(ApiInvocation& invocation) {
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto x = arg(invocation, 1);
+    auto y = arg(invocation, 2);
+    auto base = arg(invocation, 3);
+    auto height = arg(invocation, 4);
+    auto dir = arg(invocation, 5);
+    if(!x || !y || !base || !height || !dir) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "triangle args"));
+    }
+    // Isoceles triangle: base centered perpendicular to the direction axis at
+    // (x, y), apex at distance height pointing along the direction. Filled by
+    // scanline interpolation between the two sloped edges.
+    const std::int32_t cx = static_cast<std::int32_t>(x.value());
+    const std::int32_t cy = static_cast<std::int32_t>(y.value());
+    const std::int32_t half = static_cast<std::int32_t>(base.value()) / 2;
+    const std::int32_t h = static_cast<std::int32_t>(height.value());
+    if(h == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const bool horizontal_axis = dir.value() == 0 || dir.value() == 2;
+    const int sign = (dir.value() == 0 || dir.value() == 1) ? 1 : -1;
+    for(std::int32_t step = 0; step < h; ++step) {
+        // Width of the triangle cross-section at this distance from the base:
+        // full base at step 0 tapering to a point at the apex.
+        const std::int32_t span = half * (h - step) / h;
+        for(std::int32_t w = -span; w <= span; ++w) {
+            if(horizontal_axis) {
+                set_canvas_pixel(*canvas.value(), cx + sign * step, cy + w);
+            } else {
+                set_canvas_pixel(*canvas.value(), cx + w, cy + sign * step);
+            }
+        }
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::canvas_draw_icon_ex(ApiInvocation& invocation) {
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto x = arg(invocation, 1);
+    auto y = arg(invocation, 2);
+    auto icon_ptr = arg(invocation, 3);
+    auto rotation = arg(invocation, 4);
+    if(!x || !y || !icon_ptr || !rotation) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "icon ex args"));
+    }
+    if(icon_ptr.value() != 0) {
+        auto icon = decode_icon_frame(invocation.memory(), icon_ptr.value(), 0);
+        if(icon) {
+            // Rotation remaps pixel coordinates around the origin corner:
+            // 90/270 swap the bounding box axes, matching firmware icon.c.
+            const std::size_t row_bytes = (icon->width + 7u) / 8u;
+            for(std::uint32_t row = 0; row < icon->height; ++row) {
+                for(std::uint32_t col = 0; col < icon->width; ++col) {
+                    const std::size_t byte_index = row * row_bytes + col / 8u;
+                    if(byte_index >= icon->bits.size()) break;
+                    if((icon->bits[byte_index] & (1u << (col % 8u))) == 0) continue;
+                    const std::int32_t bx = static_cast<std::int32_t>(x.value());
+                    const std::int32_t by = static_cast<std::int32_t>(y.value());
+                    const std::int32_t c = static_cast<std::int32_t>(col);
+                    const std::int32_t r = static_cast<std::int32_t>(row);
+                    const std::int32_t w = static_cast<std::int32_t>(icon->width);
+                    const std::int32_t h = static_cast<std::int32_t>(icon->height);
+                    std::int32_t px = bx + c, py = by + r;
+                    switch(rotation.value()) {
+                    case 1: px = bx + (h - 1 - r); py = by + c; break;
+                    case 2: px = bx + (w - 1 - c); py = by + (h - 1 - r); break;
+                    case 3: px = bx + r; py = by + (w - 1 - c); break;
+                    default: break;
+                    }
+                    set_canvas_pixel(*canvas.value(), px, py);
+                }
+            }
+        }
+    }
+    invocation.set_result_u32(0);
     return Result<void>::success();
 }
 

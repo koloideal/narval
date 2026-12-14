@@ -8,6 +8,7 @@
 #include <narval/domain/input_types.h>
 #include <narval/memory/guest_heap.h>
 #include <narval/memory/handle_table.h>
+#include <narval/services/u8g2_font.h>
 #include <narval/runtime/execution_context.h>
 #include <narval/runtime/guest_invoker.h>
 #include <narval/memory/guest_memory.h>
@@ -88,6 +89,12 @@ private:
         // u8g2 bitmap_transparency: 0 = cleared bitmap bits erase (inverse
         // color), 1 = transparent. Firmware default is 0.
         std::uint32_t bitmap_transparency = 0;
+        // Guest-supplied u8g2 font bytes copied host-side by
+        // canvas_set_custom_u8g2_font; cleared again by canvas_set_font.
+        std::vector<std::uint8_t> custom_font_bytes;
+        // canvas_set_font_direction state. Rendering honors horizontal only;
+        // vertical directions are stored so metrics callers stay consistent.
+        std::uint32_t font_direction = 0;
     };
     struct ViewPortObject {
         std::uint32_t draw_callback = 0;
@@ -634,6 +641,10 @@ private:
     Result<void> canvas_width(ApiInvocation& invocation);
     Result<void> canvas_height(ApiInvocation& invocation);
     Result<void> canvas_current_font_height(ApiInvocation& invocation);
+    Result<void> canvas_set_custom_u8g2_font(ApiInvocation& invocation);
+    Result<void> canvas_draw_triangle(ApiInvocation& invocation);
+    Result<void> canvas_draw_icon_ex(ApiInvocation& invocation);
+    Result<void> canvas_set_font_direction(ApiInvocation& invocation);
     Result<void> canvas_draw_circle(ApiInvocation& invocation);
     Result<void> canvas_draw_disc(ApiInvocation& invocation);
     Result<void> canvas_draw_rbox(ApiInvocation& invocation);
@@ -692,6 +703,7 @@ private:
     // no view dispatcher involved.
     std::shared_ptr<ViewHolderObject> view_holder_;
     void set_canvas_pixel(CanvasObject& canvas, std::int32_t x, std::int32_t y);
+    u8g2::Font active_font(const CanvasObject& canvas) const;
     void draw_text(CanvasObject& canvas, std::int32_t x, std::int32_t y, const std::string& text);
     void draw_aligned_line(
         CanvasObject& canvas,

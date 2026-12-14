@@ -29,7 +29,7 @@ def ink_of(pbm: Path) -> int:
     return sum(bin(byte).count("1") for byte in body)
 
 
-def run_one(cli: str, fap: Path, slices: int) -> dict:
+def run_one(cli: str, fap: Path, slices: int, interactive: bool = False) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         pbm = Path(tmp) / "fb.pbm"
         env = dict(os.environ)
@@ -37,7 +37,11 @@ def run_one(cli: str, fap: Path, slices: int) -> dict:
             "NARVAL_SLICES": str(slices),
             "NARVAL_FB_OUT": str(pbm),
             "NARVAL_TRACE_STUBS": "1",
-            "NARVAL_INPUT_SCRIPT": "100:ok",
+            "NARVAL_INPUT_SCRIPT": os.environ.get(
+                "CB_INPUT_SCRIPT",
+                "20:ok,50:down,80:down,110:ok,140:right,170:ok,200:left,230:up" if interactive
+                else "100:ok"),
+            "NARVAL_FB_HASH": "1",
         })
         try:
             proc = subprocess.run([cli, "run", str(fap)], env=env, capture_output=True, text=True, timeout=120)
@@ -61,7 +65,43 @@ def run_one(cli: str, fap: Path, slices: int) -> dict:
         ink = ink_of(pbm)
         if status == "running" and ink == 0:
             status = "blank"
-        return {"path": str(fap), "status": status, "error": error, "ink": ink, "stubs": stubs}
+
+        hashes = {}
+        for match in re.finditer(r"^fbhash: slice (\d+) hash=([0-9a-f]+)", out, re.M):
+            hashes[int(match.group(1))] = match.group(2)
+        distinct = len(set(hashes.values()))
+        reactions = 0
+        if interactive and hashes:
+            input_slices = sorted(
+                int(token.split(":")[0])
+                for token in env["NARVAL_INPUT_SCRIPT"].split(",")
+                if ":" in token and token.split(":")[0].isdigit())
+            ordered = sorted(hashes.items())
+            for input_slice in input_slices:
+                before = None
+                window = []
+                for slice_no, h in ordered:
+                    if slice_no <= input_slice:
+                        before = h
+                    elif slice_no <= input_slice + 8:
+                        window.append(h)
+                # Reaction latency spans the release edge plus a redraw cycle,
+                # so any hash change inside the window counts, not the first.
+                if before is not None and any(h != before for h in window):
+                    reactions += 1
+
+        if interactive and status == "running":
+            if reactions > 0:
+                status = "interactive"
+            elif distinct > 4:
+                status = "animated"
+            elif distinct <= 2:
+                status = "frozen"
+
+        return {
+            "path": str(fap), "status": status, "error": error, "ink": ink,
+            "stubs": stubs, "distinct_frames": distinct, "reactions": reactions,
+        }
 
 
 def normalize(error: str) -> str:
@@ -77,11 +117,12 @@ def main() -> int:
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     parser.add_argument("--json", type=Path)
     parser.add_argument("--filter", default="")
+    parser.add_argument("--interactive", action="store_true")
     args = parser.parse_args()
 
     faps = sorted(p for p in args.root.rglob("*.fap") if args.filter in str(p))
     with ThreadPoolExecutor(args.jobs) as pool:
-        results = list(pool.map(lambda f: run_one(args.cli, f, args.slices), faps))
+        results = list(pool.map(lambda f: run_one(args.cli, f, args.slices, args.interactive), faps))
 
     statuses = Counter(r["status"] for r in results)
     errors = Counter(normalize(r["error"]) for r in results if r["status"] == "crash")
@@ -92,6 +133,10 @@ def main() -> int:
     print("\ncrash signatures:")
     for error, count in errors.most_common(25):
         print(f"  {count:4}  {error}")
+    if args.interactive:
+        reactive = sum(1 for r in results if r.get("reactions", 0) > 0)
+        print(f"\ninput-reactive apps: {reactive}/{len(results)}")
+
     print("\nstubbed imports reached at runtime (apps):")
     for name, count in stub_hits.most_common(60):
         print(f"  {count:4}  {name}")
