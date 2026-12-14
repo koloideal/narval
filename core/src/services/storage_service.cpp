@@ -60,6 +60,7 @@ Result<void> StorageService::register_handlers(ApiDispatcher& dispatcher) {
         {"storage_common_stat", &StorageService::common_stat},
         {"storage_simply_mkdir", &StorageService::simply_mkdir},
         {"storage_simply_remove", &StorageService::simply_remove},
+        {"storage_simply_remove_recursive", &StorageService::simply_remove},
         {"storage_file_sync", &StorageService::file_sync},
         {"file_info_is_dir", &StorageService::file_info_is_dir},
         {"flipper_format_read_hex", &StorageService::flipper_format_read_hex},
@@ -117,6 +118,7 @@ Result<void> StorageService::register_handlers(ApiDispatcher& dispatcher) {
         {"flipper_format_write_bool", &StorageService::flipper_format_write_bool},
         {"flipper_format_read_string", &StorageService::flipper_format_read_string},
         {"flipper_format_write_string_cstr", &StorageService::flipper_format_write_string_cstr},
+        {"flipper_format_write_comment_cstr", &StorageService::flipper_format_write_comment_cstr},
         {"flipper_format_write_string", &StorageService::flipper_format_write_string_cstr},
         {"flipper_format_read_float", &StorageService::flipper_format_read_float},
         {"flipper_format_write_float", &StorageService::flipper_format_write_float},
@@ -1545,5 +1547,22 @@ Result<void> StorageService::saved_struct_save(ApiInvocation& invocation) {
 }
 
 
+
+Result<void> StorageService::flipper_format_write_comment_cstr(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto comment_ptr = arg(invocation, 1);
+    if(!handle || !comment_ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "write comment args"));
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid format"));
+    std::string comment;
+    if(comment_ptr.value() != 0) {
+        auto text = read_guest_cstring(invocation.memory(), GuestPtr{comment_ptr.value()});
+        if(text) comment = std::move(text.value());
+    }
+    format->lines.push_back("# " + comment);
+    format->dirty = true;
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
 
 } // namespace narval

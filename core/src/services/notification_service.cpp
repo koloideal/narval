@@ -3,6 +3,10 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <map>
+#include <narval/application/fap_image_loader.h>
+#include <narval/memory/guest_heap.h>
+#include <narval/services/firmware_assets.h>
 
 namespace narval {
 
@@ -295,6 +299,57 @@ Result<void> NotificationService::notification_message(ApiInvocation& invocation
         pending_effects_.push_back(std::move(effect));
         // Do not let a notification-happy app flood the host queue.
         if(pending_effects_.size() > 8) pending_effects_.pop_front();
+    }
+    return Result<void>::success();
+}
+
+Result<void> NotificationService::populate_variables(
+    const LoadedFapImage& image,
+    GuestMemory& memory,
+    GuestHeap& heap) {
+    const auto write_bytes = [&memory](GuestPtr at, const std::uint8_t* data, std::size_t size) {
+        std::vector<std::byte> bytes(size);
+        for(std::size_t i = 0; i < size; ++i) bytes[i] = static_cast<std::byte>(data[i]);
+        return memory.write(at, bytes);
+    };
+    const auto write_u32 = [&memory](GuestPtr at, std::uint32_t value) {
+        std::vector<std::byte> bytes(4);
+        for(int i = 0; i < 4; ++i) bytes[i] = static_cast<std::byte>((value >> (8u * i)) & 0xffu);
+        return memory.write(at, bytes);
+    };
+
+    const std::uint8_t* blob = firmware_message_blob();
+    // Sequence message records go into the heap once per blob offset — the
+    // same shared message (delays, sound_off) is referenced by many sequences.
+    std::map<std::uint32_t, std::uint32_t> message_guest_addrs;
+    const auto message_guest_addr = [&](std::uint32_t blob_offset) -> std::uint32_t {
+        const auto cached = message_guest_addrs.find(blob_offset);
+        if(cached != message_guest_addrs.end()) return cached->second;
+        auto allocation = heap.allocate(16, 4);
+        if(!allocation) return 0;
+        const std::uint32_t at = allocation.value().value;
+        (void)write_bytes(GuestPtr{at}, blob + blob_offset, 16);
+        message_guest_addrs[blob_offset] = at;
+        return at;
+    };
+
+    for(const auto& placement : image.api_import_plan.placements) {
+        if(placement.kind != ApiSymbolKind::Variable) continue;
+        const GuestPtr at = placement.resolved_address;
+        if(at.value == 0) continue;
+
+        if(const FirmwareMessageData* message = firmware_message_find(placement.name.c_str())) {
+            (void)write_bytes(at, blob + message->blob_offset, 16);
+            continue;
+        }
+        if(const FirmwareSequenceData* sequence = firmware_sequence_find(placement.name.c_str())) {
+            if(placement.backing_size < (sequence->count + 1) * 4) continue;
+            for(std::uint32_t i = 0; i < sequence->count; ++i) {
+                const std::uint32_t guest_message = message_guest_addr(sequence->message_offsets[i]);
+                if(guest_message == 0) break;
+                (void)write_u32(GuestPtr{at.value + i * 4u}, guest_message);
+            }
+        }
     }
     return Result<void>::success();
 }

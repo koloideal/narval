@@ -12,4 +12,11 @@ namespace narval {
 // with the generic fallback stub are NOT included.
 Result<ApiCatalog> build_runtime_catalog();
 
+// Registers every implemented variable symbol (firmware-extracted tables plus
+// hardware backing structs) into the catalog. Shared by the running host and
+// the static probe so the two can never drift apart again — the pre-extraction
+// duplicate copies did, and the report went pessimistic while runtime backing
+// stayed empty.
+void register_runtime_variable_symbols(ApiCatalog& catalog);
+
 } // namespace narval

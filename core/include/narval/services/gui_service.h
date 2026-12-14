@@ -18,6 +18,8 @@
 
 namespace narval {
 
+class VirtualFilesystem;
+
 class MonoFramebuffer {
 public:
     static constexpr std::uint32_t width = 128;
@@ -45,7 +47,15 @@ struct FileBrowserEntry {
 
 class GuiService {
 public:
+    // Writes firmware-extracted icon content into imported I_* variable
+    // backings: struct Icon in the backing itself, frames array plus frame
+    // payloads in guest heap, wired per the firmware layout.
+    Result<void> populate_variables(const struct LoadedFapImage& image, GuestMemory& memory);
+
     GuiService(HandleTable& handles, GuestWorkQueue& work_queue, GuestHeap& heap);
+    // File-name validation needs existence checks against guest-visible
+    // storage; wired post-construction by the runtime host.
+    void set_vfs(const VirtualFilesystem* vfs);
 
     Result<void> register_handlers(ApiDispatcher& dispatcher);
     Result<bool> inject_input(InputKey key, InputType type, GuestMemory& memory);
@@ -276,6 +286,14 @@ private:
         std::uint32_t cursor_x = 0;
         std::uint32_t cursor_y = 0;
         bool uppercase = false;
+        std::uint32_t validator_callback = 0;
+        std::uint32_t validator_context = 0;
+        std::string validator_error;
+    };
+    struct ValidatorIsFileObject {
+        std::string folder;
+        std::string extension;
+        std::string current_name;
     };
     struct SceneManagerObjectT {
         std::vector<std::uint32_t> on_enter;
@@ -445,6 +463,12 @@ private:
     Result<void> text_input_set_header_text(ApiInvocation& invocation);
     Result<void> text_input_set_result_callback(ApiInvocation& invocation);
     Result<void> text_input_set_minimum_length(ApiInvocation& invocation);
+    Result<void> text_input_set_validator(ApiInvocation& invocation);
+    Result<void> text_input_get_validator_callback(ApiInvocation& invocation);
+    Result<void> text_input_get_validator_callback_context(ApiInvocation& invocation);
+    Result<void> validator_is_file_alloc_init(ApiInvocation& invocation);
+    Result<void> validator_is_file_free(ApiInvocation& invocation);
+    Result<void> validator_is_file_callback(ApiInvocation& invocation);
     Result<void> dialog_file_browser_show(ApiInvocation& invocation);
     Result<void> dialog_file_browser_set_basic_options(ApiInvocation& invocation);
     Result<void> popup_alloc(ApiInvocation& invocation);
@@ -489,6 +513,7 @@ private:
     Result<void> dialog_message_set_text(ApiInvocation& invocation);
     Result<void> dialog_message_set_buttons(ApiInvocation& invocation);
     Result<void> dialog_message_show(ApiInvocation& invocation);
+    Result<void> dialog_message_show_storage_error(ApiInvocation& invocation);
     Result<void> loading_alloc(ApiInvocation& invocation);
     Result<void> loading_free(ApiInvocation& invocation);
     Result<void> loading_get_view(ApiInvocation& invocation);
@@ -689,6 +714,7 @@ private:
     HandleTable* handles_;
     GuestWorkQueue* work_queue_;
     GuestHeap* heap_;
+    const VirtualFilesystem* vfs_ = nullptr;
     GuestInvoker* invoker_ = nullptr;
     DirectoryLister directory_lister_;
     StringWriter string_writer_;

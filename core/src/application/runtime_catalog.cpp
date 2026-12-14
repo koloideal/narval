@@ -13,13 +13,40 @@
 #include <narval/services/nfc_service.h>
 #include <narval/services/libc_service.h>
 #include <narval/services/notification_service.h>
+#include <narval/services/peripheral_service.h>
 #include <narval/services/storage_service.h>
+#include <narval/services/firmware_assets.h>
 #include <narval/storage/virtual_filesystem.h>
 
 namespace narval {
+
 namespace {
 
-void register_gpio_symbols(ApiCatalog& catalog) {
+void register_variable(
+    ApiCatalog& catalog,
+    const char* name,
+    std::size_t backing_size,
+    std::size_t backing_alignment = 4) {
+    ApiSymbolDescription variable;
+    variable.name = name;
+    variable.kind = ApiSymbolKind::Variable;
+    variable.availability = ApiSymbolAvailability::Implemented;
+    variable.backing_size = backing_size;
+    variable.backing_alignment = backing_alignment;
+    // Duplicate registrations lose silently by design: extracted firmware
+    // tables win over the hand-maintained extras below them.
+    (void)catalog.register_symbol(variable);
+}
+
+} // namespace
+
+// Single source of truth for every variable symbol the runtime implements,
+// shared by the running host and the static compatibility probe. Icon,
+// notification message and notification sequence tables are extracted
+// verbatim from the official firmware image (tools/extract_firmware_icons.py)
+// — hand-maintained lists used to drift behind firmware reality, which made
+// the static report pessimistic and the runtime backing content empty.
+void register_runtime_variable_symbols(ApiCatalog& catalog) {
     for(const char* gpio_name : {
             "gpio_button_up",
             "gpio_button_down",
@@ -27,88 +54,9 @@ void register_gpio_symbols(ApiCatalog& catalog) {
             "gpio_button_left",
             "gpio_button_ok",
             "gpio_button_back"}) {
-        ApiSymbolDescription gpio;
-        gpio.name = gpio_name;
-        gpio.kind = ApiSymbolKind::Variable;
-        gpio.availability = ApiSymbolAvailability::Implemented;
-        gpio.backing_size = 8;
-        gpio.backing_alignment = 4;
-        (void)catalog.register_symbol(gpio);
+        register_variable(catalog, gpio_name, 8);
     }
-}
 
-
-void register_notification_sequences(ApiCatalog& catalog) {
-    for(const char* sequence_name : {
-            "sequence_success",
-            "sequence_error",
-            "sequence_display_backlight_enforce_auto",
-            "sequence_display_backlight_enforce_on",
-            "sequence_display_backlight_off",
-            "sequence_single_vibro",
-            "sequence_double_vibro",
-            "sequence_blink_start_blue",
-            "sequence_blink_start_red",
-            "sequence_blink_start_green",
-            "sequence_blink_start_magenta",
-            "sequence_blink_start_cyan",
-            "sequence_blink_start_yellow",
-            "sequence_blink_stop",
-            "sequence_reset_rgb",
-            "sequence_blink_blue_100",
-            "sequence_blink_red_100",
-            "sequence_blink_green_100",
-            "sequence_charged",
-            "sequence_charging",
-            "sequence_not_charging",
-            "sequence_flipper_garage_door_close",
-            "sequence_flipper_garage_door_open"}) {
-        ApiSymbolDescription sequence;
-        sequence.name = sequence_name;
-        sequence.kind = ApiSymbolKind::Variable;
-        sequence.availability = ApiSymbolAvailability::Implemented;
-        sequence.backing_size = 64;
-        sequence.backing_alignment = 4;
-        (void)catalog.register_symbol(sequence);
-    }
-}
-
-
-void register_misc_variables(ApiCatalog& catalog) {
-    for(const char* variable_name : {
-            "message_sound_off",
-            "message_vibro_off",
-            "message_vibro_on",
-            "message_delay_50",
-            "message_delay_100",
-            "message_green_255",
-            "message_green_0",
-            "message_red_255",
-            "message_red_0",
-            "message_blue_255",
-            "message_blue_0",
-            "message_display_backlight_on",
-            "message_display_backlight_off",
-            "message_force_display_brightness_setting_1f"}) {
-        ApiSymbolDescription variable;
-        variable.name = variable_name;
-        variable.kind = ApiSymbolKind::Variable;
-        variable.availability = ApiSymbolAvailability::Implemented;
-        variable.backing_size = 16;
-        variable.backing_alignment = 4;
-        (void)catalog.register_symbol(variable);
-    }
-    ApiSymbolDescription ctype;
-    ctype.name = "_ctype_";
-    ctype.kind = ApiSymbolKind::Variable;
-    ctype.availability = ApiSymbolAvailability::Implemented;
-    ctype.backing_size = 260;
-    ctype.backing_alignment = 4;
-    (void)catalog.register_symbol(ctype);
-}
-
-
-void register_gpio_ext_pins(ApiCatalog& catalog) {
     for(const char* pin_name : {
             "gpio_ext_pc3",
             "gpio_ext_pc1",
@@ -123,39 +71,34 @@ void register_gpio_ext_pins(ApiCatalog& catalog) {
             "gpio_ext_pb7",
             "gpio_ext_pc5",
             "gpio_ext_pc4"}) {
-        ApiSymbolDescription pin;
-        pin.name = pin_name;
-        pin.kind = ApiSymbolKind::Variable;
-        pin.availability = ApiSymbolAvailability::Implemented;
-        pin.backing_size = 8;
-        pin.backing_alignment = 4;
-        (void)catalog.register_symbol(pin);
+        register_variable(catalog, pin_name, 8);
     }
-}
 
+    // Firmware-extracted tables: exact backing sizes per symbol.
+    for(std::uint32_t i = 0; i < firmware_icons_count(); ++i) {
+        // struct Icon: u16 w, u16 h, u8 frames, u8 rate, pad, u32 frames_ptr
+        register_variable(catalog, firmware_icons()[i].name, 12);
+    }
+    for(std::uint32_t i = 0; i < firmware_messages_count(); ++i) {
+        register_variable(catalog, firmware_messages()[i].name, 16);
+    }
+    for(std::uint32_t i = 0; i < firmware_sequences_count(); ++i) {
+        const auto& sequence = firmware_sequences()[i];
+        register_variable(catalog, sequence.name, (sequence.count + 1) * 4);
+    }
 
-void register_extra_firmware_variables(ApiCatalog& catalog) {
+    // Hand-maintained extras the extraction does not cover: ctype table,
+    // brightness force-settings (cfm/cfw variants) and the bus/struct
+    // registry guests dereference directly.
     for(const char* variable_name : {
-            "sequence_display_backlight_on",
-            "sequence_display_backlight_off_variant",
-            "message_do_not_reset",
-            "message_blink_start_show",
-            "message_blink_stop",
+            "message_force_display_brightness_setting_1f",
             "message_force_volume_setting_1f",
             "message_force_speaker_volume_setting_1f",
             "message_vibro_force"}) {
-        ApiSymbolDescription variable;
-        variable.name = variable_name;
-        variable.kind = ApiSymbolKind::Variable;
-        variable.availability = ApiSymbolAvailability::Implemented;
-        variable.backing_size = 16;
-        variable.backing_alignment = 4;
-        (void)catalog.register_symbol(variable);
+        register_variable(catalog, variable_name, 16);
     }
-}
+    register_variable(catalog, "_ctype_", 260);
 
-
-void register_bus_variables(ApiCatalog& catalog) {
     const std::pair<const char*, std::size_t> sizes[] = {
         {"furi_hal_spi_bus_handle_external", 24},
         {"furi_hal_spi_bus_handle_subghz", 24},
@@ -173,109 +116,39 @@ void register_bus_variables(ApiCatalog& catalog) {
         {"gpio_pins_count", 4},
         {"input_pins", 96}, // 6 InputPin * 16 bytes
         {"input_pins_count", 4},
+        {"usb_hid", 128},
+        {"usb_cdc", 128},
+        {"usb_serial", 128},
+        {"usbd_devfs", 64},
         {"furi_hal_spi_preset_2edge_low_8m", 40},
         {"furi_hal_spi_preset_1edge_low_8m", 40},
         {"furi_hal_spi_preset_1edge_low_4m", 40},
         {"furi_hal_spi_preset_1edge_low_16m", 40},
         {"furi_hal_spi_preset_1edge_low_2m", 40},
-        {"usbd_devfs", 64},
+        // Firmware app-registry tables (applications.h). Apps iterate them
+        // with the matching *_COUNT — zero-filled count means "no apps" and
+        // the array body is never indexed.
+        {"FLIPPER_APPS", 32},
+        {"FLIPPER_APPS_COUNT", 4},
+        {"FLIPPER_EXTERNAL_APPS", 16},
+        {"FLIPPER_EXTERNAL_APPS_COUNT", 4},
+        {"FLIPPER_SERVICES", 32},
+        {"FLIPPER_SERVICES_COUNT", 4},
+        {"FLIPPER_SYSTEM_APPS", 32},
+        {"FLIPPER_SYSTEM_APPS_COUNT", 4},
+        {"FLIPPER_DEBUG_APPS", 32},
+        {"FLIPPER_DEBUG_APPS_COUNT", 4},
+        {"FLIPPER_ON_SYSTEM_START", 8},
+        {"FLIPPER_ON_SYSTEM_START_COUNT", 4},
+        {"FLIPPER_ARCHIVE", 24},
+        {"FLIPPER_AUTORUN_APP_NAME", 16},
+        // Community firmware (Momentum/unleashed) settings struct.
+        {"cfw_settings", 256},
     };
     for(const auto& [name, size] : sizes) {
-        ApiSymbolDescription variable;
-        variable.name = name;
-        variable.kind = ApiSymbolKind::Variable;
-        variable.availability = ApiSymbolAvailability::Implemented;
-        variable.backing_size = size;
-        variable.backing_alignment = 4;
-        (void)catalog.register_symbol(variable);
+        register_variable(catalog, name, size);
     }
 }
-
-void register_note_variables(ApiCatalog& catalog) {
-    for(const char* variable_name : {
-            "message_note_c2",
-            "message_note_cs2",
-            "message_note_d2",
-            "message_note_ds2",
-            "message_note_e2",
-            "message_note_f2",
-            "message_note_fs2",
-            "message_note_g2",
-            "message_note_gs2",
-            "message_note_a2",
-            "message_note_as2",
-            "message_note_b2",
-            "message_note_c3",
-            "message_note_cs3",
-            "message_note_d3",
-            "message_note_ds3",
-            "message_note_e3",
-            "message_note_f3",
-            "message_note_fs3",
-            "message_note_g3",
-            "message_note_gs3",
-            "message_note_a3",
-            "message_note_as3",
-            "message_note_b3",
-            "message_note_c4",
-            "message_note_cs4",
-            "message_note_d4",
-            "message_note_ds4",
-            "message_note_e4",
-            "message_note_f4",
-            "message_note_fs4",
-            "message_note_g4",
-            "message_note_gs4",
-            "message_note_a4",
-            "message_note_as4",
-            "message_note_b4",
-            "message_note_c5",
-            "message_note_cs5",
-            "message_note_d5",
-            "message_note_ds5",
-            "message_note_e5",
-            "message_note_f5",
-            "message_note_fs5",
-            "message_note_g5",
-            "message_note_gs5",
-            "message_note_a5",
-            "message_note_as5",
-            "message_note_b5",
-            "message_note_c6",
-            "message_note_cs6",
-            "message_note_d6",
-            "message_note_ds6",
-            "message_note_e6",
-            "message_note_f6",
-            "message_note_fs6",
-            "message_note_g6",
-            "message_note_gs6",
-            "message_note_a6",
-            "message_note_as6",
-            "message_note_b6",
-            "message_note_c7",
-            "message_note_cs7",
-            "message_note_d7",
-            "message_note_ds7",
-            "message_note_e7",
-            "message_note_f7",
-            "message_note_fs7",
-            "message_note_g7",
-            "message_note_gs7",
-            "message_note_a7",
-            "message_note_as7",
-            "message_note_b7"}) {
-        ApiSymbolDescription variable;
-        variable.name = variable_name;
-        variable.kind = ApiSymbolKind::Variable;
-        variable.availability = ApiSymbolAvailability::Implemented;
-        variable.backing_size = 8;
-        variable.backing_alignment = 4;
-        (void)catalog.register_symbol(variable);
-    }
-}
-
-} // namespace
 
 Result<ApiCatalog> build_runtime_catalog() {
     SegmentedGuestMemory memory;
@@ -291,6 +164,10 @@ Result<ApiCatalog> build_runtime_catalog() {
 
     LibcService libc{heap};
     auto registered = libc.register_handlers(dispatcher);
+    if(!registered) return Result<ApiCatalog>::failure(registered.error());
+
+    PeripheralService peripherals{handles, heap, work_queue};
+    registered = peripherals.register_handlers(dispatcher);
     if(!registered) return Result<ApiCatalog>::failure(registered.error());
 
     FuriService furi{handles, heap, work_queue};
@@ -336,13 +213,7 @@ Result<ApiCatalog> build_runtime_catalog() {
         auto added = catalog.register_symbol(symbol);
         if(!added) return Result<ApiCatalog>::failure(added.error());
     }
-    register_gpio_symbols(catalog);
-    register_notification_sequences(catalog);
-    register_misc_variables(catalog);
-    register_gpio_ext_pins(catalog);
-    register_extra_firmware_variables(catalog);
-    register_note_variables(catalog);
-    register_bus_variables(catalog);
+    register_runtime_variable_symbols(catalog);
     return Result<ApiCatalog>::success(std::move(catalog));
 }
 

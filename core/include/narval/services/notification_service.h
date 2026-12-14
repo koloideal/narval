@@ -10,6 +10,9 @@
 
 namespace narval {
 
+class GuestMemory;
+class GuestHeap;
+
 // A decoded notification sequence reduced to a vibro/sound effect timeline.
 // Firmware sequences are arrays of message pointers (vibro on/off, sound
 // frequency+volume, delays); the service walks them in guest memory and
@@ -44,6 +47,14 @@ struct LedColor {
 class NotificationService {
 public:
     Result<void> register_handlers(ApiDispatcher& dispatcher);
+
+    // Writes firmware-extracted notification content into imported variable
+    // backings: message_* get their verbatim 16-byte records, sequence_* get
+    // NULL-terminated pointer arrays whose message records live in the heap.
+    Result<void> populate_variables(
+        const struct LoadedFapImage& image,
+        GuestMemory& memory,
+        GuestHeap& heap);
 
     // Virtual clock feed; led timelines are scheduled against it.
     void set_time_ms(std::uint32_t now_ms);

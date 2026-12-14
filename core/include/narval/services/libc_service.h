@@ -30,6 +30,7 @@ private:
     Result<void> abort_impl(ApiInvocation& invocation);
     Result<void> strlcat(ApiInvocation& invocation);
     Result<void> strcmp(ApiInvocation& invocation);
+    Result<void> strcasecmp(ApiInvocation& invocation);
     Result<void> strncmp(ApiInvocation& invocation);
     Result<void> strcpy(ApiInvocation& invocation);
     Result<void> strncpy(ApiInvocation& invocation);

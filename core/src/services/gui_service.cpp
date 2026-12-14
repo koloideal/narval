@@ -1,7 +1,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <narval/services/gui_service.h>
+
+#include <narval/services/furi_service.h>
+#include <narval/storage/virtual_filesystem.h>
+
+#include <narval/application/fap_image_loader.h>
+#include <narval/services/firmware_assets.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -78,6 +85,66 @@ GuiService::GuiService(HandleTable& handles, GuestWorkQueue& work_queue, GuestHe
     canvas->framebuffer = &framebuffer_;
     canvas_handle_ = handles.insert(canvas);
 }
+
+void GuiService::set_vfs(const VirtualFilesystem* vfs) {
+    vfs_ = vfs;
+}
+
+namespace {
+
+// Host-side mirror of firmware validators.c validator_is_file logic: reject
+// empty names and names that collide with an existing file in the target
+// folder (unless the collision is the file being renamed).
+bool validate_file_name(
+    const VirtualFilesystem* vfs,
+    const std::string& folder,
+    const std::string& extension,
+    const std::string& current_name,
+    const std::string& text,
+    std::string& error_text) {
+    if(text.empty()) {
+        error_text = "Name cannot\nbe empty";
+        return false;
+    }
+    if(!current_name.empty() && text == current_name) return true;
+    if(vfs == nullptr) return true;
+    const std::string guest_path = folder + "/" + text + extension;
+    auto resolved = vfs->resolve(guest_path);
+    if(resolved && std::filesystem::exists(resolved.value())) {
+        error_text = "This name\nexists!\nChoose another\none";
+        return false;
+    }
+    return true;
+}
+
+// Sibling copy of FuriService::write_string_object: FuriString backing lives
+// in the shared handle table, storage in guest heap.
+void write_furi_string_object(
+    HandleTable& handles,
+    GuestHeap& heap,
+    std::uint32_t handle,
+    const std::string& value,
+    GuestMemory& memory) {
+    auto object = handles.get<FuriService::StringObject>(handle);
+    if(object == nullptr) return;
+    const std::uint32_t needed = static_cast<std::uint32_t>(value.size()) + 1;
+    if(object->capacity < needed) {
+        if(object->data != 0) (void)heap.free(GuestPtr{object->data});
+        std::uint32_t capacity = 16;
+        while(capacity < needed) capacity *= 2;
+        auto allocation = heap.allocate(capacity, 4);
+        if(!allocation) return;
+        object->data = allocation.value().value;
+        object->capacity = capacity;
+    }
+    std::vector<std::byte> bytes(value.size() + 1);
+    for(std::size_t i = 0; i < value.size(); ++i) bytes[i] = static_cast<std::byte>(value[i]);
+    bytes[value.size()] = std::byte{0};
+    (void)memory.write(GuestPtr{object->data}, bytes);
+    object->size = static_cast<std::uint32_t>(value.size());
+}
+
+} // namespace
 
 Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
     const std::pair<const char*, Result<void> (GuiService::*)(ApiInvocation&)> handlers[] = {
@@ -210,6 +277,12 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"text_input_set_header_text", &GuiService::text_input_set_header_text},
         {"text_input_set_result_callback", &GuiService::text_input_set_result_callback},
         {"text_input_set_minimum_length", &GuiService::text_input_set_minimum_length},
+        {"text_input_set_validator", &GuiService::text_input_set_validator},
+        {"text_input_get_validator_callback", &GuiService::text_input_get_validator_callback},
+        {"text_input_get_validator_callback_context", &GuiService::text_input_get_validator_callback_context},
+        {"validator_is_file_alloc_init", &GuiService::validator_is_file_alloc_init},
+        {"validator_is_file_free", &GuiService::validator_is_file_free},
+        {"validator_is_file_callback", &GuiService::validator_is_file_callback},
         {"dialog_file_browser_show", &GuiService::dialog_file_browser_show},
         {"dialog_file_browser_set_basic_options", &GuiService::dialog_file_browser_set_basic_options},
         {"popup_alloc", &GuiService::popup_alloc},
@@ -254,6 +327,7 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"dialog_message_set_text", &GuiService::dialog_message_set_text},
         {"dialog_message_set_buttons", &GuiService::dialog_message_set_buttons},
         {"dialog_message_show", &GuiService::dialog_message_show},
+        {"dialog_message_show_storage_error", &GuiService::dialog_message_show_storage_error},
         {"loading_alloc", &GuiService::loading_alloc},
         {"loading_free", &GuiService::loading_free},
         {"loading_get_view", &GuiService::loading_get_view},
@@ -3925,7 +3999,10 @@ void GuiService::draw_text_input_host(TextInputObject& input) {
     canvas.color = 1;
     canvas.orientation = 0;
 
-    if(!input.header.empty()) {
+    if(!input.validator_error.empty()) {
+        std::string first_line = input.validator_error.substr(0, input.validator_error.find('\n'));
+        draw_text(canvas, 2, 0, first_line);
+    } else if(!input.header.empty()) {
         draw_text(canvas, 2, 0, input.header);
     }
     fill_rect(canvas, 2, 12, 124, 11, true);
@@ -3968,6 +4045,21 @@ bool GuiService::handle_text_input_key(TextInputObject& input, InputKey key, Inp
     };
 
     if(type == InputType::Long && key == InputKey::Back) {
+        // Host-side validation mirror: the corpus-wide usage pattern passes
+        // validator_is_file_callback with a ValidatorIsFileObject context, so
+        // validating that object host-side covers file-save flows without a
+        // round-trip through guest code. Custom guest validators are not
+        // invoked (rare); input completes unvalidated for them.
+        if(input.validator_context != 0) {
+            if(auto validator = handles_->get<ValidatorIsFileObject>(input.validator_context)) {
+                std::string error_text;
+                if(!validate_file_name(vfs_, validator->folder, validator->extension, validator->current_name, input.text, error_text)) {
+                    input.validator_error = error_text;
+                    return true;
+                }
+                input.validator_error.clear();
+            }
+        }
         if(input.result_callback != 0) {
             write_buffer();
             GuestWorkItem work;
@@ -6387,6 +6479,167 @@ Result<void> GuiService::icon_animation_is_last_frame(ApiInvocation& invocation)
     const auto info = animation ? read_icon_info(invocation.memory(), animation->icon_ptr) : IconFrameInfo{};
     invocation.set_result_u32(
         animation && animation->current_frame + 1 >= info.frame_count ? 1u : 0u);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::populate_variables(const LoadedFapImage& image, GuestMemory& memory) {
+    const auto write_bytes = [&memory](GuestPtr at, const std::uint8_t* data, std::size_t size) {
+        std::vector<std::byte> bytes(size);
+        for(std::size_t i = 0; i < size; ++i) bytes[i] = static_cast<std::byte>(data[i]);
+        return memory.write(at, bytes);
+    };
+    const auto write_u32 = [&memory](GuestPtr at, std::uint32_t value) {
+        std::vector<std::byte> bytes(4);
+        for(int i = 0; i < 4; ++i) bytes[i] = static_cast<std::byte>((value >> (8u * i)) & 0xffu);
+        return memory.write(at, bytes);
+    };
+    const auto write_u16 = [&memory](GuestPtr at, std::uint16_t value) {
+        std::vector<std::byte> bytes(2);
+        bytes[0] = static_cast<std::byte>(value & 0xffu);
+        bytes[1] = static_cast<std::byte>((value >> 8u) & 0xffu);
+        return memory.write(at, bytes);
+    };
+
+    for(const auto& placement : image.api_import_plan.placements) {
+        if(placement.kind != ApiSymbolKind::Variable) continue;
+        const FirmwareIconData* icon = firmware_icon_find(placement.name.c_str());
+        if(icon == nullptr) continue;
+        const GuestPtr backing = placement.resolved_address;
+        if(backing.value == 0 || placement.backing_size < 12 || heap_ == nullptr) continue;
+
+        // Guest layout: struct Icon in the backing itself; the frames pointer
+        // array and the compress-format payloads share one heap block:
+        //   [frames array: count * u32][frame data concatenated]
+        const std::uint32_t array_size = icon->frame_count * 4u;
+        const std::uint32_t total = array_size + icon->data_size;
+        auto allocation = heap_->allocate(total, 4);
+        if(!allocation) continue;
+        const std::uint32_t block = allocation.value().value;
+        const std::uint32_t data_base = block + array_size;
+
+        (void)write_bytes(GuestPtr{data_base}, icon->data, icon->data_size);
+        for(std::uint32_t frame = 0; frame < icon->frame_count; ++frame) {
+            (void)write_u32(
+                GuestPtr{block + frame * 4u},
+                data_base + icon->frame_offsets[frame]);
+        }
+
+        (void)write_u16(backing, icon->width);
+        (void)write_u16(GuestPtr{backing.value + 2u}, icon->height);
+        std::vector<std::byte> counts{
+            static_cast<std::byte>(icon->frame_count),
+            static_cast<std::byte>(icon->frame_rate)};
+        (void)memory.write(GuestPtr{backing.value + 4u}, counts);
+        (void)write_u32(GuestPtr{backing.value + 8u}, block);
+    }
+    return Result<void>::success();
+}
+
+Result<void> GuiService::text_input_set_validator(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto callback = arg(invocation, 1);
+    auto context = arg(invocation, 2);
+    if(!handle || !callback || !context) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "set validator args"));
+    auto input = handles_->get<TextInputObject>(handle.value());
+    if(!input) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid text input"));
+    input->validator_callback = callback.value();
+    input->validator_context = context.value();
+    return Result<void>::success();
+}
+
+Result<void> GuiService::text_input_get_validator_callback(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "get validator args"));
+    auto input = handles_->get<TextInputObject>(handle.value());
+    if(!input) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid text input"));
+    invocation.set_result_u32(input->validator_callback);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::text_input_get_validator_callback_context(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "get validator context args"));
+    auto input = handles_->get<TextInputObject>(handle.value());
+    if(!input) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid text input"));
+    invocation.set_result_u32(input->validator_context);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::validator_is_file_alloc_init(ApiInvocation& invocation) {
+    auto object = std::make_shared<ValidatorIsFileObject>();
+    for(int i = 0; i < 3; ++i) {
+        auto ptr = arg(invocation, i);
+        if(!ptr) return Result<void>::failure(ptr.error());
+        std::string text;
+        if(ptr.value() != 0) {
+            auto read = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+            if(read) text = std::move(read.value());
+        }
+        if(i == 0) object->folder = std::move(text);
+        else if(i == 1) object->extension = std::move(text);
+        else object->current_name = std::move(text);
+    }
+    invocation.set_result_u32(handles_->insert(std::move(object)));
+    return Result<void>::success();
+}
+
+Result<void> GuiService::validator_is_file_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(handle && handle.value() != 0) (void)handles_->remove(handle.value());
+    return Result<void>::success();
+}
+
+Result<void> GuiService::validator_is_file_callback(ApiInvocation& invocation) {
+    // Firmware signature: bool callback(const char* text, FuriString* error,
+    // void* context). Validates the candidate filename against the folder:
+    // empty names and names colliding with existing files are rejected, with
+    // the reason written into the error string when one is provided.
+    auto text_ptr = arg(invocation, 0);
+    auto error_handle = arg(invocation, 1);
+    auto context_handle = arg(invocation, 2);
+    if(!text_ptr || !error_handle || !context_handle) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "validator callback args"));
+    }
+    auto validator = handles_->get<ValidatorIsFileObject>(context_handle.value());
+    if(!validator) {
+        invocation.set_result_u32(1);
+        return Result<void>::success();
+    }
+    std::string text;
+    if(text_ptr.value() != 0) {
+        auto read = read_guest_cstring(invocation.memory(), GuestPtr{text_ptr.value()});
+        if(read) text = std::move(read.value());
+    }
+
+    std::string error_text;
+    const bool valid = validate_file_name(vfs_, validator->folder, validator->extension, validator->current_name, text, error_text);
+    if(!valid && error_handle.value() != 0 && heap_ != nullptr) {
+        write_furi_string_object(*handles_, *heap_, error_handle.value(), error_text, invocation.memory());
+    }
+    invocation.set_result_u32(valid ? 1u : 0u);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::dialog_message_show_storage_error(ApiInvocation& invocation) {
+    // Firmware dialogs.c convenience helper: build a one-button modal with the
+    // storage error text and block until dismissed.
+    auto error_ptr = arg(invocation, 1);
+    if(!error_ptr) return Result<void>::failure(error_ptr.error());
+    std::string error_text;
+    if(error_ptr.value() != 0) {
+        auto read = read_guest_cstring(invocation.memory(), GuestPtr{error_ptr.value()});
+        if(read) error_text = std::move(read.value());
+    }
+    auto message = std::make_shared<DialogExObject>();
+    message->header = "Storage error";
+    message->text = error_text;
+    message->right_button = "Back";
+    modal_dialog_message_ = message;
+    dialog_message_result_.reset();
+    WaitDescriptor wait;
+    wait.reason = WaitReason::DialogMessage;
+    wait.object_handle = 0;
+    invocation.request_block(wait, 0);
     return Result<void>::success();
 }
 

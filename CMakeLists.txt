@@ -52,6 +52,7 @@ add_library(narval_core
     core/src/runtime/guest_work_queue.cpp
     core/src/runtime/runtime_session.cpp
     core/src/runtime/scheduler.cpp
+    core/src/services/firmware_assets.cpp
     core/src/services/furi_service.cpp
     core/src/services/gui_service.cpp
     core/src/services/input_hardware_service.cpp

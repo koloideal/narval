@@ -35,6 +35,7 @@ Result<void> LibcService::register_handlers(ApiDispatcher& dispatcher) {
         {"memchr", &LibcService::memchr},
         {"strlen", &LibcService::strlen},
         {"strcmp", &LibcService::strcmp},
+        {"strcasecmp", &LibcService::strcasecmp},
         {"strncmp", &LibcService::strncmp},
         {"strcpy", &LibcService::strcpy},
         {"strlcpy", &LibcService::strlcpy},
@@ -823,6 +824,22 @@ Result<void> LibcService::sscanf_impl(ApiInvocation& invocation) {
         }
     }
     invocation.set_result_u32(converted);
+    return Result<void>::success();
+}
+
+Result<void> LibcService::strcasecmp(ApiInvocation& invocation) {
+    auto lhs = read_string_arg(invocation, 0);
+    if(!lhs) return Result<void>::failure(lhs.error());
+    auto rhs = read_string_arg(invocation, 1);
+    if(!rhs) return Result<void>::failure(rhs.error());
+    const auto lower = [](std::string text) {
+        for(char& c : text) {
+            if(c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        return text;
+    };
+    const int cmp = lower(lhs.value()).compare(lower(rhs.value()));
+    invocation.set_result_u32(static_cast<std::uint32_t>(cmp < 0 ? -1 : cmp > 0 ? 1 : 0));
     return Result<void>::success();
 }
 

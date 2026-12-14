@@ -91,6 +91,7 @@ private:
     Result<void> flipper_format_write_bool(ApiInvocation& invocation);
     Result<void> flipper_format_read_string(ApiInvocation& invocation);
     Result<void> flipper_format_write_string_cstr(ApiInvocation& invocation);
+    Result<void> flipper_format_write_comment_cstr(ApiInvocation& invocation);
     Result<void> flipper_format_read_float(ApiInvocation& invocation);
     Result<void> flipper_format_write_float(ApiInvocation& invocation);
     Result<void> flipper_format_rewind(ApiInvocation& invocation);

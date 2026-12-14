@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <bit>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -57,6 +60,10 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_string_alloc_vprintf", &FuriService::string_alloc_vprintf},
         {"furi_string_set", &FuriService::string_set},
         {"furi_string_set_str", &FuriService::string_set_str},
+        {"furi_string_set_strn", &FuriService::string_set_strn},
+        {"furi_string_set_n", &FuriService::string_set_n},
+        {"float_is_equal", &FuriService::float_is_equal},
+        {"value_index_uint32", &FuriService::value_index_uint32},
         {"furi_string_push_back", &FuriService::string_push_back},
         {"path_extract_filename", &FuriService::path_extract_filename},
         {"path_extract_dirname", &FuriService::path_extract_dirname},
@@ -2836,5 +2843,72 @@ Result<void> FuriService::bit_buffer_append_byte(ApiInvocation& invocation) {
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
+
+Result<void> FuriService::string_set_strn(ApiInvocation& invocation) {
+    auto object = string_from(invocation);
+    if(!object) return Result<void>::failure(object.error());
+    auto ptr = arg(invocation, 1);
+    auto length = arg(invocation, 2);
+    if(!ptr || !length) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "string_set_strn args"));
+    std::string text;
+    if(ptr.value() != 0) {
+        auto read = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+        if(!read) return Result<void>::failure(read.error());
+        text = std::move(read.value());
+    }
+    if(text.size() > length.value()) text.resize(length.value());
+    return write_string_object(arg(invocation, 0).value(), text, invocation.memory());
+}
+
+Result<void> FuriService::string_set_n(ApiInvocation& invocation) {
+    auto source_handle = arg(invocation, 1);
+    auto offset = arg(invocation, 2);
+    auto length = arg(invocation, 3);
+    if(!source_handle || !offset || !length) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "string_set_n args"));
+    }
+    auto text = read_string_object(source_handle.value(), invocation.memory());
+    if(!text) return Result<void>::failure(text.error());
+    return write_string_object(
+        arg(invocation, 0).value(),
+        text.value().substr(offset.value(), length.value()),
+        invocation.memory());
+}
+
+Result<void> FuriService::float_is_equal(ApiInvocation& invocation) {
+    // Hard-float ABI: a arrives in s0, b in s1. Firmware semantics:
+    // |a - b| <= FLT_EPSILON * fmaxf(|a|, |b|)
+    const float a = std::bit_cast<float>(invocation.cpu().s[0]);
+    const float b = std::bit_cast<float>(invocation.cpu().s[1]);
+    const float tolerance = std::numeric_limits<float>::epsilon() *
+        std::max(std::fabs(a), std::fabs(b));
+    invocation.set_result_u32(std::fabs(a - b) <= tolerance ? 1u : 0u);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::value_index_uint32(ApiInvocation& invocation) {
+    auto value = arg(invocation, 0);
+    auto values_ptr = arg(invocation, 1);
+    auto count = arg(invocation, 2);
+    if(!value || !values_ptr || !count) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "value_index_uint32 args"));
+    }
+    for(std::uint32_t i = 0; i < count.value(); ++i) {
+        auto read = invocation.memory().read(GuestPtr{values_ptr.value() + i * 4u}, 4);
+        if(!read) return Result<void>::failure(read.error());
+        const auto& bytes = read.value();
+        const std::uint32_t entry = static_cast<std::uint32_t>(bytes[0]) |
+            (static_cast<std::uint32_t>(bytes[1]) << 8u) |
+            (static_cast<std::uint32_t>(bytes[2]) << 16u) |
+            (static_cast<std::uint32_t>(bytes[3]) << 24u);
+        if(entry == value.value()) {
+            invocation.set_result_u32(i);
+            return Result<void>::success();
+        }
+    }
+    invocation.set_result_u32(count.value());
+    return Result<void>::success();
+}
+
 
 } // namespace narval

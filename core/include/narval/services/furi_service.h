@@ -222,6 +222,10 @@ private:
     Result<void> string_end_with_str(ApiInvocation& invocation);
     Result<void> string_left(ApiInvocation& invocation);
     Result<void> string_mid(ApiInvocation& invocation);
+    Result<void> string_set_strn(ApiInvocation& invocation);
+    Result<void> string_set_n(ApiInvocation& invocation);
+    Result<void> float_is_equal(ApiInvocation& invocation);
+    Result<void> value_index_uint32(ApiInvocation& invocation);
     Result<void> string_right(ApiInvocation& invocation);
     Result<void> string_trim(ApiInvocation& invocation);
     Result<void> string_replace_all_str(ApiInvocation& invocation);
