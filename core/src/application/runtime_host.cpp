@@ -571,8 +571,9 @@ void RuntimeHost::notify_nfc_card(
     const std::vector<std::uint32_t>& protocols,
     const std::vector<std::uint8_t>& uid,
     std::uint16_t atqa,
-    std::uint8_t sak) {
-    if(impl_ && impl_->nfc) impl_->nfc->notify_card_detected(protocols, uid, atqa, sak);
+    std::uint8_t sak,
+    const std::vector<std::uint8_t>& memory) {
+    if(impl_ && impl_->nfc) impl_->nfc->notify_card_detected(protocols, uid, atqa, sak, memory);
 }
 
 void RuntimeHost::notify_nfc_card_removed() {

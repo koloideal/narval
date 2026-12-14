@@ -70,7 +70,8 @@ public:
         const std::vector<std::uint32_t>& protocols,
         const std::vector<std::uint8_t>& uid = {},
         std::uint16_t atqa = 0,
-        std::uint8_t sak = 0);
+        std::uint8_t sak = 0,
+        const std::vector<std::uint8_t>& memory = {});
     void notify_nfc_card_removed();
 
     bool loaded() const;

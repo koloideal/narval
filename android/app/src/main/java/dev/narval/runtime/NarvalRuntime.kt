@@ -50,8 +50,8 @@ class NarvalRuntime(storagePath: String) {
      * Notifies the runtime that a real nfc tag entered the phone's field.
      * Protocol ids use the flipper enum ordering (iso14443-3a = 0).
      */
-    fun injectNfcTag(protocols: IntArray, uid: ByteArray, atqa: Int, sak: Int) =
-        nativeInjectNfcTag(handle, protocols, uid, atqa, sak)
+    fun injectNfcTag(protocols: IntArray, uid: ByteArray, atqa: Int, sak: Int, memory: ByteArray = byteArrayOf()) =
+        nativeInjectNfcTag(handle, protocols, uid, atqa, sak, memory)
 
     /**
      * Drains one pending notification effect from the guest, or null.
@@ -105,7 +105,7 @@ private external fun nativeRuntimeError(handle: Long): String?
 private external fun nativePollEffect(handle: Long): FloatArray?
 private external fun nativeLedColor(handle: Long): Int
 private external fun nativePollIr(handle: Long): LongArray?
-private external fun nativeInjectNfcTag(handle: Long, protocols: IntArray, uid: ByteArray, atqa: Int, sak: Int)
+private external fun nativeInjectNfcTag(handle: Long, protocols: IntArray, uid: ByteArray, atqa: Int, sak: Int, memory: ByteArray)
 
 /** Vibration/sound effect timeline decoded from a guest notification sequence. */
 data class NotificationEffect(

@@ -1,4 +1,5 @@
 #include <narval/services/nfc_service.h>
+#include <narval/services/furi_service.h>
 
 #include <cstdio>
 #include <fstream>
@@ -70,7 +71,7 @@ Result<void> NfcService::register_handlers(ApiDispatcher& dispatcher) {
         {"iso14443_3a_poller_halt", &NfcService::iso3a_poller_halt},
         // Frame-level tx is not bridged to android transceive yet; the honest
         // answer is the timeout error, never a fabricated success.
-        {"iso14443_3a_poller_txrx", &NfcService::iso3a_poller_tx_error},
+        {"iso14443_3a_poller_txrx", &NfcService::iso3a_poller_txrx},
         {"iso14443_3a_poller_send_standard_frame", &NfcService::iso3a_poller_tx_error},
         {"iso14443_3a_poller_txrx_custom_parity", &NfcService::iso3a_poller_tx_error},
         {"iso14443_4a_poller_send_block", &NfcService::iso4x_send_block_error},
@@ -158,7 +159,8 @@ void NfcService::notify_card_detected(
     const std::vector<std::uint32_t>& protocols,
     const std::vector<std::uint8_t>& uid,
     std::uint16_t atqa,
-    std::uint8_t sak) {
+    std::uint8_t sak,
+    const std::vector<std::uint8_t>& memory) {
     // Only the field state is recorded here. Everything that touches guest
     // memory or the work queue happens on the runtime thread in pump(), so
     // the injecting thread never races guest execution internals.
@@ -169,6 +171,7 @@ void NfcService::notify_card_detected(
     if(card_.uid.size() > 10) card_.uid.resize(10);
     card_.atqa = atqa;
     card_.sak = sak;
+    card_.memory = memory;
 }
 
 void NfcService::notify_card_removed() {
@@ -934,6 +937,86 @@ Result<void> NfcService::iso4x_send_block_error(ApiInvocation& invocation) {
     // Timeout is the honest shape of "the block could not be exchanged".
     // MfClassicError shares the same None=0 shape, so this covers it too.
     invocation.set_result_u32(3); // timeout in both error enums
+    return Result<void>::success();
+}
+
+namespace {
+
+// CRC-16/ISO14443-A: reflected poly 0x8408, init 0x6363, no final xor.
+// Cards validate it on incoming frames and pollers validate it on answers,
+// so the emulator must append genuine checksums — zero padding would be
+// rejected by the guest-side protocol state machines.
+std::uint16_t crc16_iso14443a(const std::uint8_t* data, std::size_t size) {
+    std::uint16_t crc = 0x6363;
+    for(std::size_t i = 0; i < size; ++i) {
+        crc ^= data[i];
+        for(int bit = 0; bit < 8; ++bit) {
+            crc = (crc & 1u) != 0 ? (crc >> 1u) ^ 0x8408u : crc >> 1u;
+        }
+    }
+    return crc;
+}
+
+void append_with_crc(std::vector<std::uint8_t>& out, const std::uint8_t* data, std::size_t size) {
+    for(std::size_t i = 0; i < size; ++i) out.push_back(data[i]);
+    const std::uint16_t crc = crc16_iso14443a(data, size);
+    out.push_back(static_cast<std::uint8_t>(crc & 0xffu));
+    out.push_back(static_cast<std::uint8_t>((crc >> 8u) & 0xffu));
+}
+
+} // namespace
+
+Result<void> NfcService::iso3a_poller_txrx(ApiInvocation& invocation) {
+    // Card-emulation transceive: the firmware poller state machines live in
+    // guest code and drive everything through this one primitive, so
+    // answering truthfully here unlocks the whole ultralight-family read
+    // chain. Answers come from the card image the host bridge captured at
+    // detection time; without a card the honest answer is a timeout.
+    auto tx_handle = invocation.arg32(1);
+    auto rx_handle = invocation.arg32(2);
+    if(!tx_handle || !rx_handle) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "txrx args"));
+    }
+    auto tx = handles_->get<FuriService::BitBufferObject>(tx_handle.value());
+    auto rx = handles_->get<FuriService::BitBufferObject>(rx_handle.value());
+    if(!tx || !rx || tx->bytes.empty()) {
+        invocation.set_result_u32(iso3a_error_timeout);
+        return Result<void>::success();
+    }
+    if(!card_.present) {
+        invocation.set_result_u32(iso3a_error_timeout);
+        return Result<void>::success();
+    }
+
+    const std::uint8_t command = tx->bytes[0];
+    std::vector<std::uint8_t> response;
+    bool answered = false;
+    if(command == 0x30u && tx->bytes.size() >= 2 && !card_.memory.empty()) {
+        // Mifare Ultralight READ: 16 bytes covering pages N..N+3 with
+        // wrap-around at the memory end, exactly like real silicon.
+        const std::size_t page_count = card_.memory.size() / 4u;
+        const std::size_t start_page = tx->bytes[1] % page_count;
+        std::uint8_t pages[16];
+        for(std::size_t i = 0; i < 16; ++i) {
+            const std::size_t page = (start_page + i / 4u) % page_count;
+            pages[i] = card_.memory[page * 4u + i % 4u];
+        }
+        append_with_crc(response, pages, sizeof(pages));
+        answered = true;
+    } else if(command == 0x50u) {
+        // HALT: the card correct answer is silence.
+        invocation.set_result_u32(iso3a_error_timeout);
+        return Result<void>::success();
+    }
+    // Unsupported commands (GET_VERSION, WRITE, auth, ...) honestly time out
+    // the way cards without those features do; pollers degrade gracefully.
+
+    if(!answered) {
+        invocation.set_result_u32(iso3a_error_timeout);
+        return Result<void>::success();
+    }
+    rx->bytes = response;
+    invocation.set_result_u32(iso3a_error_none);
     return Result<void>::success();
 }
 

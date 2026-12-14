@@ -247,7 +247,8 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeInjectNfcTa
     jintArray protocols,
     jbyteArray uid,
     jint atqa,
-    jint sak) {
+    jint sak,
+    jbyteArray memory) {
     auto entry = find(handle);
     if(!entry || protocols == nullptr) return;
     const jsize count = env->GetArrayLength(protocols);
@@ -264,10 +265,17 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeInjectNfcTa
         env->GetByteArrayRegion(uid, 0, uid_count, raw.data());
         for(jbyte b : raw) uid_bytes.push_back(static_cast<std::uint8_t>(b));
     }
+    std::vector<std::uint8_t> memory_bytes;
+    if(memory != nullptr) {
+        const jsize memory_count = env->GetArrayLength(memory);
+        std::vector<jbyte> raw(static_cast<std::size_t>(memory_count));
+        env->GetByteArrayRegion(memory, 0, memory_count, raw.data());
+        for(jbyte b : raw) memory_bytes.push_back(static_cast<std::uint8_t>(b));
+    }
     std::lock_guard lock(entry->mutex);
     entry->host->notify_nfc_card(
         proto_list, uid_bytes,
-        static_cast<std::uint16_t>(atqa), static_cast<std::uint8_t>(sak));
+        static_cast<std::uint16_t>(atqa), static_cast<std::uint8_t>(sak), memory_bytes);
 }
 
 JNIEXPORT jlongArray JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativePollIr(

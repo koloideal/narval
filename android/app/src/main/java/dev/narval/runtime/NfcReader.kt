@@ -19,6 +19,38 @@ class NfcReader(
     private var lastTagId: ByteArray? = null
     private var lastTagAtMs = 0L
 
+    /**
+     * Reads mifare ultralight-family memory pages with plain transceive
+     * READ (0x30) commands — four pages per call, stopping at the first
+     * error (end of memory, classic auth wall, non-ultralight silicon).
+     * The guest txrx emulator answers poller reads from this image, which
+     * is what makes nfc applications see real card content on the phone.
+     */
+    private fun readUltralightMemory(nfcA: android.nfc.tech.NfcA): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        try {
+            nfcA.connect()
+            // 48 pages covers ntag216 (the largest common ultralight); a
+            // smaller card simply errors out at its boundary.
+            var page = 0
+            while(page < 48) {
+                val response = try {
+                    nfcA.transceive(byteArrayOf(0x30.toByte(), page.toByte()))
+                } catch(_: Exception) {
+                    break
+                }
+                if(response == null || response.size < 16) break
+                out.write(response, 0, 16)
+                page += 4
+            }
+        } catch(_: Exception) {
+        } finally {
+            try { nfcA.close() } catch(_: Exception) {
+            }
+        }
+        return out.toByteArray()
+    }
+
     private val callback = NfcAdapter.ReaderCallback { tag ->
         val protocols = mapProtocols(tag)
         if(protocols.isEmpty()) return@ReaderCallback
@@ -33,6 +65,7 @@ class NfcReader(
         lastTagAtMs = now
         var atqa = 0
         var sak = 0
+        var memory = byteArrayOf()
         try {
             val nfcA = android.nfc.tech.NfcA.get(tag)
             if(nfcA != null) {
@@ -41,10 +74,11 @@ class NfcReader(
                     atqa = (rawAtqa[0].toInt() and 0xff) or ((rawAtqa[1].toInt() and 0xff) shl 8)
                 }
                 sak = nfcA.sak.toInt() and 0xff
+                memory = readUltralightMemory(nfcA)
             }
         } catch(_: Exception) {
         }
-        runtime()?.injectNfcTag(protocols, id, atqa, sak)
+        runtime()?.injectNfcTag(protocols, id, atqa, sak, memory)
         dev.narval.diagnostics.NarvalLog.i(
             "nfc",
             "tag injected: protocols=${protocols.joinToString()} uid=${id.joinToString("") { "%02x".format(it) }}",

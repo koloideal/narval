@@ -95,6 +95,12 @@ public:
         std::uint32_t size = 0;
         std::uint32_t capacity = 0;
     };
+    // BitBuffer backing shared with the nfc service: poller txrx emulation
+    // reads tx frames and fills rx frames through the common handle table.
+    struct BitBufferObject {
+        std::vector<std::uint8_t> bytes;
+        std::size_t capacity = 0;
+    };
 
 private:
     struct MutexObject {
@@ -141,10 +147,6 @@ private:
     // identity (event loops, thread lists, app/plugin handles, protocol sets).
     struct GenericObject {
         std::uint32_t value = 0;
-    };
-    struct BitBufferObject {
-        std::vector<std::uint8_t> bytes;
-        std::size_t capacity = 0;
     };
     struct PubSubObject {
         struct Subscription {

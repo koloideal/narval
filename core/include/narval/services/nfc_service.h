@@ -52,7 +52,8 @@ public:
         const std::vector<std::uint32_t>& protocols,
         const std::vector<std::uint8_t>& uid = {},
         std::uint16_t atqa = 0,
-        std::uint8_t sak = 0);
+        std::uint8_t sak = 0,
+        const std::vector<std::uint8_t>& memory = {});
     void notify_card_removed();
 
 private:
@@ -110,6 +111,10 @@ private:
         std::vector<std::uint8_t> uid;
         std::uint16_t atqa = 0;
         std::uint8_t sak = 0;
+        // Card memory read host-side at detection time (mifare ultralight
+        // family pages, 4 bytes each). The txrx emulator answers poller
+        // commands from this image; empty means unread/unsupported card.
+        std::vector<std::uint8_t> memory;
     };
 
     Result<void> nop(ApiInvocation& invocation);
@@ -163,6 +168,7 @@ private:
     Result<void> iso3a_poller_get_data(ApiInvocation& invocation);
     Result<void> iso3a_poller_activate(ApiInvocation& invocation);
     Result<void> iso3a_poller_tx_error(ApiInvocation& invocation);
+    Result<void> iso3a_poller_txrx(ApiInvocation& invocation);
     Result<void> iso3a_poller_check_presence(ApiInvocation& invocation);
     Result<void> iso3a_poller_halt(ApiInvocation& invocation);
     Result<void> iso4x_send_block_error(ApiInvocation& invocation);

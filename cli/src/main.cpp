@@ -449,11 +449,26 @@ int command_run(const std::string& path, bool trace) {
             }
             if(!nfc_injected && nfc_inject_slice >= 0 && slice >= nfc_inject_slice) {
                 nfc_injected = true;
+                // Synthetic NTAG image for headless txrx verification: page 0-1
+                // carry the uid + internal bytes as real silicon lays them out,
+                // user pages hold an incrementing pattern.
+                std::vector<std::uint8_t> memory;
+                const std::uint8_t uid[] = {0x04, 0xde, 0xad, 0xbe, 0xef, 0x42, 0x80};
+                memory.push_back(uid[0]); memory.push_back(uid[1]); memory.push_back(uid[2]);
+                memory.push_back(0x48); // bcc0
+                memory.push_back(uid[3]); memory.push_back(uid[4]);
+                memory.push_back(uid[5]); memory.push_back(uid[6]);
+                for(int page = 2; page < 45; ++page) {
+                    for(int byte = 0; byte < 4; ++byte) {
+                        memory.push_back(static_cast<std::uint8_t>((page * 4 + byte) & 0xff));
+                    }
+                }
                 host->notify_nfc_card(
                     {0},
                     {0x04, 0xde, 0xad, 0xbe, 0xef},
                     0x0004,
-                    0x08);
+                    0x08,
+                    memory);
                 std::cout << "nfc: injected test card at slice " << slice << '\n';
             }
 
