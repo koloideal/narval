@@ -490,17 +490,34 @@ guest memory и work queue, материализуется на runtime thread �
   struct при карте в поле, иначе NotPresent
 - `iso14443_3a_alloc` — реальная zeroed guest memory 16 байт, не handle
 
+**iso14443-3a poller txrx — живой через card emulator (2025-12, verified
+unit-тестами test_nfc_txrx.cpp):**
+архитектурный выбор — НЕ live-мост к android transceive per-frame, а
+эмулятор карты внутри nfc-сервиса. Причина: poller state machines гоняют
+сотни txrx roundtrips в секунду на runtime thread, а android NfcA.transceive —
+блокирующий binder I/O; live-мост означал бы cross-thread blocking на каждый
+фрейм. Вместо этого android при detection читает до 48 ultralight-страниц
+(plain transceive READ 0x30 по 4 страницы, остановка на первой ошибке —
+граница памяти карты это норма) и инжектит образ памяти вместе с uid/atqa/sak.
+Эмулятор отвечает на txrx из образа: READ(0x30) → 16 байт + настоящий
+CRC-16/ISO14443-A (init 0x6363, poly reflected 0x8408 — гость сам проверяет
+CRC, нулевой padding был бы отвергнут protocol-логикой); HALT(0x50) →
+корректное молчание карты (Timeout, буфер пустой); прочие команды → честный
+Timeout, как реальное железо на непонятную команду. Без карты в поле —
+Timeout всегда. Mifare Classic и не-ultralight карты деградируют к uid-only
+(READ без auth не отвечает — образ пустой), что правдиво. Запись/OTP/counters
+заморожены в snapshot — осознанное ограничение эмулятора; полноценный write
+потребует hybrid live-моста для write-примитивов.
+
 **Truthful negatives (НЕ ложь успеха — критично, см. регрессию ниже):**
 - `iso14443_4a/4b_poller_send_block` → Timeout(3): в error-enums 0=None=success,
   возврат 0 без реального transceive — фабрикация успеха, приложения парсят
   пустой rx-buffer как ответ карты и падают глубоко внутри
 - `mf_classic_poller_sync_write_block` → Timeout по той же причине
   (MfClassicError той же формы)
-- `iso14443_3a_poller_txrx/send_standard_frame/txrx_custom_parity` → Timeout(7)
 - `iso14443_3a_poller_check_presence` → None при карте, NotPresent иначе
 - `nfc_poller_detect` — protocol-aware: карта present И scanner-visible rf
   layer покрывает протокол поллера
-- frame-level transceive мост к android IsoDep/NfcA — следующий срез
 
 **Урок регрессии (2025-12, задокументирован навсегда):**
 возврат «успеха» из операций, которые не выполнили реальной работы, хуже
@@ -539,8 +556,8 @@ detected exec` / `[work] nfc poller ready exec` в реальных corpus-пр�
 **Road map (по приоритету):**
 1. iso14443-4a poller chain: activation=3a+RATS, события той же формы,
    IsoDep transceive мост → APDU-приложения (emv, identity, metroflip)
-2. mf_ultralight poller: page reads через NfcA/MifareUltralight transceive —
-   самый большой приложенный кластер (ntag/amiibo)
+2. ~~mf_ultralight poller~~ — СДЕЛАНО через card emulator (см. выше);
+   ultralight-чтение работает, mf_classic/4a остаются
 3. scanner report enrichment из android techList синхронно с (1)/(2)
 4. mf_classic: только на NXP-контроллерах, Samsung/Broadcom не умеет —
    capability detection обязателен
@@ -569,6 +586,65 @@ detected exec` / `[work] nfc poller ready exec` в реальных corpus-пр�
   GATT-профилей. serial profile (flipper companion protocol) — глубокая
   интеграция pairing model, месяцы
 - HID-over-GATT — отдельный большой профиль, не оценивался
+
+### 4.5.2.4 Plugin loading (.fal) — живая загрузка плагинов
+
+Plugin hosts (flipcraft, dndcharactersheet — 23 приложения импортируют
+flipper_application_*, 38 — firmware_api_interface) загружают .fal плагины
+по-настоящему. Плагин — тот же relocatable ELF что и .fap (включая .fapmeta
+манифест; `stack_size == 0` в манифесте — firmware-признак plugin/library),
+поэтому весь pipeline переиспользует FapImageLoader.
+
+**Архитектура:**
+- `PluginService` владеет flipper_application_* поверхностью: alloc/free —
+  handle-объекты с bytes+manifest+image состоянием; preload читает файл через
+  vfs и парсит package; map_to_memory грузит образ в отдельное окно памяти
+- окна плагинов: sections 0x11000000+n*16MB, thunks 0x60800000+n*1MB,
+  variables 0x70800000+n*1MB — выше главного образа, в том же neighborhood
+- cpu thunk-watch region расширен на всё neighborhood 0x60000000+256MB:
+  fetch-hook не знает (и не должен) сколько окон реально замаплено, guest код
+  там не исполняется вне thunks, цена нулевая
+- thunk-диспетчеризация плагина: `ApiDispatcher::adopt_external_placements`
+  копирует placement'ы (с loader-назначенными адресами!) в synthetic список
+  с ПУСТЫМ handler — пустой std::function в synthetic entry означает
+  «резолвить по имени на hit», иначе dispatch застрял бы на handler'ах
+  главного образа. Не путать с register_synthetic_thunk, который сам
+  выделяет адреса
+- variable backing плагинов материализуется теми же populate_variables
+  (gui/notification), что и для главного образа — wiring через closure
+  `set_variable_populator`, потому что notification backing требует heap,
+  которого у plugin-сервиса нет
+
+**Descriptor discovery — точное воспроизведение firmware-механизма:**
+entry point плагина — двухкомандный стаб `ldr r0, [pc]; bx lr`, чей embedded
+literal при загрузке релокационируется (R_ARM_ABS32 через секцию-символ
+.rodata + addend) в runtime-указатель на FlipperAppPluginDescriptor
+`{appid, ep_api_version, entry_point}`. Чтение слова по (entry+4) aligned
+ПОСЛЕ релокаций воспроизводит вызов стаба без исполнения — все shipped
+плагины используют стандартный toolchain-стаб. Гость сам читает поля
+дескриптора и вызывает entry_point — исполнение естественно утекает в код
+плагина, эмуляция потоков для descriptor-паттерна не нужна.
+`flipper_application_alloc_thread` — пока не реализован (отдельный паттерн,
+нужен thread model).
+
+**Каталожная правдивость (латентный баг, вскрытый плагинами):**
+RuntimeHost historically инициализировал catalog ТОЛЬКО переменными —
+импорты функций главного образа проскальзывали lenient-режимом в dispatcher
+fallback. Для preload-валидации плагинов это фатально: compatibility mode
+обязан отличать implemented от missing. Теперь RuntimeHost использует
+build_runtime_catalog() (тот же harvest что static inspect) — planner-решения
+правдивы для всех образов. Побочный эффект: missing-функции всплывают
+точечно при первом реальном использовании (strtoull для flipcraft), а не
+маскируются навсегда.
+
+**Verified:** dndcharactersheet end-to-end — preload→is_plugin→map→
+get_descriptor→appid strcmp→view draw/input callbacks плагина исполняются,
+UI плагина рендерится («No active character» из .rodata плагина). flipcraft —
+вся цепочка map успешна, приложение в своём штатном text-input флоу.
+
+**Manifest materialization:** flipper_application_get_manifest пишет struct
+в dedicated high-memory window 0x7f000000+ (firmware отдаёт pointer на
+loader-owned struct, гость читает напрямую — handle не подходит).
 
 ### 4.5.3 Compatibility measurement discipline
 
