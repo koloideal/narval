@@ -1560,3 +1560,4 @@ Result<void> GuiService::populate_variables(const LoadedFapImage& image, GuestMe
 }
 
 } // namespace narval
+п

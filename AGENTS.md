@@ -184,6 +184,21 @@ Loader pipeline
 10. Реализации API не размещаются внутри resolver. Resolver связывает символ и thunk; host behavior
     живёт в services.
 
+### 4.3.0 CPU hook cost decision (измерено 2025-12)
+
+Глобальный UC_HOOK_CODE на каждой инструкции стоит **2.3x замедления** чистой
+эмуляции (микробенчмарк: 80.6M insn/s без хука vs 35.3M с хуком, thumb tight
+loop, Cortex-M4). Хук нужен для: детекции api-thunk hits, подсчёта
+instructions_executed (бюджетный учёт), flow-trace/poll диагностики.
+Замена на ranged hooks (begin/end по thunk-окнам) возможна, но подсчёт
+инструкций теряет точность — а бюджетный учёт часть центрального инварианта
+шедулера. **Решение: не трогать.** Реальная нагрузка wait-dominated: tetris
+за прогон исполняет ~155k guest-инструкций — это 2-10мс чистой эмуляции на
+730мс общего wall-time, остальное host-side сервисы и pump. Ускорение
+эмуляции в 2.3x дало бы <1% на реальных приложениях. Если когда-нибудь
+появится compute-bound класс приложений — пересмотреть через ranged hooks
++ точный подсчёт (vendored unicorn patch для expose internal count).
+
 ### 4.3 Scheduler и callbacks
 
 Это центральный инвариант проекта. Его нельзя «временно» заменить блокирующими host threads без
