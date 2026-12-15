@@ -1,6 +1,7 @@
 package dev.narval.ui
 
 import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -68,6 +69,11 @@ fun CatalogDetailScreen(
     onOpen: () -> Unit,
     onBack: () -> Unit,
 ) {
+    // System back must mirror the explicit affordance: without this handler
+    // the gesture tore down the whole activity instead of returning to the
+    // catalog list the detail page sits on top of.
+    BackHandler(onBack = onBack)
+
     var detail by remember(app.uid) { mutableStateOf<CatalogDetail?>(null) }
     var failed by remember(app.uid) { mutableStateOf(false) }
     var shots by remember(app.uid) { mutableStateOf<List<ImageBitmap>>(emptyList()) }

@@ -1,6 +1,8 @@
 package dev.narval.library
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -241,9 +243,50 @@ object CatalogClient {
         apps
     }
 
+    // Detail prefetch: opening a store page used to cost a full network
+    // roundtrip for the json plus one per asset, so the first tap on every
+    // row felt broken. Once a listing lands, a single background pass walks
+    // it in display order — the same order the user scrolls — warming detail
+    // json, icon and screenshots through the very caches the detail screen
+    // reads. Chunks of three are deliberate: gentle on the radio and on the
+    // catalog api, yet fast enough that a deliberate tap is almost always a
+    // cache hit. A detail failure means the network is gone, so the pass
+    // abandons instead of burning the rest of the list; the next refresh
+    // re-arms whatever is still cold.
+    private val prefetchScope = kotlinx.coroutines.CoroutineScope(
+        Dispatchers.IO + kotlinx.coroutines.SupervisorJob(),
+    )
+    private val prefetchRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Starts a background warm-up over the listing; safe to call again on
+     *  every refresh — one pass runs at a time and cached entries cost
+     *  nothing. */
+    fun prefetchDetails(apps: List<CatalogApp>) {
+        if (!prefetchRunning.compareAndSet(false, true)) return
+        prefetchScope.launch {
+            try {
+                val cold = apps.filter { !detailsCache.containsKey(it.uid) }
+                for (chunk in cold.chunked(3)) {
+                    val results = chunk.map { app ->
+                        async { fetchDetail(app) }
+                    }.map { it.await() }
+                    if (results.any { it == null }) break
+                    for (detail in results) {
+                        detail ?: continue
+                        if (detail.iconUri.isNotBlank()) downloadAsset(detail.iconUri)
+                        for (shot in detail.screenshots) downloadAsset(shot)
+                    }
+                }
+            } finally {
+                prefetchRunning.set(false)
+            }
+        }
+    }
+
     /** Full store-page information for one application: long description,
      *  changelog, screenshots and icon, everything the official catalog page
-     *  shows. Fetched lazily when the user opens the detail view. */
+     *  shows. Detail json and assets are normally warm already thanks to the
+     *  listing prefetch; the lazy path remains for the cold-start tap. */
     suspend fun fetchDetail(app: CatalogApp): CatalogDetail? = withContext(Dispatchers.IO) {
         detailsCache[app.uid]?.let { return@withContext it }
         val json = httpGet("$BASE/application/${app.uid}") ?: return@withContext null

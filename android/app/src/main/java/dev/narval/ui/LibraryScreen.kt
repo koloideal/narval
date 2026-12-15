@@ -386,6 +386,9 @@ private fun CatalogTab(
                 offline = !NetworkStatus.isOnline(context)
                 if (result != null) {
                     apps = result
+                    // Warm store pages in the background so opening one is a
+                    // cache read instead of a visible network wait.
+                    CatalogClient.prefetchDetails(result)
                 } else if (apps == null) {
                     error = if (offline) "offline" else "catalog unavailable"
                 }
@@ -704,6 +707,7 @@ private fun CatalogTab(
 
 @Composable
 fun ErrorScreen(message: String, onBack: () -> Unit) {
+    androidx.activity.compose.BackHandler(onBack = onBack)
     Column(
         modifier = Modifier
             .fillMaxSize()
