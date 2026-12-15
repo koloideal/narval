@@ -73,6 +73,14 @@ Runtime orchestration
        +-------------> core/memory/    guest address space, heap, handles, typed access
        +-------------> core/api/       ABI boundary, resolver, profiles, call marshalling
        +-------------> core/services/  firmware service implementations
+       |                     Модульные TU по швам прошивки: gui/ = canvas,
+       |                     view_port, view_dispatcher, scene_manager, widgets,
+       |                     elements; furi/ = string, sync, threads, timers,
+       |                     pubsub, hal, path. Корневой *_service.cpp —
+       |                     оркестрация и регистрация. Сплит механический
+       |                     depth-aware: класс один, поведение идентично,
+       |                     набор функций сверяется до/после (333/333 gui,
+       |                     190/190 furi на момент сплита).
        |
        v
 Domain / platform-neutral model
