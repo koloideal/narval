@@ -27,16 +27,23 @@ namespace {
 // Firmware canvas_set_font mapping: FontPrimary is helvB08, FontSecondary is
 // haxrcorp4089, FontKeyboard profont11, FontBigNumbers profont22 — the exact
 // bitmaps the on-device u8g2 renders with.
-u8g2::Font resolve_font(std::uint32_t font_enum) {
+// The firmware font table is immutable, so the Font wrappers around it are
+// constructed once: this used to rebuild the header-parsed object on every
+// glyph draw, which is the hottest call in text rendering.
+const u8g2::Font& resolve_font(std::uint32_t font_enum) {
+    static const u8g2::Font helv_b08(fonts::font_helvB08);
+    static const u8g2::Font haxrcorp4089(fonts::font_haxrcorp4089);
+    static const u8g2::Font profont11(fonts::font_profont11);
+    static const u8g2::Font profont22(fonts::font_profont22);
     switch(font_enum) {
     case 1:
-        return u8g2::Font(fonts::font_haxrcorp4089);
+        return haxrcorp4089;
     case 2:
-        return u8g2::Font(fonts::font_profont11);
+        return profont11;
     case 3:
-        return u8g2::Font(fonts::font_profont22);
+        return profont22;
     default:
-        return u8g2::Font(fonts::font_helvB08);
+        return helv_b08;
     }
 }
 
