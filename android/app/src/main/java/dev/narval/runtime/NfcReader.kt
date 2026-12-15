@@ -19,21 +19,45 @@ class NfcReader(
     private var lastTagId: ByteArray? = null
     private var lastTagAtMs = 0L
 
+    private class UltralightProbe {
+        var memory: ByteArray = byteArrayOf()
+        var version: ByteArray = byteArrayOf()
+        var signature: ByteArray = byteArrayOf()
+    }
+
     /**
-     * Reads mifare ultralight-family memory pages with plain transceive
-     * READ (0x30) commands — four pages per call, stopping at the first
-     * error (end of memory, classic auth wall, non-ultralight silicon).
-     * The guest txrx emulator answers poller reads from this image, which
-     * is what makes nfc applications see real card content on the phone.
+     * Captures everything the guest txrx emulator will later replay: memory
+     * pages with plain READ (0x30) — four pages per call, stopping at the
+     * first error (end of memory, classic auth wall, non-ultralight silicon) —
+     * plus the one-shot GET_VERSION (0x60) and READ_SIGNATURE (0x3C) answers.
+     * Replaying the silicon's own answers beats inferring types from memory
+     * size: a genuine original Ultralight simply never answers 0x60, and the
+     * emulator then truthfully times out on it exactly like the real card.
      */
-    private fun readUltralightMemory(nfcA: android.nfc.tech.NfcA): ByteArray {
+    private fun probeUltralightCard(nfcA: android.nfc.tech.NfcA): UltralightProbe {
+        val probe = UltralightProbe()
         val out = java.io.ByteArrayOutputStream()
         try {
             nfcA.connect()
-            // 48 pages covers ntag216 (the largest common ultralight); a
-            // smaller card simply errors out at its boundary.
+            try {
+                val answer = nfcA.transceive(byteArrayOf(0x60.toByte()))
+                if(answer != null && answer.size >= 8) {
+                    probe.version = answer.copyOf(8)
+                }
+            } catch(_: Exception) {
+            }
+            try {
+                val answer = nfcA.transceive(byteArrayOf(0x3c.toByte(), 0x00.toByte()))
+                if(answer != null && answer.size >= 32) {
+                    probe.signature = answer.copyOf(32)
+                }
+            } catch(_: Exception) {
+            }
+            // 60 pages covers ntag213/215 fully read boundaries in practice;
+            // a smaller card simply errors out at its boundary, which is the
+            // normal end condition rather than a failure.
             var page = 0
-            while(page < 48) {
+            while(page < 60) {
                 val response = try {
                     nfcA.transceive(byteArrayOf(0x30.toByte(), page.toByte()))
                 } catch(_: Exception) {
@@ -48,7 +72,8 @@ class NfcReader(
             try { nfcA.close() } catch(_: Exception) {
             }
         }
-        return out.toByteArray()
+        probe.memory = out.toByteArray()
+        return probe
     }
 
     private val callback = NfcAdapter.ReaderCallback { tag ->
@@ -66,6 +91,8 @@ class NfcReader(
         var atqa = 0
         var sak = 0
         var memory = byteArrayOf()
+        var version = byteArrayOf()
+        var signature = byteArrayOf()
         try {
             val nfcA = android.nfc.tech.NfcA.get(tag)
             if(nfcA != null) {
@@ -74,11 +101,14 @@ class NfcReader(
                     atqa = (rawAtqa[0].toInt() and 0xff) or ((rawAtqa[1].toInt() and 0xff) shl 8)
                 }
                 sak = nfcA.sak.toInt() and 0xff
-                memory = readUltralightMemory(nfcA)
+                val probe = probeUltralightCard(nfcA)
+                memory = probe.memory
+                version = probe.version
+                signature = probe.signature
             }
         } catch(_: Exception) {
         }
-        runtime()?.injectNfcTag(protocols, id, atqa, sak, memory)
+        runtime()?.injectNfcTag(protocols, id, atqa, sak, memory, version, signature)
         dev.narval.diagnostics.NarvalLog.i(
             "nfc",
             "tag injected: protocols=${protocols.joinToString()} uid=${id.joinToString("") { "%02x".format(it) }}",

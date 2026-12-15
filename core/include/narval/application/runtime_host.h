@@ -71,7 +71,9 @@ public:
         const std::vector<std::uint8_t>& uid = {},
         std::uint16_t atqa = 0,
         std::uint8_t sak = 0,
-        const std::vector<std::uint8_t>& memory = {});
+        const std::vector<std::uint8_t>& memory = {},
+        const std::vector<std::uint8_t>& version = {},
+        const std::vector<std::uint8_t>& signature = {});
     void notify_nfc_card_removed();
 
     bool loaded() const;

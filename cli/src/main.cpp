@@ -463,12 +463,21 @@ int command_run(const std::string& path, bool trace) {
                         memory.push_back(static_cast<std::uint8_t>((page * 4 + byte) & 0xff));
                     }
                 }
+                // NTAG213 version answer as genuine silicon returns it
+                // (storage byte 0x0f maps to NTAG213 in firmware's table)
+                // plus a fixed stand-in signature — shape correct, content
+                // not a real chip's, which matters only to auth flows.
+                const std::vector<std::uint8_t> version = {0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x0f, 0x03};
+                std::vector<std::uint8_t> signature(32);
+                for(std::size_t i = 0; i < signature.size(); ++i) {
+                    signature[i] = static_cast<std::uint8_t>(0xa5 ^ i);
+                }
                 host->notify_nfc_card(
                     {0},
                     {0x04, 0xde, 0xad, 0xbe, 0xef},
                     0x0004,
                     0x08,
-                    memory);
+                    memory, version, signature);
                 std::cout << "nfc: injected test card at slice " << slice << '\n';
             }
 

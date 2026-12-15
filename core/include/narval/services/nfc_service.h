@@ -53,7 +53,9 @@ public:
         const std::vector<std::uint8_t>& uid = {},
         std::uint16_t atqa = 0,
         std::uint8_t sak = 0,
-        const std::vector<std::uint8_t>& memory = {});
+        const std::vector<std::uint8_t>& memory = {},
+        const std::vector<std::uint8_t>& version = {},
+        const std::vector<std::uint8_t>& signature = {});
     void notify_card_removed();
 
 private:
@@ -115,6 +117,13 @@ private:
         // family pages, 4 bytes each). The txrx emulator answers poller
         // commands from this image; empty means unread/unsupported card.
         std::vector<std::uint8_t> memory;
+        // One-shot command answers captured live at detection: GET_VERSION
+        // (8 bytes) and READ_SIGNATURE (32 bytes). Capturing the silicon's
+        // own answers beats inferring types from memory size — the emulator
+        // replays exactly what the real card said; empty means the card
+        // itself did not answer, which is also the truth.
+        std::vector<std::uint8_t> version;
+        std::vector<std::uint8_t> signature;
     };
 
     Result<void> nop(ApiInvocation& invocation);

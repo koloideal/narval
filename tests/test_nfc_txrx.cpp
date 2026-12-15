@@ -80,19 +80,16 @@ TEST(NfcTxrxTest, ReadCommandAnswersCardMemoryWithValidCrc) {
     const std::uint32_t error = f.invoke("iso14443_3a_poller_txrx", {0, tx, rx, 1000});
     ASSERT_EQ(error, 0u); // Iso14443_3aErrorNone
 
-    // Validate rx content through the shared handle table: 16 page bytes
-    // starting at page 2, then a correct CRC-16 over them.
+    // Validate rx content through the shared handle table: exactly the 16
+    // page bytes starting at page 2. No CRC in the buffer — firmware guests
+    // expect precisely sizeof(MfUltralightPageReadCommandData) == 16 bytes.
     auto buffer = f.handles.get<narval::FuriService::BitBufferObject>(rx);
     ASSERT_TRUE(buffer != nullptr);
-    ASSERT_EQ(buffer->bytes.size(), 18u);
+    ASSERT_EQ(buffer->bytes.size(), 16u);
     for(int i = 0; i < 16; ++i) {
         // page 2..5 memory bytes: image[8..23] = values 8..23
         EXPECT_EQ(buffer->bytes[i], static_cast<std::uint8_t>(8 + i)) << "byte " << i;
     }
-    std::vector<std::uint8_t> payload(buffer->bytes.begin(), buffer->bytes.begin() + 16);
-    const std::uint16_t crc = crc_ref(payload);
-    EXPECT_EQ(buffer->bytes[16], static_cast<std::uint8_t>(crc & 0xffu));
-    EXPECT_EQ(buffer->bytes[17], static_cast<std::uint8_t>((crc >> 8u) & 0xffu));
 }
 
 TEST(NfcTxrxTest, NoCardTimesOut) {

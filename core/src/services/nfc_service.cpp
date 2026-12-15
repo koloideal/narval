@@ -72,8 +72,8 @@ Result<void> NfcService::register_handlers(ApiDispatcher& dispatcher) {
         // Frame-level tx is not bridged to android transceive yet; the honest
         // answer is the timeout error, never a fabricated success.
         {"iso14443_3a_poller_txrx", &NfcService::iso3a_poller_txrx},
-        {"iso14443_3a_poller_send_standard_frame", &NfcService::iso3a_poller_tx_error},
-        {"iso14443_3a_poller_txrx_custom_parity", &NfcService::iso3a_poller_tx_error},
+        {"iso14443_3a_poller_send_standard_frame", &NfcService::iso3a_poller_txrx},
+        {"iso14443_3a_poller_txrx_custom_parity", &NfcService::iso3a_poller_txrx},
         {"iso14443_4a_poller_send_block", &NfcService::iso4x_send_block_error},
         {"iso14443_4b_poller_send_block", &NfcService::iso4x_send_block_error},
         // Idle-field truth for the rest of the surface: detection never
@@ -160,7 +160,9 @@ void NfcService::notify_card_detected(
     const std::vector<std::uint8_t>& uid,
     std::uint16_t atqa,
     std::uint8_t sak,
-    const std::vector<std::uint8_t>& memory) {
+    const std::vector<std::uint8_t>& memory,
+    const std::vector<std::uint8_t>& version,
+    const std::vector<std::uint8_t>& signature) {
     // Only the field state is recorded here. Everything that touches guest
     // memory or the work queue happens on the runtime thread in pump(), so
     // the injecting thread never races guest execution internals.
@@ -172,6 +174,8 @@ void NfcService::notify_card_detected(
     card_.atqa = atqa;
     card_.sak = sak;
     card_.memory = memory;
+    card_.version = version;
+    card_.signature = signature;
 }
 
 void NfcService::notify_card_removed() {
@@ -979,11 +983,13 @@ Result<void> NfcService::iso3a_poller_txrx(ApiInvocation& invocation) {
     }
     auto tx = handles_->get<FuriService::BitBufferObject>(tx_handle.value());
     auto rx = handles_->get<FuriService::BitBufferObject>(rx_handle.value());
+    const bool trace_nfc = std::getenv("NARVAL_TRACE_NFC") != nullptr;
     if(!tx || !rx || tx->bytes.empty()) {
         invocation.set_result_u32(iso3a_error_timeout);
         return Result<void>::success();
     }
     if(!card_.present) {
+        if(trace_nfc) std::fprintf(stderr, "[nfc] txrx cmd=%02x -> timeout (no card)\n", tx->bytes[0]);
         invocation.set_result_u32(iso3a_error_timeout);
         return Result<void>::success();
     }
@@ -993,15 +999,27 @@ Result<void> NfcService::iso3a_poller_txrx(ApiInvocation& invocation) {
     bool answered = false;
     if(command == 0x30u && tx->bytes.size() >= 2 && !card_.memory.empty()) {
         // Mifare Ultralight READ: 16 bytes covering pages N..N+3 with
-        // wrap-around at the memory end, exactly like real silicon.
+        // wrap-around at the memory end, exactly like real silicon. CRC does
+        // NOT go into the buffer: at the standard-frame level the radio
+        // validates it and reports validity through the error code, so guest
+        // protocol logic expects exactly 16 payload bytes and rejects longer
+        // frames as protocol errors (mf_ultralight_poller_read_page).
         const std::size_t page_count = card_.memory.size() / 4u;
         const std::size_t start_page = tx->bytes[1] % page_count;
-        std::uint8_t pages[16];
         for(std::size_t i = 0; i < 16; ++i) {
             const std::size_t page = (start_page + i / 4u) % page_count;
-            pages[i] = card_.memory[page * 4u + i % 4u];
+            response.push_back(card_.memory[page * 4u + i % 4u]);
         }
-        append_with_crc(response, pages, sizeof(pages));
+        answered = true;
+    } else if(command == 0x60u && !card_.version.empty()) {
+        // GET_VERSION: replay the bytes the silicon itself answered at
+        // detection. Type inference from memory size would be guesswork —
+        // the capture is the truth by construction.
+        response = card_.version;
+        answered = true;
+    } else if(command == 0x3cu && !card_.signature.empty()) {
+        // READ_SIGNATURE: same replay logic, 32 bytes of per-chip ECC data.
+        response = card_.signature;
         answered = true;
     } else if(command == 0x50u) {
         // HALT: the card correct answer is silence.
@@ -1012,10 +1030,24 @@ Result<void> NfcService::iso3a_poller_txrx(ApiInvocation& invocation) {
     // the way cards without those features do; pollers degrade gracefully.
 
     if(!answered) {
+        if(trace_nfc) {
+            std::fprintf(stderr, "[nfc] txrx cmd=%02x txlen=%zu -> timeout (unanswered)\n", command, tx->bytes.size());
+        }
         invocation.set_result_u32(iso3a_error_timeout);
         return Result<void>::success();
     }
     rx->bytes = response;
+    const bool raw_entry = std::string(invocation.placement().name) != "iso14443_3a_poller_send_standard_frame";
+    if(raw_entry) {
+        const std::uint16_t crc = crc16_iso14443a(response.data(), response.size());
+        rx->bytes.push_back(static_cast<std::uint8_t>(crc & 0xffu));
+        rx->bytes.push_back(static_cast<std::uint8_t>((crc >> 8u) & 0xffu));
+    }
+    if(trace_nfc) {
+        std::fprintf(
+            stderr, "[nfc] txrx cmd=%02x txlen=%zu -> rxlen=%zu (%s)\n",
+            command, tx->bytes.size(), rx->bytes.size(), raw_entry ? "raw+crc" : "standard");
+    }
     invocation.set_result_u32(iso3a_error_none);
     return Result<void>::success();
 }
