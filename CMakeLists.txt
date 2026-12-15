@@ -55,6 +55,12 @@ add_library(narval_core
     core/src/services/firmware_assets.cpp
     core/src/services/furi_service.cpp
     core/src/services/gui_service.cpp
+    core/src/services/gui/canvas.cpp
+    core/src/services/gui/elements.cpp
+    core/src/services/gui/scene_manager.cpp
+    core/src/services/gui/view_dispatcher.cpp
+    core/src/services/gui/view_port.cpp
+    core/src/services/gui/widgets.cpp
     core/src/services/input_hardware_service.cpp
     core/src/services/peripheral_service.cpp
         core/src/services/plugin_service.cpp
