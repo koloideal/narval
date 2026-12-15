@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <functional>
 #include <vector>
 #include <narval/api/api_dispatcher.h>
 #include <narval/domain/error.h>
@@ -57,6 +58,16 @@ public:
         const std::vector<std::uint8_t>& version = {},
         const std::vector<std::uint8_t>& signature = {});
     void notify_card_removed();
+
+    // Live transceive bridge: when the host platform can talk to the real
+    // card in the field (android NfcA), interactive commands — crypto1 auth,
+    // writes, anything dynamic — forward frame-by-frame instead of replaying
+    // the detection-time image. Snapshot emulation is inherently incapable of
+    // auth handshakes; the bridge is what makes mifare classic honest. The
+    // callable takes the tx payload (without crc) and returns the card's
+    // response payload, empty on timeout/tag-loss.
+    using TransceiveBridge = std::function<std::vector<std::uint8_t>(const std::vector<std::uint8_t>&)>;
+    void set_transceive_bridge(TransceiveBridge bridge);
 
 private:
     struct NfcObject {
@@ -125,6 +136,8 @@ private:
         std::vector<std::uint8_t> version;
         std::vector<std::uint8_t> signature;
     };
+
+    TransceiveBridge transceive_bridge_;
 
     Result<void> nop(ApiInvocation& invocation);
     Result<void> return_false(ApiInvocation& invocation);

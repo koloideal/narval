@@ -68,12 +68,47 @@ class NfcReader(
                 page += 4
             }
         } catch(_: Exception) {
-        } finally {
-            try { nfcA.close() } catch(_: Exception) {
-            }
         }
         probe.memory = out.toByteArray()
         return probe
+    }
+
+    // Live tag session: the same connection the probe opened stays alive for
+    // the runtime's frame forwarding. Interactive commands (crypto1 auth,
+    // writes) are dynamic by nature — no detection-time snapshot can answer
+    // them, this channel is what makes mifare classic honest.
+    @Volatile
+    private var liveNfcA: android.nfc.tech.NfcA? = null
+
+    @Volatile
+    private var liveTagId: ByteArray? = null
+
+    fun transceive(bytes: ByteArray): ByteArray {
+        val nfcA = liveNfcA ?: return byteArrayOf()
+        return try {
+            nfcA.transceive(bytes) ?: byteArrayOf()
+        } catch(_: Exception) {
+            // Tag loss or radio failure: close the session so subsequent
+            // frames honestly time out instead of wedging the poller.
+            closeLiveSession()
+            byteArrayOf()
+        }
+    }
+
+    private fun openLiveSession(nfcA: android.nfc.tech.NfcA, tagId: ByteArray) {
+        closeLiveSession()
+        liveNfcA = nfcA
+        liveTagId = tagId.copyOf()
+    }
+
+    private fun closeLiveSession() {
+        val nfcA = liveNfcA
+        liveNfcA = null
+        liveTagId = null
+        if(nfcA != null) {
+            try { nfcA.close() } catch(_: Exception) {
+            }
+        }
     }
 
     private val callback = NfcAdapter.ReaderCallback { tag ->
@@ -105,6 +140,7 @@ class NfcReader(
                 memory = probe.memory
                 version = probe.version
                 signature = probe.signature
+                openLiveSession(nfcA, id)
             }
         } catch(_: Exception) {
         }

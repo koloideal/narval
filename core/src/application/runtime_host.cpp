@@ -604,6 +604,10 @@ void RuntimeHost::notify_nfc_card(
     if(impl_ && impl_->nfc) impl_->nfc->notify_card_detected(protocols, uid, atqa, sak, memory, version, signature);
 }
 
+void RuntimeHost::set_nfc_transceive_bridge(NfcService::TransceiveBridge bridge) {
+    if(impl_ && impl_->nfc) impl_->nfc->set_transceive_bridge(std::move(bridge));
+}
+
 void RuntimeHost::notify_nfc_card_removed() {
     if(impl_ && impl_->nfc) impl_->nfc->notify_card_removed();
 }

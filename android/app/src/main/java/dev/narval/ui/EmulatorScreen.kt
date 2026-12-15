@@ -262,6 +262,13 @@ fun EmulatorScreen(
     }
     val irBlaster = remember { dev.narval.runtime.IrBlaster(effectContext) }
     val nfcReader = remember { dev.narval.runtime.NfcReader { runtime } }
+    // Forward frames to the real card in the field; cleared with the screen.
+    LaunchedEffect(runtime) {
+        runtime?.registerNfcBridge(nfcReader)
+    }
+    DisposableEffect(Unit) {
+        onDispose { runtime?.registerNfcBridge(null) }
+    }
 
     // compose may hand a themed ContextWrapper rather than the activity
     // itself; unwrap the chain or the reader-mode enable silently no-ops

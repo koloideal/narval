@@ -50,6 +50,12 @@ class NarvalRuntime(storagePath: String) {
      * Notifies the runtime that a real nfc tag entered the phone's field.
      * Protocol ids use the flipper enum ordering (iso14443-3a = 0).
      */
+    /**
+     * Registers the object whose transceive(ByteArray) method forwards
+     * frames to the real card in the field, or clears it with null.
+     */
+    fun registerNfcBridge(bridge: Any?) = nativeRegisterNfcBridge(handle, bridge)
+
     fun injectNfcTag(
         protocols: IntArray,
         uid: ByteArray,
@@ -112,6 +118,7 @@ private external fun nativeRuntimeError(handle: Long): String?
 private external fun nativePollEffect(handle: Long): FloatArray?
 private external fun nativeLedColor(handle: Long): Int
 private external fun nativePollIr(handle: Long): LongArray?
+private external fun nativeRegisterNfcBridge(handle: Long, bridge: Any?)
 private external fun nativeInjectNfcTag(
         handle: Long,
         protocols: IntArray,

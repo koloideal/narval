@@ -182,10 +182,22 @@ void NfcService::notify_card_detected(
     // same lie of success the truthful-negatives rule forbids.
     constexpr std::uint32_t protocol_iso14443_3a = 0;
     constexpr std::uint32_t protocol_mf_ultralight = 6;
-    if(sak == 0x00 &&
-       std::find(card_.protocols.begin(), card_.protocols.end(), protocol_iso14443_3a) != card_.protocols.end() &&
+    constexpr std::uint32_t protocol_mf_classic = 7;
+    const bool has_3a = std::find(card_.protocols.begin(), card_.protocols.end(), protocol_iso14443_3a) != card_.protocols.end();
+    if(sak == 0x00 && has_3a &&
        std::find(card_.protocols.begin(), card_.protocols.end(), protocol_mf_ultralight) == card_.protocols.end()) {
         card_.protocols.push_back(protocol_mf_ultralight);
+    }
+    // Mifare Classic sak values: 0x08=1K, 0x18=4K, 0x09=mini, 0x10/0x11=plus.
+    // The chain is backed through the live transceive bridge: crypto1 runs in
+    // guest code exactly like on firmware, and auth frames forward to the
+    // real card — the one thing a snapshot could never emulate. Classic
+    // detection pollers probe keys interactively, so this report is only as
+    // truthful as the bridge is present, which matches firmware behavior on
+    // a missing card closely enough: reads simply fail honestly.
+    if((sak == 0x08 || sak == 0x18 || sak == 0x09 || sak == 0x10 || sak == 0x11) && has_3a &&
+       std::find(card_.protocols.begin(), card_.protocols.end(), protocol_mf_classic) == card_.protocols.end()) {
+        card_.protocols.push_back(protocol_mf_classic);
     }
     card_.uid = uid;
     if(card_.uid.size() > 10) card_.uid.resize(10);
@@ -988,6 +1000,10 @@ void append_with_crc(std::vector<std::uint8_t>& out, const std::uint8_t* data, s
 
 } // namespace
 
+void NfcService::set_transceive_bridge(TransceiveBridge bridge) {
+    transceive_bridge_ = std::move(bridge);
+}
+
 Result<void> NfcService::iso3a_poller_txrx(ApiInvocation& invocation) {
     // Card-emulation transceive: the firmware poller state machines live in
     // guest code and drive everything through this one primitive, so
@@ -1013,6 +1029,42 @@ Result<void> NfcService::iso3a_poller_txrx(ApiInvocation& invocation) {
     }
 
     const std::uint8_t command = tx->bytes[0];
+    const bool raw_entry = std::string(invocation.placement().name) != "iso14443_3a_poller_send_standard_frame";
+
+    // Live bridge takes precedence whenever the host can talk to the real
+    // card: interactive commands (crypto1 auth, writes) are dynamic by
+    // nature and no snapshot can answer them. Timeouts coming back from the
+    // bridge are the card's own truth — there is deliberately no fallback to
+    // the detection-time image, because answering a command the live card
+    // just refused would be fabrication.
+    if(transceive_bridge_) {
+        std::vector<std::uint8_t> wire = tx->bytes;
+        if(raw_entry && wire.size() > 2) {
+            // Raw callers append crc themselves; the host radio layer adds it
+            // again on transmit, so the trailing crc bytes must not go twice.
+            wire.resize(wire.size() - 2);
+        }
+        std::vector<std::uint8_t> live = transceive_bridge_(wire);
+        if(live.empty()) {
+            if(trace_nfc) {
+                std::fprintf(stderr, "[nfc] txrx cmd=%02x txlen=%zu -> timeout (live)\n", command, tx->bytes.size());
+            }
+            invocation.set_result_u32(iso3a_error_timeout);
+            return Result<void>::success();
+        }
+        rx->bytes = live;
+        if(raw_entry) {
+            const std::uint16_t crc = crc16_iso14443a(live.data(), live.size());
+            rx->bytes.push_back(static_cast<std::uint8_t>(crc & 0xffu));
+            rx->bytes.push_back(static_cast<std::uint8_t>((crc >> 8u) & 0xffu));
+        }
+        if(trace_nfc) {
+            std::fprintf(stderr, "[nfc] txrx cmd=%02x txlen=%zu -> rxlen=%zu (live)\n", command, tx->bytes.size(), rx->bytes.size());
+        }
+        invocation.set_result_u32(iso3a_error_none);
+        return Result<void>::success();
+    }
+
     std::vector<std::uint8_t> response;
     bool answered = false;
     if(command == 0x30u && tx->bytes.size() >= 2 && !card_.memory.empty()) {
@@ -1055,7 +1107,6 @@ Result<void> NfcService::iso3a_poller_txrx(ApiInvocation& invocation) {
         return Result<void>::success();
     }
     rx->bytes = response;
-    const bool raw_entry = std::string(invocation.placement().name) != "iso14443_3a_poller_send_standard_frame";
     if(raw_entry) {
         const std::uint16_t crc = crc16_iso14443a(response.data(), response.size());
         rx->bytes.push_back(static_cast<std::uint8_t>(crc & 0xffu));

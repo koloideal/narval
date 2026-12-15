@@ -34,6 +34,49 @@ std::mutex registry_mutex;
 std::unordered_map<jlong, std::shared_ptr<RuntimeEntry>> registry;
 jlong next_handle = 1;
 
+// Kotlin-side live tag session, registered at startup: the runtime thread
+// calls back into java synchronously for each frame. Blocking here is
+// faithful — real air-interface frames cost the same milliseconds on
+// hardware, and the guest poller timing model expects exactly that.
+JavaVM* g_vm = nullptr;
+std::mutex nfc_bridge_mutex;
+jobject g_nfc_bridge = nullptr;
+jmethodID g_nfc_transceive_method = nullptr;
+
+std::vector<std::uint8_t> kotlin_nfc_transceive(const std::vector<std::uint8_t>& tx) {
+    std::lock_guard bridge_lock(nfc_bridge_mutex);
+    if(g_vm == nullptr || g_nfc_bridge == nullptr || g_nfc_transceive_method == nullptr) return {};
+    JNIEnv* env = nullptr;
+    const jint state = g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    bool detach = false;
+    if(state == JNI_EDETACHED) {
+        if(g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return {};
+        detach = true;
+    } else if(state != JNI_OK) {
+        return {};
+    }
+    std::vector<std::uint8_t> out;
+    jbyteArray tx_array = env->NewByteArray(static_cast<jsize>(tx.size()));
+    if(tx_array != nullptr) {
+        std::vector<jbyte> raw(tx.size());
+        for(std::size_t i = 0; i < tx.size(); ++i) raw[i] = static_cast<jbyte>(tx[i]);
+        env->SetByteArrayRegion(tx_array, 0, static_cast<jsize>(raw.size()), raw.data());
+        jobject result = env->CallObjectMethod(g_nfc_bridge, g_nfc_transceive_method, tx_array);
+        if(env->ExceptionCheck()) {
+            env->ExceptionClear();
+        } else if(result != nullptr) {
+            auto* result_array = static_cast<jbyteArray>(result);
+            const jsize count = env->GetArrayLength(result_array);
+            out.resize(static_cast<std::size_t>(count));
+            env->GetByteArrayRegion(result_array, 0, count, reinterpret_cast<jbyte*>(out.data()));
+        }
+        env->DeleteLocalRef(result);
+        env->DeleteLocalRef(tx_array);
+    }
+    if(detach) g_vm->DetachCurrentThread();
+    return out;
+}
+
 std::shared_ptr<RuntimeEntry> find(jlong handle) {
     std::lock_guard lock(registry_mutex);
     auto it = registry.find(handle);
@@ -238,6 +281,39 @@ JNIEXPORT jstring JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeRuntimeE
     std::lock_guard lock(entry->mutex);
     if(entry->pump_error.empty()) return nullptr;
     return env->NewStringUTF(entry->pump_error.c_str());
+}
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
+    g_vm = vm;
+    return JNI_VERSION_1_6;
+}
+
+JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeRegisterNfcBridge(
+    JNIEnv* env,
+    jobject,
+    jlong handle,
+    jobject bridge) {
+    auto entry = find(handle);
+    if(!entry) return;
+    {
+        std::lock_guard bridge_lock(nfc_bridge_mutex);
+        if(g_nfc_bridge != nullptr) env->DeleteGlobalRef(g_nfc_bridge);
+        g_nfc_bridge = bridge != nullptr ? env->NewGlobalRef(bridge) : nullptr;
+        g_nfc_transceive_method = nullptr;
+        if(g_nfc_bridge != nullptr) {
+            jclass cls = env->GetObjectClass(g_nfc_bridge);
+            g_nfc_transceive_method = env->GetMethodID(cls, "transceive", "([B)[B");
+            env->DeleteLocalRef(cls);
+        }
+    }
+    std::lock_guard lock(entry->mutex);
+    if(bridge != nullptr && g_nfc_transceive_method != nullptr) {
+        entry->host->set_nfc_transceive_bridge([](const std::vector<std::uint8_t>& tx) {
+            return kotlin_nfc_transceive(tx);
+        });
+    } else {
+        entry->host->set_nfc_transceive_bridge(nullptr);
+    }
 }
 
 JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeInjectNfcTag(

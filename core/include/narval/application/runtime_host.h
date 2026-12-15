@@ -5,6 +5,7 @@
 #include <memory>
 #include <narval/api/api_catalog.h>
 #include <narval/services/infrared_service.h>
+#include <narval/services/nfc_service.h>
 #include <narval/services/notification_service.h>
 #include <narval/api/api_dispatcher.h>
 #include <narval/application/fap_image_loader.h>
@@ -75,6 +76,9 @@ public:
         const std::vector<std::uint8_t>& version = {},
         const std::vector<std::uint8_t>& signature = {});
     void notify_nfc_card_removed();
+    // Live frame forwarding for interactive card commands; see
+    // NfcService::set_transceive_bridge for the contract.
+    void set_nfc_transceive_bridge(NfcService::TransceiveBridge bridge);
 
     bool loaded() const;
     bool finished() const;
