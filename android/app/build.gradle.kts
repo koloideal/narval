@@ -13,8 +13,10 @@ android {
         applicationId = "dev.narval"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // Release pipelines stamp the tag-derived version and a monotonic
+        // code through the environment; local builds keep the defaults.
+        versionCode = providers.environmentVariable("NARVAL_VERSION_CODE").orNull?.toIntOrNull() ?: 1
+        versionName = providers.environmentVariable("NARVAL_VERSION_NAME").orNull ?: "0.1.0"
 
         externalNativeBuild {
             cmake {
@@ -27,9 +29,31 @@ android {
         }
     }
 
+    // Release signing is configured only when all four coordinates arrive
+    // through the environment — ci decodes the keystore from secrets, local
+    // debug builds never see any of this and stay unsigned-by-debug-key.
+    val keystoreFile = providers.environmentVariable("NARVAL_KEYSTORE_FILE").orNull
+    val keystorePassword = providers.environmentVariable("NARVAL_KEYSTORE_PASSWORD").orNull
+    val keyAlias = providers.environmentVariable("NARVAL_KEY_ALIAS").orNull
+    val keyPassword = providers.environmentVariable("NARVAL_KEY_PASSWORD").orNull
+    val signingComplete = keystoreFile != null && keystorePassword != null && keyAlias != null && keyPassword != null
+    if (signingComplete) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(keystoreFile)
+                storePassword = keystorePassword
+                this.keyAlias = keyAlias
+                this.keyPassword = keyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (signingComplete) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

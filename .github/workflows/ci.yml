@@ -1,0 +1,40 @@
+name: ci
+
+# Core-test gate for every push to main and every pull request. The android
+# artifact build is deliberately excluded — it costs an ndk download and
+# several minutes for no additional signal over what ctest already catches;
+# release.yml exercises the full android pipeline when it actually matters.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install toolchain
+        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache
+
+      - name: cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-core-${{ hashFiles('CMakeLists.txt') }}
+          restore-keys: ccache-core-
+
+      - name: configure
+        run: cmake -S . -B build/unicorn -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: build
+        run: cmake --build build/unicorn -j"$(nproc)"
+
+      - name: test
+        run: ctest --test-dir build/unicorn --output-on-failure

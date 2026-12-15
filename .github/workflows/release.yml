@@ -1,0 +1,83 @@
+name: release
+
+# Signed release apk pipeline. Triggered by pushing a version tag or manually
+# from the actions tab; either way the version string becomes the apk's
+# versionName and the github release title. The signing key lives in github
+# secrets as base64 and exists on disk only inside the runner.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "version without the v prefix, e.g. 0.2.0"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: resolve version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "name=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+            echo "tag=v${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          else
+            ref="${GITHUB_REF#refs/tags/v}"
+            echo "name=$ref" >> "$GITHUB_OUTPUT"
+            echo "tag=v$ref" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: install android native toolchain
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "cmake;3.22.1" "ndk;28.2.13676358" "build-tools;35.0.0"
+
+      - name: decode signing keystore
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/narval-release.keystore"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/narval-release.keystore" >> "$GITHUB_ENV"
+
+      - name: build release apk
+        working-directory: android
+        env:
+          NARVAL_KEYSTORE_FILE: ${{ env.KEYSTORE_PATH }}
+          NARVAL_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          NARVAL_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          NARVAL_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          NARVAL_VERSION_NAME: ${{ steps.version.outputs.name }}
+          NARVAL_VERSION_CODE: ${{ github.run_number }}
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: verify signature
+        run: "$ANDROID_HOME/build-tools/35.0.0/apksigner verify --print-certs android/app/build/outputs/apk/release/app-release.apk | head -4"
+
+      - name: rename artifact
+        run: cp android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/narval-${{ steps.version.outputs.name }}.apk"
+
+      - name: publish github release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: narval ${{ steps.version.outputs.tag }}
+          generate_release_notes: true
+          files: ${{ runner.temp }}/narval-${{ steps.version.outputs.name }}.apk
