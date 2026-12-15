@@ -111,7 +111,7 @@ class NfcReader(
         runtime()?.injectNfcTag(protocols, id, atqa, sak, memory, version, signature)
         dev.narval.diagnostics.NarvalLog.i(
             "nfc",
-            "tag injected: protocols=${protocols.joinToString()} uid=${id.joinToString("") { "%02x".format(it) }}",
+            "tag injected: protocols=${protocols.joinToString()} uid=${id.joinToString("") { "%02x".format(it) }} mem=${memory.size}b ver=${version.size} sig=${signature.size} atqa=$atqa sak=$sak",
         )
     }
 

@@ -474,9 +474,9 @@ int command_run(const std::string& path, bool trace) {
                 }
                 host->notify_nfc_card(
                     {0},
-                    {0x04, 0xde, 0xad, 0xbe, 0xef},
-                    0x0004,
-                    0x08,
+                    {0x04, 0xde, 0xad, 0xbe, 0xef, 0x42, 0x80},
+                    0x0044,
+                    0x00,
                     memory, version, signature);
                 std::cout << "nfc: injected test card at slice " << slice << '\n';
             }

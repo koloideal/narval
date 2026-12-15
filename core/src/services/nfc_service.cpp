@@ -1,6 +1,7 @@
 #include <narval/services/nfc_service.h>
 #include <narval/services/furi_service.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -169,6 +170,23 @@ void NfcService::notify_card_detected(
     card_.present = true;
     card_.presentation_id += 1;
     card_.protocols = protocols;
+    // Scanner report enrichment: applications ignore bare rf-layer entries
+    // and wait for the high-level protocol their pollers understand, because
+    // the firmware scanner runs protocol detection itself. The ultralight
+    // poller chain is genuinely backed now — guest poller code drives the
+    // txrx emulator — so a sak==0x00 (ultralight family per iso14443-4)
+    // honestly earns the MfUltralight entry. Ordering matters: applications
+    // pick the most specific protocol as the LAST array element. MfClassic
+    // and iso14443-4a stay unreported on purpose: their chains are not
+    // backed (auth walls, no send_block) and reporting them would be the
+    // same lie of success the truthful-negatives rule forbids.
+    constexpr std::uint32_t protocol_iso14443_3a = 0;
+    constexpr std::uint32_t protocol_mf_ultralight = 6;
+    if(sak == 0x00 &&
+       std::find(card_.protocols.begin(), card_.protocols.end(), protocol_iso14443_3a) != card_.protocols.end() &&
+       std::find(card_.protocols.begin(), card_.protocols.end(), protocol_mf_ultralight) == card_.protocols.end()) {
+        card_.protocols.push_back(protocol_mf_ultralight);
+    }
     card_.uid = uid;
     if(card_.uid.size() > 10) card_.uid.resize(10);
     card_.atqa = atqa;

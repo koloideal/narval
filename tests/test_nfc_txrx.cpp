@@ -77,12 +77,11 @@ TEST(NfcTxrxTest, ReadCommandAnswersCardMemoryWithValidCrc) {
     f.invoke("bit_buffer_append_byte", {tx, 0x30});
     f.invoke("bit_buffer_append_byte", {tx, 0x02});
 
-    const std::uint32_t error = f.invoke("iso14443_3a_poller_txrx", {0, tx, rx, 1000});
+    // Standard-frame entry: exactly the 16 payload bytes, no crc — the
+    // radio layer validates checksums and firmware guests reject frames
+    // longer than sizeof(MfUltralightPageReadCommandData) as protocol errors.
+    const std::uint32_t error = f.invoke("iso14443_3a_poller_send_standard_frame", {0, tx, rx, 1000});
     ASSERT_EQ(error, 0u); // Iso14443_3aErrorNone
-
-    // Validate rx content through the shared handle table: exactly the 16
-    // page bytes starting at page 2. No CRC in the buffer — firmware guests
-    // expect precisely sizeof(MfUltralightPageReadCommandData) == 16 bytes.
     auto buffer = f.handles.get<narval::FuriService::BitBufferObject>(rx);
     ASSERT_TRUE(buffer != nullptr);
     ASSERT_EQ(buffer->bytes.size(), 16u);
@@ -90,6 +89,20 @@ TEST(NfcTxrxTest, ReadCommandAnswersCardMemoryWithValidCrc) {
         // page 2..5 memory bytes: image[8..23] = values 8..23
         EXPECT_EQ(buffer->bytes[i], static_cast<std::uint8_t>(8 + i)) << "byte " << i;
     }
+
+    // Raw txrx entry: same payload plus a correct crc appendix, because raw
+    // callers trim and check it themselves (iso14443_crc_check/trim imports).
+    const std::uint32_t rx_raw = f.invoke("bit_buffer_alloc", {32});
+    ASSERT_NE(rx_raw, 0u);
+    const std::uint32_t error_raw = f.invoke("iso14443_3a_poller_txrx", {0, tx, rx_raw, 1000});
+    ASSERT_EQ(error_raw, 0u);
+    auto raw_buffer = f.handles.get<narval::FuriService::BitBufferObject>(rx_raw);
+    ASSERT_TRUE(raw_buffer != nullptr);
+    ASSERT_EQ(raw_buffer->bytes.size(), 18u);
+    std::vector<std::uint8_t> payload(raw_buffer->bytes.begin(), raw_buffer->bytes.begin() + 16);
+    const std::uint16_t crc = crc_ref(payload);
+    EXPECT_EQ(raw_buffer->bytes[16], static_cast<std::uint8_t>(crc & 0xffu));
+    EXPECT_EQ(raw_buffer->bytes[17], static_cast<std::uint8_t>((crc >> 8u) & 0xffu));
 }
 
 TEST(NfcTxrxTest, NoCardTimesOut) {
