@@ -959,6 +959,16 @@ CLI обязан уметь выводить:
 Позже: `.fapassets`, storage/flipper_format, icons/font fidelity, ViewDispatcher/widgets,
 notification behavior, hardware backends, profiles и corpus regression matrix.
 
+## 11.9 IDE / clangd
+
+clangd читает реальные compilation database обеих сборок через симлинки (машинно-локальные,
+в .gitignore): `compile_commands.json` в корне -> `build/unicorn/compile_commands.json`
+(core/cli/tests, desktop toolchain), `android/app/src/main/cpp/compile_commands.json` ->
+`.cxx/Debug/<hash>/arm64-v8a/compile_commands.json` (narval_jni.cpp, NDK clang + sysroot —
+jni.h живёт в NDK sysroot, не в JDK). Поиск upward-per-file: cpp/ выигрывает у корня, поэтому
+jni-файл никогда не получает desktop-флаги. Если zed/clangd снова краснит jni.h — проверь,
+что gradle-сборка регенерировала .cxx (хэш-директория может смениться — пересоздай симлинк).
+
 ## 12. Verification
 
 После создания skeleton базовые команды:
