@@ -54,6 +54,13 @@ add_library(narval_core
     core/src/runtime/scheduler.cpp
     core/src/services/firmware_assets.cpp
     core/src/services/furi_service.cpp
+    core/src/services/furi/hal.cpp
+    core/src/services/furi/path.cpp
+    core/src/services/furi/pubsub.cpp
+    core/src/services/furi/string.cpp
+    core/src/services/furi/sync.cpp
+    core/src/services/furi/threads.cpp
+    core/src/services/furi/timers.cpp
     core/src/services/gui_service.cpp
     core/src/services/gui/canvas.cpp
     core/src/services/gui/elements.cpp
