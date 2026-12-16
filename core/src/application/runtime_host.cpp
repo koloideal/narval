@@ -472,6 +472,10 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
     if(impl_->session->blocked() && impl_->furi) {
         const auto& wait = impl_->session->blocked_wait();
         if(wait) {
+            if(std::getenv("NARVAL_TRACE_QUEUE") != nullptr) {
+                fprintf(stderr, "[queue] main-wait-eval reason=%u handle=%u\n",
+                    static_cast<unsigned>(wait->reason), wait->object_handle);
+            }
             auto satisfied = impl_->furi->try_satisfy_wait(
                 *wait,
                 impl_->session->main_context(),

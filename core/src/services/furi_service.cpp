@@ -380,6 +380,10 @@ std::optional<std::uint32_t> FuriService::try_satisfy_wait(
             mutex->owner_key = captured_context.sp & ~0xfffu;
             mutex->recursion = 0;
             mutex->waiters = mutex->waiters > 0 ? mutex->waiters - 1 : 0;
+            if(std::getenv("NARVAL_TRACE_MUTEX") != nullptr) {
+                fprintf(stderr, "[mutex] wake handle=%u waiters=%u sp=%08x\n",
+                    wait.object_handle, mutex->waiters, captured_context.sp);
+            }
             return status_ok;
         }
         if(timed_out) {

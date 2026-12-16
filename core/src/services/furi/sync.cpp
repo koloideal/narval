@@ -54,6 +54,10 @@ Result<void> FuriService::mutex_acquire(ApiInvocation& invocation) {
                 wait.wake_tick = current_tick_ + timeout.value();
             }
             mutex->waiters += 1;
+            if(std::getenv("NARVAL_TRACE_MUTEX") != nullptr) {
+                fprintf(stderr, "[mutex] block handle=%u waiters=%u sp=%08x\n",
+                    handle.value(), mutex->waiters, invocation.cpu().sp);
+            }
             invocation.request_block(wait, status_timeout);
         }
     } else {
@@ -80,6 +84,10 @@ Result<void> FuriService::mutex_release(ApiInvocation& invocation) {
         } else {
             mutex->locked = false;
             mutex->owner_key = 0;
+        }
+        if(std::getenv("NARVAL_TRACE_MUTEX") != nullptr) {
+            fprintf(stderr, "[mutex] release handle=%u waiters=%u handoff=%d\n",
+                handle.value(), mutex->waiters, mutex->handoff ? 1 : 0);
         }
         invocation.set_result_u32(status_ok);
     }
@@ -195,6 +203,10 @@ Result<void> FuriService::queue_put(ApiInvocation& invocation) {
     if(queue->messages.size() >= queue->capacity) {
         auto timeout = arg(invocation, 2);
         if(!timeout || timeout.value() == 0) {
+            if(std::getenv("NARVAL_TRACE_QUEUE") != nullptr) {
+                fprintf(stderr, "[queue] put-drop handle=%u capacity=%u\n",
+                    handle.value(), queue->capacity);
+            }
             invocation.set_result_u32(status_timeout);
             return Result<void>::success();
         }
@@ -209,6 +221,9 @@ Result<void> FuriService::queue_put(ApiInvocation& invocation) {
     }
     auto bytes = invocation.memory().read(GuestPtr{message_ptr.value()}, queue->message_size);
     if(!bytes) return Result<void>::failure(bytes.error());
+    if(std::getenv("NARVAL_TRACE_QUEUE") != nullptr) {
+        fprintf(stderr, "[queue] put handle=%u size=%zu\n", handle.value(), queue->messages.size());
+    }
     queue->messages.push_back(std::move(bytes.value()));
     while(queue->power_api && !queue->messages.empty()) {
         auto message = std::move(queue->messages.front());
@@ -246,6 +261,12 @@ Result<void> FuriService::queue_get(ApiInvocation& invocation) {
     }
     auto written = invocation.memory().write(GuestPtr{message_ptr.value()}, queue->messages.front());
     if(!written) return written;
+    if(std::getenv("NARVAL_TRACE_QUEUE") != nullptr) {
+        const auto& msg = queue->messages.front();
+        fprintf(stderr, "[queue] direct-deliver handle=%u msg=", handle.value());
+        for(const auto b : msg) fprintf(stderr, "%02x", static_cast<unsigned>(static_cast<std::uint8_t>(b)));
+        fprintf(stderr, "\n");
+    }
     queue->messages.pop_front();
     invocation.set_result_u32(status_ok);
     return Result<void>::success();
