@@ -106,6 +106,19 @@ Result<void> LibcService::malloc(ApiInvocation& invocation) {
     auto size = required_arg(invocation, 0);
     if(!size) return Result<void>::failure(size.error());
     auto allocated = heap_->allocate(size.value(), 8);
+    if(allocated && size.value() != 0) {
+        // Firmware heap memory is recycled SRAM: malloc hands the application
+        // bytes left over from previous allocations, never zeros. Applications
+        // that skip initialization observe nonzero garbage on hardware, and a
+        // pristine heap silently changes their behavior — gameoflife keys its
+        // initial field seeding off an uninitialized malloc byte and never
+        // seeds at all against a zeroed heap. The fill is deterministic
+        // (0xAA) rather than random so corpus scans stay reproducible.
+        // calloc still zeroes explicitly, and internal runtime allocations
+        // bypass this fill entirely.
+        std::vector<std::byte> garbage(size.value(), std::byte{0xaa});
+        (void)invocation.memory().write(allocated.value(), garbage);
+    }
     invocation.set_result_u32(allocated ? allocated.value().value : 0);
     return Result<void>::success();
 }
