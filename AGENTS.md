@@ -193,7 +193,12 @@ Loader pipeline
    ответственности. Их нельзя «просто пробросить» в host libc.
 4. `%s`, `%p` и подобные форматы должны читать данные из guest memory, а не host memory.
 5. Передача/возврат структур по значению реализуется только после явного ABI rule для конкретного
-   случая.
+   случая. Зафиксированные правила:
+   - Возврат структуры >4 байт по значению: по AAPCS скрытый out-pointer едет в r0 как первый
+     аргумент, объявленные параметры сдвигаются на один, r0 на возврате повторяет out-pointer.
+     Реализация обязана писать struct layout в guest memory по указателю из arg0, а не класть
+     поля в регистры. Прецедент: `dolphin_stats` (DolphinStats, 24 байта) — чтение arg1 как
+     дескриптора молча бы сдвинуло весь конвейер.
 6. Импорты бывают функциями **и переменными**. Для переменных нужны backing objects в guest memory.
 7. Неизвестный import не должен молча становиться no-op. Он либо блокирует load, либо явно stubbed
    и попадает в compatibility report.
@@ -1159,6 +1164,29 @@ ctest --test-dir build/debug --output-on-failure
 missing imports, не доказательство корректного поведения. Widget/variable_item_list/
 text_input/dialogs — следующие по весу кластеры в missing histogram.
 
+### Состояние корпуса на 2025-12-17 (576 приложений, rotating-input scan, slices=300)
+
+```text
+interactive 497   — реагируют на ввод верифицируемо
+frozen       52   — преимущественно hardware-faithful ожидание (см. анализ ниже)
+running      15   — живы, не блокируются, не классифицируются по реакциям
+exited        8   — корректные выходы/scan-артефакты (триажированы вручную)
+blank         3   — deadzone/gameoflife = compute-distortion виртуального
+                    времени (рендерят при длинных бюджетах), video_game_module
+                    = hardware display bus
+crash         1   — esubghz_chat: null-chained hook на external-serial пути,
+                    hardware-dependent
+```
+
+Важный методологический инвариант: scan-дельты валидны только внутри одинаковой
+конфигурации сканера (тип ввода, бюджет слайсов, реакционные окна). Переходы
+interactive→frozen между сканами разных конфигураций доказаны шумом, а не
+регрессиями — перед вердиктом «регрессия» обязательна проверка на pre-fix бинаре.
+Замороженный кластер массово переоценён: верифицированные категории — корректное
+hardware-ожидание (IR entropy, BLE/USB/UART pairing), scan-методология (one-item
+меню, диалоги с left/right вместо ok, статичные циферблаты) и внутренняя логика
+приложений поверх байт-корректной доставки ввода.
+
 ## 12. Текущий проверенный vertical slice
 
 Состояние на 2026-12-08, валидировано end-to-end:
@@ -1178,20 +1206,23 @@ text_input/dialogs — следующие по весу кластеры в miss
 4. **Composition root**: `RuntimeHost` (core/application) — единственная точка сборки
    engine/memory/services/session. CLI и Android JNI используют его, а не ручную wiring.
 
-Архитектурные долги и следующие шаги (в порядке приоритета):
+Актуальные ограничения на 2025-12-17 (исторический список долгов ниже снят:
 
-1. `Scheduler`/`ExecutionContext` инфраструктура существует, но реальные furi threads
-   пока не создают отдельных execution contexts — все приложения работают в одном
-   main context + callbacks. Многопоточные приложения (furi_thread_create) не поддержаны.
-2. Canvas font rendering — приблизительный bitmap-font, не exact u8g2 metrics; compressed
-   icons не декодируются.
-3. Таймеры используют host elapsed time на Android и fixed 10ms/слайс на desktop —
-   нет единого виртуального Clock за интерфейсом.
-4. JNI bridge не имеет error propagation из runtime thread в UI (ошибки выполнения
-   молча останавливают поток).
-5. При повторном VIEW intent старый runtime утекает (не destroy).
-6. Storage API (/ext, /int) не реализован — приложения, пишущие на диск, получат stubs.
-7. API trace не проброшен через RuntimeHost.
+- furi threads создают execution contexts и работают — см. прецедент alloc_ex в 4.2.11;
+- storage /ext|/int реализован на vfs с jail; streams/flipper_format/keys_dict/dir_walk живые;
+- JNI error propagation и adopt/release lifecycle — реализованы).
+
+Оставшиеся известные расхождения:
+
+1. Canvas font rendering — приблизительный bitmap-font, не exact u8g2 metrics.
+2. Виртуальное время привязано к wall-clock на Android и fixed 10ms/слайс в CLI:
+   compute-bound приложения (gameoflife, deadzone) испытывают растянутое виртуальное
+   время — документированное отклонение, не баг входных конвейеров.
+3. dir_walk filter callback сохраняется, но не вызывается: синхронный guest вызов
+   изнутри host API вне текущей модели runtime.
+4. Hardware-backed сервисы (NFC radio, subghz, gpio bitbang) — correct empty backends:
+   приложения, ожидающие железные события, корректно ждут их вечно, и это верность,
+   а не заморозка.
 
 Верификация перед коммитом: `ctest --test-dir build/unicorn` — все тесты должны быть
 зелёными; Android: `cd android && gradle assembleDebug`.
