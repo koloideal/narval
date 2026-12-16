@@ -424,6 +424,10 @@ Result<void> PeripheralService::populate_variables(const LoadedFapImage& image, 
             // FuriHalSpiBus { spi, callback, current_handle }
             (void)w32(at, name == "furi_hal_spi_bus_r" ? spi1 : spi2);
         } else if(name.rfind("furi_hal_spi_bus_handle_", 0) == 0) {
+            if(getenv("NARVAL_TRACE_STUBS") != nullptr) {
+                fprintf(stderr, "[probe] spi-handle %s at=%08x backing=%zu\n",
+                    name.c_str(), at.value, placement.backing_size);
+            }
             if(placement.backing_size < 24) continue;
             const bool bus_d =
                 name.find("display") != std::string::npos ||
@@ -443,6 +447,10 @@ Result<void> PeripheralService::populate_variables(const LoadedFapImage& image, 
             (void)w32(at + 12, mosi);
             (void)w32(at + 16, sck);
             (void)w32(at + 20, cs);
+            if(getenv("NARVAL_TRACE_STUBS") != nullptr) {
+                fprintf(stderr, "[probe] spi-handle-wrote bus=%08x miso=%08x sck=%08x cs=%08x\n",
+                    bus, miso, sck, cs);
+            }
         } else if(name == "furi_hal_i2c_handle_external" || name == "furi_hal_i2c_handle_power") {
             if(placement.backing_size < 8) continue;
             const std::uint32_t bus = alloc_struct(12);
