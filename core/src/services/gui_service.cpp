@@ -895,22 +895,34 @@ void GuiService::pump_redraw(std::uint32_t current_tick) {
     if(view_holder_ && view_holder_->attached && (!dispatcher || !dispatcher->running) &&
        !modal_file_browser_ && !modal_dialog_message_ && work_queue_->empty()) {
         auto view = resolve_view(view_holder_->view_handle);
-        if(view && view->draw_callback != 0 && view_holder_->dirty) {
-            const std::uint32_t orientation = view->orientation;
-            GuestWorkItem item;
-            item.function = GuestPtr{view->draw_callback};
-            item.args = {canvas_arg(), view->model_ptr, 0, 0};
-            item.arg_count = 2;
-            item.debug_name = "view-holder-draw";
-            item.prepare = [this, orientation]() {
-                framebuffer_.clear();
-                if(auto canvas = handles_->get<CanvasObject>(canvas_handle_)) {
-                    canvas->orientation = orientation;
+        if(view && view_holder_->dirty) {
+            if(view->host_widget_kind != 0) {
+                // Host-backed module views (submenu, widget, ...) render
+                // synchronously through the same path the dispatcher uses;
+                // requiring a guest draw callback here left view_holder apps
+                // with module UIs permanently blank.
+                if(dispatch_view_draw(view, false)) {
+                    published_frame_ = framebuffer_;
+                    has_published_frame_ = true;
                 }
-            };
-            attach_framebuffer_mirror(item);
-            work_queue_->push(std::move(item));
-            view_holder_->dirty = false;
+                view_holder_->dirty = false;
+            } else if(view->draw_callback != 0) {
+                const std::uint32_t orientation = view->orientation;
+                GuestWorkItem item;
+                item.function = GuestPtr{view->draw_callback};
+                item.args = {canvas_arg(), view->model_ptr, 0, 0};
+                item.arg_count = 2;
+                item.debug_name = "view-holder-draw";
+                item.prepare = [this, orientation]() {
+                    framebuffer_.clear();
+                    if(auto canvas = handles_->get<CanvasObject>(canvas_handle_)) {
+                        canvas->orientation = orientation;
+                    }
+                };
+                attach_framebuffer_mirror(item);
+                work_queue_->push(std::move(item));
+                view_holder_->dirty = false;
+            }
         }
     }
     if((!dispatcher || !dispatcher->running) && modal_file_browser_) {
