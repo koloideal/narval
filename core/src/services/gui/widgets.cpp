@@ -3074,13 +3074,11 @@ bool GuiService::handle_number_input_key(NumberInputObject& input, InputKey key,
             return true;
         }
         const std::int32_t negated = number * -1;
-        const std::string previous = input.digits;
         input.digits = std::to_string(negated);
         if(number_too_large(input.digits, input.max_value) || number_too_small(input.digits, input.min_value)) {
             input.digits = std::to_string(input.current_number);
             return true;
         }
-        (void)previous;
         input.current_number = number_parse(input.digits);
         if(input.current_number == 0) input.digits.clear();
         return true;

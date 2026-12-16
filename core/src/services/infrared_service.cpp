@@ -20,8 +20,8 @@ constexpr std::uint32_t state_last_done = 2;
 
 } // namespace
 
-InfraredService::InfraredService(GuestWorkQueue& work_queue, GuestHeap& heap)
-    : work_queue_(&work_queue), heap_(&heap) {
+InfraredService::InfraredService(GuestWorkQueue& work_queue, GuestHeap& heap, HandleTable& handles)
+    : work_queue_(&work_queue), heap_(&heap), handles_(&handles) {
 }
 
 Result<void> InfraredService::register_handlers(ApiDispatcher& dispatcher) {
@@ -41,6 +41,19 @@ Result<void> InfraredService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_hal_infrared_async_rx_set_timeout", &InfraredService::rx_noop},
         {"furi_hal_infrared_async_rx_set_capture_isr_callback", &InfraredService::rx_noop},
         {"furi_hal_infrared_async_rx_set_timeout_isr_callback", &InfraredService::rx_noop},
+        {"infrared_worker_alloc", &InfraredService::worker_alloc},
+        {"infrared_worker_free", &InfraredService::worker_free},
+        {"infrared_worker_rx_start", &InfraredService::worker_rx_start},
+        {"infrared_worker_rx_stop", &InfraredService::worker_rx_stop},
+        {"infrared_worker_tx_start", &InfraredService::worker_tx_start},
+        {"infrared_worker_tx_stop", &InfraredService::worker_tx_stop},
+        {"infrared_worker_rx_set_received_signal_callback", &InfraredService::worker_rx_set_received_signal_callback},
+        {"infrared_worker_rx_enable_signal_decoding", &InfraredService::worker_rx_enable_flag},
+        {"infrared_worker_rx_enable_blink_on_receiving", &InfraredService::worker_rx_enable_flag},
+        {"infrared_worker_tx_set_get_signal_callback", &InfraredService::rx_noop},
+        {"infrared_worker_tx_get_signal_steady_callback", &InfraredService::rx_noop},
+        {"infrared_worker_set_decoded_signal", &InfraredService::rx_noop},
+        {"infrared_worker_set_raw_signal", &InfraredService::rx_noop},
     };
     for(const auto& [name, method] : handlers) {
         auto registered = dispatcher.register_handler(name, [this, method](ApiInvocation& invocation) {
@@ -238,6 +251,73 @@ Result<void> InfraredService::rx_noop(ApiInvocation& invocation) {
 }
 
 Result<void> InfraredService::return_zero(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> InfraredService::worker_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<WorkerState>()));
+    return Result<void>::success();
+}
+
+Result<void> InfraredService::worker_free(ApiInvocation& invocation) {
+    const auto handle = invocation.arg32(0);
+    handles_->remove(handle.has_value() ? handle.value() : 0);
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> InfraredService::worker_rx_start(ApiInvocation& invocation) {
+    const auto handle = invocation.arg32(0);
+    auto worker = handles_->get<WorkerState>(handle.has_value() ? handle.value() : 0);
+    if(worker) worker->rx_running = true;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> InfraredService::worker_rx_stop(ApiInvocation& invocation) {
+    const auto handle = invocation.arg32(0);
+    auto worker = handles_->get<WorkerState>(handle.has_value() ? handle.value() : 0);
+    if(worker) worker->rx_running = false;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> InfraredService::worker_tx_start(ApiInvocation& invocation) {
+    // Firmware tx pulls signals through the get-signal callback and pumps
+    // them into the hal async tx. The empty backend accepts the
+    // transmission into air that is not there — ui flows stay truthful,
+    // nothing radiates.
+    const auto handle = invocation.arg32(0);
+    auto worker = handles_->get<WorkerState>(handle.has_value() ? handle.value() : 0);
+    if(worker) worker->tx_running = true;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> InfraredService::worker_tx_stop(ApiInvocation& invocation) {
+    const auto handle = invocation.arg32(0);
+    auto worker = handles_->get<WorkerState>(handle.has_value() ? handle.value() : 0);
+    if(worker) worker->tx_running = false;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> InfraredService::worker_rx_set_received_signal_callback(ApiInvocation& invocation) {
+    const auto handle = invocation.arg32(0);
+    auto worker = handles_->get<WorkerState>(handle.has_value() ? handle.value() : 0);
+    if(worker) {
+        const auto cb = invocation.arg32(1);
+        const auto ctx = invocation.arg32(2);
+        worker->rx_callback = cb.has_value() ? cb.value() : 0;
+        worker->rx_context = ctx.has_value() ? ctx.value() : 0;
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> InfraredService::worker_rx_enable_flag(ApiInvocation& invocation) {
+    // decoding/blink enable flags: stored but inert — no reception ever happens.
     invocation.set_result_u32(0);
     return Result<void>::success();
 }

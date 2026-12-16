@@ -3,6 +3,7 @@
 #include <bit>
 #include <narval/api/api_dispatcher.h>
 #include <narval/memory/segmented_guest_memory.h>
+#include <narval/memory/handle_table.h>
 #include <narval/runtime/guest_invoker.h>
 #include <narval/runtime/guest_work_queue.h>
 #include <narval/services/infrared_service.h>
@@ -42,6 +43,7 @@ public:
 
 struct Fixture {
     narval::SegmentedGuestMemory memory;
+    narval::HandleTable handles;
     narval::GuestWorkQueue work_queue;
     narval::ApiDispatcher dispatcher;
     narval::ApiImportPlacement placement;
@@ -75,7 +77,7 @@ TEST(InfraredServiceTest, PumpAccumulatesCallbackPairsUntilLastDone) {
     Fixture f;
     auto heap = narval::GuestHeap::create(f.memory, narval::GuestPtr{0x20000000}, 64 * 1024);
     ASSERT_TRUE(heap.has_value());
-    narval::InfraredService service{f.work_queue, heap.value()};
+    narval::InfraredService service{f.work_queue, heap.value(), f.handles};
     ASSERT_TRUE(service.register_handlers(f.dispatcher).has_value());
 
     FakeInvoker invoker;
@@ -106,7 +108,7 @@ TEST(InfraredServiceTest, PumpStopsWithoutCallback) {
     Fixture f;
     auto heap = narval::GuestHeap::create(f.memory, narval::GuestPtr{0x20000000}, 64 * 1024);
     ASSERT_TRUE(heap.has_value());
-    narval::InfraredService service{f.work_queue, heap.value()};
+    narval::InfraredService service{f.work_queue, heap.value(), f.handles};
     ASSERT_TRUE(service.register_handlers(f.dispatcher).has_value());
 
     f.invoke("furi_hal_infrared_async_tx_start", {38000});
@@ -117,7 +119,7 @@ TEST(InfraredServiceTest, SendRawExtReadsGuestTimingsDirectly) {
     Fixture f;
     auto heap = narval::GuestHeap::create(f.memory, narval::GuestPtr{0x20000000}, 64 * 1024);
     ASSERT_TRUE(heap.has_value());
-    narval::InfraredService service{f.work_queue, heap.value()};
+    narval::InfraredService service{f.work_queue, heap.value(), f.handles};
     ASSERT_TRUE(service.register_handlers(f.dispatcher).has_value());
 
     for(std::uint32_t i = 0; i < 3; ++i) {
@@ -140,7 +142,7 @@ TEST(InfraredServiceTest, IsBusyReturnsFalseAfterSynchronousCompletion) {
     Fixture f;
     auto heap = narval::GuestHeap::create(f.memory, narval::GuestPtr{0x20000000}, 64 * 1024);
     ASSERT_TRUE(heap.has_value());
-    narval::InfraredService service{f.work_queue, heap.value()};
+    narval::InfraredService service{f.work_queue, heap.value(), f.handles};
     ASSERT_TRUE(service.register_handlers(f.dispatcher).has_value());
 
     narval::ApiInvocation invocation(f.placement, f.cpu, f.memory);

@@ -8,6 +8,7 @@
 #include <narval/api/api_dispatcher.h>
 #include <narval/domain/error.h>
 #include <narval/memory/guest_heap.h>
+#include <narval/memory/handle_table.h>
 
 namespace narval {
 
@@ -37,7 +38,7 @@ struct IrTransmission {
 // never fire, because no android hardware exposes ir reception.
 class InfraredService {
 public:
-    InfraredService(GuestWorkQueue& work_queue, GuestHeap& heap);
+    InfraredService(GuestWorkQueue& work_queue, GuestHeap& heap, HandleTable& handles);
 
     Result<void> register_handlers(ApiDispatcher& dispatcher);
     void set_guest_invoker(GuestInvoker* invoker) { invoker_ = invoker; }
@@ -48,6 +49,26 @@ public:
     std::size_t transmissions_completed() const { return completed_; }
 
 private:
+    // Empty-backend worker object: lifecycle is real, received-signal
+    // callbacks simply never fire because no ir receiver exists.
+    struct WorkerState {
+        bool rx_running = false;
+        bool tx_running = false;
+        std::uint32_t rx_callback = 0;
+        std::uint32_t rx_context = 0;
+        bool decode_enabled = false;
+        bool blink_enabled = false;
+    };
+
+    Result<void> worker_alloc(ApiInvocation& invocation);
+    Result<void> worker_free(ApiInvocation& invocation);
+    Result<void> worker_rx_start(ApiInvocation& invocation);
+    Result<void> worker_rx_stop(ApiInvocation& invocation);
+    Result<void> worker_tx_start(ApiInvocation& invocation);
+    Result<void> worker_tx_stop(ApiInvocation& invocation);
+    Result<void> worker_rx_set_received_signal_callback(ApiInvocation& invocation);
+    Result<void> worker_rx_enable_flag(ApiInvocation& invocation);
+
     Result<void> tx_set_data_callback(ApiInvocation& invocation);
     Result<void> tx_set_sent_callback(ApiInvocation& invocation);
     Result<void> tx_start(ApiInvocation& invocation);
@@ -65,6 +86,7 @@ private:
 
     GuestWorkQueue* work_queue_ = nullptr;
     GuestHeap* heap_ = nullptr;
+    HandleTable* handles_ = nullptr;
     GuestPtr scratch_duration_{0};
     GuestPtr scratch_level_{0};
     GuestInvoker* invoker_ = nullptr;

@@ -10,6 +10,7 @@
 #include <narval/services/infrared_service.h>
 #include <narval/services/bt_service.h>
 #include <narval/services/subghz_service.h>
+#include <narval/services/lfrfid_service.h>
 #include <narval/services/nfc_service.h>
 #include <narval/services/libc_service.h>
 #include <narval/services/notification_service.h>
@@ -56,6 +57,13 @@ void register_runtime_variable_symbols(ApiCatalog& catalog) {
             "gpio_button_back"}) {
         register_variable(catalog, gpio_name, 8);
     }
+
+    // lfrfid_protocols: array of 26 ProtocolBase pointers — content
+    // materialized by LfrRfidService::populate_variables at load.
+    register_variable(catalog, "lfrfid_protocols", 26 * 4);
+    // subghz_protocol_registry: backing only needs to exist — the registry
+    // query api answers host-side.
+    register_variable(catalog, "subghz_protocol_registry", 16);
 
     for(const char* pin_name : {
             "gpio_ext_pc3",
@@ -188,7 +196,7 @@ Result<ApiCatalog> build_runtime_catalog() {
     registered = notification.register_handlers(dispatcher);
     if(!registered) return Result<ApiCatalog>::failure(registered.error());
 
-    InfraredService infrared{work_queue, heap};
+    InfraredService infrared{work_queue, heap, handles};
     registered = infrared.register_handlers(dispatcher);
     if(!registered) return Result<ApiCatalog>::failure(registered.error());
 
@@ -198,6 +206,10 @@ Result<ApiCatalog> build_runtime_catalog() {
 
     SubGhzService subghz{handles};
     registered = subghz.register_handlers(dispatcher);
+    if(!registered) return Result<ApiCatalog>::failure(registered.error());
+
+    LfrRfidService lfrfid{handles, heap};
+    registered = lfrfid.register_handlers(dispatcher);
     if(!registered) return Result<ApiCatalog>::failure(registered.error());
 
     VirtualFilesystem vfs{std::filesystem::temp_directory_path() / "narval-catalog-probe"};

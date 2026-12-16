@@ -30,6 +30,44 @@ Result<void> SubGhzService::register_handlers(ApiDispatcher& dispatcher) {
         {"subghz_devices_get_data_gpio", &SubGhzService::device_get_data_gpio},
         {"furi_hal_bus_enable", &SubGhzService::nop},
         {"furi_hal_bus_disable", &SubGhzService::nop},
+        {"subghz_environment_alloc", &SubGhzService::environment_alloc},
+        {"subghz_environment_free", &SubGhzService::object_free},
+        {"subghz_environment_set_protocol_registry", &SubGhzService::nop},
+        {"subghz_environment_load_keystore", &SubGhzService::return_true},
+        {"subghz_environment_set_keystore_file_name", &SubGhzService::nop},
+        {"subghz_environment_set_alutech_at_4n_rainbow_table_file_name", &SubGhzService::nop},
+        {"subghz_environment_set_came_atomo_rainbow_table_file_name", &SubGhzService::nop},
+        {"subghz_environment_set_nice_flor_s_rainbow_table_file_name", &SubGhzService::nop},
+        {"subghz_environment_get_protocol_name_registry", &SubGhzService::return_zero},
+        {"subghz_receiver_alloc_init", &SubGhzService::receiver_alloc_init},
+        {"subghz_receiver_free", &SubGhzService::object_free},
+        {"subghz_receiver_decode", &SubGhzService::receiver_decode},
+        {"subghz_receiver_reset", &SubGhzService::receiver_reset},
+        {"subghz_receiver_set_rx_callback", &SubGhzService::receiver_set_rx_callback},
+        {"subghz_receiver_set_filter", &SubGhzService::receiver_set_filter},
+        {"subghz_receiver_search_decoder_base_by_name", &SubGhzService::return_zero},
+        {"subghz_transmitter_alloc_init", &SubGhzService::transmitter_alloc_init},
+        {"subghz_transmitter_free", &SubGhzService::object_free},
+        {"subghz_transmitter_deserialize", &SubGhzService::transmitter_deserialize},
+        {"subghz_transmitter_yield", &SubGhzService::return_zero},
+        {"subghz_transmitter_stop", &SubGhzService::return_zero},
+        {"subghz_transmitter_get_protocol_instance", &SubGhzService::return_zero},
+        {"subghz_worker_alloc", &SubGhzService::worker_alloc},
+        {"subghz_worker_free", &SubGhzService::object_free},
+        {"subghz_worker_is_running", &SubGhzService::worker_is_running},
+        {"subghz_worker_start", &SubGhzService::worker_start},
+        {"subghz_worker_stop", &SubGhzService::worker_stop},
+        {"subghz_worker_set_overrun_callback", &SubGhzService::worker_set_overrun_callback},
+        {"subghz_worker_set_pair_callback", &SubGhzService::worker_set_pair_callback},
+        {"subghz_worker_set_context", &SubGhzService::worker_set_context},
+        {"subghz_worker_set_filter", &SubGhzService::worker_set_filter},
+        {"subghz_worker_rx_callback", &SubGhzService::nop},
+        {"subghz_protocol_registry_count", &SubGhzService::registry_count},
+        {"subghz_protocol_registry_get_by_index", &SubGhzService::return_zero},
+        {"subghz_protocol_registry_get_by_name", &SubGhzService::return_zero},
+        {"subghz_protocol_blocks_add_bit", &SubGhzService::blocks_add_bit},
+        {"subghz_protocol_blocks_reverse_key", &SubGhzService::blocks_reverse_key},
+        {"subghz_protocol_blocks_crc8", &SubGhzService::blocks_crc8},
     };
     for(const auto& [name, method] : handlers) {
         auto registered = dispatcher.register_handler(name, [this, method](ApiInvocation& invocation) {
@@ -166,6 +204,222 @@ Result<void> SubGhzService::devices_get_by_name(ApiInvocation& invocation) {
 
 Result<void> SubGhzService::devices_get_name(ApiInvocation& invocation) {
     invocation.set_result_u32(device_name_ptr_);
+    return Result<void>::success();
+}
+
+template<typename T>
+std::shared_ptr<T> SubGhzService::object_arg(ApiInvocation& invocation) {
+    return handles_->get<T>(invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0);
+}
+
+Result<void> SubGhzService::environment_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<EnvironmentState>()));
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::receiver_alloc_init(ApiInvocation& invocation) {
+    auto state = std::make_shared<ReceiverState>();
+    auto env = invocation.arg32(0);
+    state->environment = env.has_value() ? env.value() : 0;
+    invocation.set_result_u32(handles_->insert(std::move(state)));
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::receiver_decode(ApiInvocation& invocation) {
+    // Feeding levels into the decoder is meaningful work only when a real
+    // radio produced them; with empty air the protocol state machines
+    // simply never reach a match. Accepting the call silently is the
+    // correct empty-backend answer either way.
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::receiver_reset(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::receiver_set_rx_callback(ApiInvocation& invocation) {
+    auto receiver = object_arg<ReceiverState>(invocation);
+    if(receiver) {
+        auto cb = invocation.arg32(1);
+        auto ctx = invocation.arg32(2);
+        receiver->rx_callback = cb.has_value() ? cb.value() : 0;
+        receiver->rx_context = ctx.has_value() ? ctx.value() : 0;
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::receiver_set_filter(ApiInvocation& invocation) {
+    auto receiver = object_arg<ReceiverState>(invocation);
+    if(receiver) {
+        auto filter = invocation.arg32(1);
+        receiver->filter = filter.has_value() ? filter.value() : 0;
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::transmitter_alloc_init(ApiInvocation& invocation) {
+    auto state = std::make_shared<TransmitterState>();
+    auto env = invocation.arg32(0);
+    state->environment = env.has_value() ? env.value() : 0;
+    invocation.set_result_u32(handles_->insert(std::move(state)));
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::transmitter_deserialize(ApiInvocation& invocation) {
+    // The transmission is accepted; it radiates into air that is not there.
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::worker_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<WorkerState>()));
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::worker_is_running(ApiInvocation& invocation) {
+    auto worker = object_arg<WorkerState>(invocation);
+    invocation.set_result_u32(worker && worker->running ? 1 : 0);
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::worker_start(ApiInvocation& invocation) {
+    auto worker = object_arg<WorkerState>(invocation);
+    if(worker) worker->running = true;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::worker_stop(ApiInvocation& invocation) {
+    auto worker = object_arg<WorkerState>(invocation);
+    if(worker) worker->running = false;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::worker_set_overrun_callback(ApiInvocation& invocation) {
+    auto worker = object_arg<WorkerState>(invocation);
+    if(worker) {
+        auto cb = invocation.arg32(1);
+        worker->overrun_callback = cb.has_value() ? cb.value() : 0;
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::worker_set_pair_callback(ApiInvocation& invocation) {
+    auto worker = object_arg<WorkerState>(invocation);
+    if(worker) {
+        auto cb = invocation.arg32(1);
+        worker->pair_callback = cb.has_value() ? cb.value() : 0;
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::worker_set_context(ApiInvocation& invocation) {
+    auto worker = object_arg<WorkerState>(invocation);
+    if(worker) {
+        auto ctx = invocation.arg32(1);
+        worker->context = ctx.has_value() ? ctx.value() : 0;
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::worker_set_filter(ApiInvocation& invocation) {
+    auto worker = object_arg<WorkerState>(invocation);
+    if(worker) {
+        auto filter = invocation.arg32(1);
+        worker->filter = static_cast<std::uint16_t>(filter.has_value() ? filter.value() : 30);
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::blocks_add_bit(ApiInvocation& invocation) {
+    // SubGhzBlockDecoder { uint64 decode_data; uint32 decode_count_bit; ... }
+    // — firmware math.c semantics: shift in one bit, bump the count.
+    auto decoder_ptr = invocation.arg32(0);
+    auto bit = invocation.arg32(1);
+    if(decoder_ptr && decoder_ptr.value() != 0 && bit) {
+        auto data_bytes = invocation.memory().read(GuestPtr{decoder_ptr.value()}, 12);
+        if(data_bytes) {
+            auto rd32 = [&data_bytes](std::size_t off) {
+                std::uint32_t v = 0;
+                for(int i = 0; i < 4; ++i) {
+                    v |= static_cast<std::uint32_t>(data_bytes.value()[off + i]) << (8u * i);
+                }
+                return v;
+            };
+            std::uint64_t decode_data = static_cast<std::uint64_t>(rd32(0)) |
+                (static_cast<std::uint64_t>(rd32(4)) << 32u);
+            std::uint32_t count = rd32(8);
+            decode_data = (decode_data << 1u) | (bit.value() & 1u);
+            count += 1;
+            std::vector<std::byte> out(12, std::byte{0});
+            for(int i = 0; i < 4; ++i) {
+                out[i] = static_cast<std::byte>((decode_data >> (8u * i)) & 0xffu);
+                out[4 + i] = static_cast<std::byte>((decode_data >> (32u + 8u * i)) & 0xffu);
+                out[8 + i] = static_cast<std::byte>((count >> (8u * i)) & 0xffu);
+            }
+            (void)invocation.memory().write(GuestPtr{decoder_ptr.value()}, out);
+        }
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::blocks_reverse_key(ApiInvocation& invocation) {
+    // uint64 arg arrives in r0:r1 per AAPCS; bit_count in r2.
+    auto low = invocation.arg32(0);
+    auto high = invocation.arg32(1);
+    auto bit_count = invocation.arg32(2);
+    std::uint64_t key = (low.has_value() ? low.value() : 0u) |
+        (static_cast<std::uint64_t>(high.has_value() ? high.value() : 0u) << 32u);
+    const std::uint32_t bits = bit_count.has_value() ? bit_count.value() : 0;
+    std::uint64_t reversed = 0;
+    for(std::uint32_t i = 0; i < bits && i < 64; ++i) {
+        reversed = (reversed << 1u) | ((key >> i) & 1u);
+    }
+    invocation.set_result_u64(reversed);
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::blocks_crc8(ApiInvocation& invocation) {
+    auto message_ptr = invocation.arg32(0);
+    auto size = invocation.arg32(1);
+    auto polynomial = invocation.arg32(2);
+    auto init = invocation.arg32(3);
+    std::uint8_t remainder = static_cast<std::uint8_t>(init.has_value() ? init.value() : 0);
+    if(message_ptr && message_ptr.value() != 0 && size) {
+        auto bytes = invocation.memory().read(GuestPtr{message_ptr.value()}, size.value());
+        if(bytes) {
+            for(std::size_t byte = 0; byte < bytes.value().size(); ++byte) {
+                remainder ^= static_cast<std::uint8_t>(bytes.value()[byte]);
+                for(int bit = 0; bit < 8; ++bit) {
+                    if(remainder & 0x80u) {
+                        remainder = static_cast<std::uint8_t>((remainder << 1u) ^
+                            (polynomial.has_value() ? polynomial.value() : 0));
+                    } else {
+                        remainder = static_cast<std::uint8_t>(remainder << 1u);
+                    }
+                }
+            }
+        }
+    }
+    invocation.set_result_u32(remainder);
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::registry_count(ApiInvocation& invocation) {
+    // Empty registry: no protocol decoders are materialized. Apps iterating
+    // zero entries simply show empty protocol lists, which is the honest
+    // empty-backend answer — no protocol decode ever happens on empty air.
+    invocation.set_result_u32(0);
     return Result<void>::success();
 }
 

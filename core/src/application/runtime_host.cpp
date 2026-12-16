@@ -10,6 +10,7 @@
 #include <narval/services/input_hardware_service.h>
 #include <narval/services/libc_service.h>
 #include <narval/services/infrared_service.h>
+#include <narval/services/lfrfid_service.h>
 #include <narval/services/bt_service.h>
 #include <narval/services/subghz_service.h>
 #include <narval/services/nfc_service.h>
@@ -55,6 +56,7 @@ struct RuntimeHost::Impl {
     std::unique_ptr<GuiService> gui;
     std::unique_ptr<NotificationService> notification;
     std::unique_ptr<InfraredService> infrared;
+    std::unique_ptr<LfrRfidService> lfrfid;
     std::unique_ptr<NfcService> nfc;
     std::unique_ptr<BtService> bt;
     std::unique_ptr<SubGhzService> subghz;
@@ -245,13 +247,18 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
 
     impl_->notification = std::make_unique<NotificationService>();
     impl_->notification->set_time_ms(impl_->time_ms);
-    impl_->infrared = std::make_unique<InfraredService>(impl_->work_queue, impl_->session->heap());
+    impl_->infrared = std::make_unique<InfraredService>(impl_->work_queue, impl_->session->heap(), impl_->handles);
     auto infrared_registered = impl_->infrared->register_handlers(impl_->dispatcher);
     if(!infrared_registered) return infrared_registered;
 
     impl_->nfc = std::make_unique<NfcService>(impl_->handles, impl_->session->heap(), *impl_->vfs, impl_->work_queue);
     auto nfc_registered = impl_->nfc->register_handlers(impl_->dispatcher);
     if(!nfc_registered) return nfc_registered;
+
+    impl_->lfrfid = std::make_unique<LfrRfidService>(impl_->handles, impl_->session->heap());
+    impl_->lfrfid->set_vfs(impl_->vfs.get());
+    auto lfrfid_registered = impl_->lfrfid->register_handlers(impl_->dispatcher);
+    if(!lfrfid_registered) return lfrfid_registered;
 
     impl_->bt = std::make_unique<BtService>(impl_->handles);
     auto bt_registered = impl_->bt->register_handlers(impl_->dispatcher);
@@ -376,6 +383,11 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
         impl_->engine->memory(),
         impl_->session->heap());
     if(!notifications_populated) return notifications_populated;
+
+    auto lfrfid_populated = impl_->lfrfid->populate_variables(
+        impl_->session->image(),
+        impl_->engine->memory());
+    if(!lfrfid_populated) return lfrfid_populated;
 
     return Result<void>::success();
 #else

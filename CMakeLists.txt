@@ -80,6 +80,7 @@ add_library(narval_core
     core/src/services/infrared_service.cpp
     core/src/services/bt_service.cpp
     core/src/services/subghz_service.cpp
+    core/src/services/lfrfid_service.cpp
     core/src/services/nfc_service.cpp
     core/src/services/service_registry.cpp
 )
@@ -125,6 +126,7 @@ if(BUILD_TESTING)
         tests/test_guest_heap.cpp
         tests/test_guest_memory.cpp
         tests/test_infrared_service.cpp
+        tests/test_lfrfid_service.cpp
         tests/test_notification_service.cpp
         tests/test_nfc_txrx.cpp
         tests/test_guest_printf.cpp
