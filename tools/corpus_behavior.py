@@ -63,13 +63,18 @@ def run_one(cli: str, fap: Path, slices: int, interactive: bool = False) -> dict
         else:
             status = "running"
         ink = ink_of(pbm)
-        if status == "running" and ink == 0:
-            status = "blank"
-
         hashes = {}
         for match in re.finditer(r"^fbhash: slice (\d+) hash=([0-9a-f]+)", out, re.M):
             hashes[int(match.group(1))] = match.group(2)
         distinct = len(set(hashes.values()))
+        # "blank" must mean nothing was ever drawn, not "the final frame is
+        # empty": apps whose content is transient (gameoflife seeds a field
+        # that Conway rules kill within one generation) produce several
+        # distinct frames and must not be misclassified as render-broken.
+        if status == "running" and ink == 0 and distinct <= 1:
+            status = "blank"
+
+
         reactions = 0
         if interactive and hashes:
             input_slices = sorted(
