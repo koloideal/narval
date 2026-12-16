@@ -215,6 +215,7 @@ private:
     Result<void> string_size(ApiInvocation& invocation);
     Result<void> string_empty(ApiInvocation& invocation);
     Result<void> string_clear(ApiInvocation& invocation);
+    Result<void> string_search_str(ApiInvocation& invocation);
     Result<void> string_cmp(ApiInvocation& invocation);
     Result<void> string_cmp_str(ApiInvocation& invocation);
     Result<void> string_equal(ApiInvocation& invocation);
@@ -366,6 +367,7 @@ private:
     Result<void> bit_buffer_get_byte(ApiInvocation& invocation);
     Result<void> bit_buffer_append_byte(ApiInvocation& invocation);
     Result<void> log_set_level(ApiInvocation& invocation);
+    Result<void> datetime_validate_datetime(ApiInvocation& invocation);
     Result<void> datetime_to_timestamp(ApiInvocation& invocation);
     Result<void> datetime_timestamp_to_datetime(ApiInvocation& invocation);
     Result<void> locale_format_date(ApiInvocation& invocation);

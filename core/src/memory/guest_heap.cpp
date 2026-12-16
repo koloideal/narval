@@ -91,16 +91,22 @@ Result<void> GuestHeap::free(GuestPtr address) {
     if(it == blocks_.end()) {
         // Tolerate interior/unknown frees: firmware memmgr would corrupt, but
         // crashing the whole guest app on a sloppy free is worse than a leak.
+        // The scan covers free blocks too: coalescing absorbs a freed block's
+        // start into its neighbor, so a double-free otherwise resurfaces as
+        // "unknown pointer" after the merge.
         for(const auto& block : blocks_) {
             const std::uint32_t start = base_.value + block.offset;
-            if(!block.free && address.value > start && address.value < start + block.size) {
+            if(address.value > start && address.value < start + block.size) {
                 return Result<void>::success();
             }
         }
         return Result<void>::failure(heap_error(ErrorCode::InvalidArgument, "free of unknown or interior guest pointer"));
     }
     if(it->free) {
-        return Result<void>::failure(heap_error(ErrorCode::InvalidArgument, "double free of guest pointer"));
+        // Double free: vPortFree corrupts the free list silently on hardware
+        // and the app typically exits before the corruption matters, so the
+        // faithful emulation is a tolerated no-op, not a hard fault.
+        return Result<void>::success();
     }
     it->free = true;
     coalesce();

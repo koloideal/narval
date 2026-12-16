@@ -1,3 +1,4 @@
+#include <cstring>
 #include <narval/services/subghz_service.h>
 
 namespace narval {
@@ -27,6 +28,11 @@ Result<void> SubGhzService::register_handlers(ApiDispatcher& dispatcher) {
         {"subghz_devices_stop_async_rx", &SubGhzService::nop},
         {"subghz_devices_is_frequency_valid", &SubGhzService::return_true},
         {"subghz_devices_set_tx_pin", &SubGhzService::nop},
+        {"subghz_devices_set_rx", &SubGhzService::nop},
+        {"subghz_devices_set_tx", &SubGhzService::return_true},
+        {"subghz_devices_flush_rx", &SubGhzService::nop},
+        {"subghz_devices_is_async_complete_tx", &SubGhzService::return_true},
+        {"subghz_devices_get_rssi", &SubGhzService::devices_get_rssi},
         {"subghz_devices_get_data_gpio", &SubGhzService::device_get_data_gpio},
         {"furi_hal_bus_enable", &SubGhzService::nop},
         {"furi_hal_bus_disable", &SubGhzService::nop},
@@ -199,6 +205,16 @@ Result<void> SubGhzService::devices_get_by_name(ApiInvocation& invocation) {
         return Result<void>::success();
     }
     invocation.set_result_u32(materialize_fake_device(invocation));
+    return Result<void>::success();
+}
+
+Result<void> SubGhzService::devices_get_rssi(ApiInvocation& invocation) {
+    // Empty-air noise floor in dBm, returned as raw float bits in r0.
+    const float rssi = -110.0f;
+    std::uint32_t bits = 0;
+    static_assert(sizeof(bits) == sizeof(rssi));
+    std::memcpy(&bits, &rssi, sizeof(bits));
+    invocation.set_result_u32(bits);
     return Result<void>::success();
 }
 

@@ -65,20 +65,52 @@ void register_runtime_variable_symbols(ApiCatalog& catalog) {
     // query api answers host-side.
     register_variable(catalog, "subghz_protocol_registry", 16);
 
+    // Complete firmware-exported GpioPin variable set (targets/f7
+    // api_symbols.csv, all `const GpioPin` exports). Apps bit-bang through
+    // pin->port->BSRR inline — a missing backing faults deep inside the app
+    // instead of being absorbed by the MMIO window (usping crash).
     for(const char* pin_name : {
-            "gpio_ext_pc3",
-            "gpio_ext_pc1",
-            "gpio_ext_pc0",
-            "gpio_ext_pb13",
-            "gpio_ext_pb14",
-            "gpio_ext_pa7",
-            "gpio_ext_pa6",
+            "gpio_cc1101_g0",
+            "gpio_display_cs",
+            "gpio_display_di",
+            "gpio_display_rst_n",
             "gpio_ext_pa4",
-            "gpio_ext_pb3",
+            "gpio_ext_pa6",
+            "gpio_ext_pa7",
             "gpio_ext_pb2",
-            "gpio_ext_pb7",
-            "gpio_ext_pc5",
-            "gpio_ext_pc4"}) {
+            "gpio_ext_pb3",
+            "gpio_ext_pc0",
+            "gpio_ext_pc1",
+            "gpio_ext_pc3",
+            "gpio_i2c_power_scl",
+            "gpio_i2c_power_sda",
+            "gpio_ibutton",
+            "gpio_infrared_rx",
+            "gpio_infrared_tx",
+            "gpio_nfc_cs",
+            "gpio_nfc_irq_rfid_pull",
+            "gpio_periph_power",
+            "gpio_rfid_carrier",
+            "gpio_rfid_carrier_out",
+            "gpio_rfid_data_in",
+            "gpio_rf_sw_0",
+            "gpio_sdcard_cd",
+            "gpio_sdcard_cs",
+            "gpio_speaker",
+            "gpio_spi_d_miso",
+            "gpio_spi_d_mosi",
+            "gpio_spi_d_sck",
+            "gpio_spi_r_miso",
+            "gpio_spi_r_mosi",
+            "gpio_spi_r_sck",
+            "gpio_subghz_cs",
+            "gpio_swclk",
+            "gpio_swdio",
+            "gpio_usart_rx",
+            "gpio_usart_tx",
+            "gpio_usb_dm",
+            "gpio_usb_dp",
+            "gpio_vibro"}) {
         register_variable(catalog, pin_name, 8);
     }
 
@@ -133,6 +165,8 @@ void register_runtime_variable_symbols(ApiCatalog& catalog) {
         {"usb_hid", 128},
         {"usb_cdc", 128},
         {"usb_serial", 128},
+        {"usb_cdc_single", 128},
+        {"usb_cdc_dual", 128},
         {"usbd_devfs", 64},
         {"furi_hal_spi_preset_2edge_low_8m", 40},
         {"furi_hal_spi_preset_1edge_low_8m", 40},

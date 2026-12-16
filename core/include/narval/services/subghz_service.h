@@ -34,6 +34,7 @@ private:
     Result<void> object_alloc(ApiInvocation& invocation);
     Result<void> object_free(ApiInvocation& invocation);
     Result<void> devices_get_by_name(ApiInvocation& invocation);
+    Result<void> devices_get_rssi(ApiInvocation& invocation);
     Result<void> devices_get_name(ApiInvocation& invocation);
     Result<void> device_op_ok(ApiInvocation& invocation);
     Result<void> device_op_fail(ApiInvocation& invocation);

@@ -454,7 +454,8 @@ Result<void> PeripheralService::populate_variables(const LoadedFapImage& image, 
         } else if(name == "furi_hal_i2c_bus_external" || name == "furi_hal_i2c_bus_power") {
             if(placement.backing_size < 12) continue;
             (void)w32(at, name == "furi_hal_i2c_bus_power" ? i2c1 : i2c3);
-        } else if(name == "usb_hid" || name == "usb_cdc" || name == "usb_serial") {
+        } else if(name == "usb_hid" || name == "usb_cdc" || name == "usb_serial" ||
+                  name == "usb_cdc_single" || name == "usb_cdc_dual") {
             // Firmware exports these as FuriHalUsbInterface structs. Apps
             // clone them into their own interface and patch descriptor bytes
             // (dev_descr/cfg_descr/str_*_descr pointers at +0x10..+0x20), so
@@ -749,18 +750,30 @@ Result<void> PeripheralService::power_get_info(ApiInvocation& invocation) {
 }
 
 Result<void> PeripheralService::version_uid(ApiInvocation& invocation) {
-    auto out = arg(invocation, 0);
-    if(!out || out.value() == 0) {
-        invocation.set_result_u32(0);
-        return Result<void>::success();
+    // Firmware truth: returns `const uint8_t*` to the chip-unique 96-bit id —
+    // callers memcpy straight from the result, so it must be a real backing
+    // pointer, not an out-param write (dstar_hotspot null-deref crash).
+    if(version_uid_ptr_.value == 0) {
+        auto allocation = heap_->allocate(12, 4);
+        if(!allocation) {
+            invocation.set_result_u32(0);
+            return Result<void>::success();
+        }
+        version_uid_ptr_ = allocation.value();
+        // WB55 UID is 96 bits; a stable synthetic id is enough for display apps.
+        const std::array<std::byte, 12> uid{
+            std::byte{0x4E}, std::byte{0x41}, std::byte{0x52}, std::byte{0x56},
+            std::byte{0x41}, std::byte{0x4C}, std::byte{0x00}, std::byte{0x01},
+            std::byte{0x02}, std::byte{0x03}, std::byte{0x04}, std::byte{0x05}};
+        (void)invocation.memory().write(version_uid_ptr_, uid);
     }
-    // WB55 UID is 96 bits; a stable synthetic id is enough for display apps.
-    const std::array<std::byte, 12> uid{
-        std::byte{0x4E}, std::byte{0x41}, std::byte{0x52}, std::byte{0x56},
-        std::byte{0x41}, std::byte{0x4C}, std::byte{0x00}, std::byte{0x01},
-        std::byte{0x02}, std::byte{0x03}, std::byte{0x04}, std::byte{0x05}};
-    (void)invocation.memory().write(GuestPtr{out.value()}, uid);
-    invocation.set_result_u32(0);
+    invocation.set_result_u32(version_uid_ptr_.value);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::version_uid_size(ApiInvocation& invocation) {
+    // WB55 chip-unique id is 96 bits.
+    invocation.set_result_u32(12);
     return Result<void>::success();
 }
 
@@ -815,17 +828,30 @@ Result<void> PeripheralService::version_get_device_name(ApiInvocation& invocatio
 }
 
 Result<void> PeripheralService::cortex_timer_is_expired(ApiInvocation& invocation) {
-    // FuriHalCortexTimer { uint32_t start; uint32_t period; } in cycles.
-    auto timer_ptr = arg(invocation, 0);
-    if(!timer_ptr) {
+    // Firmware passes FuriHalCortexTimer {start, value} BY VALUE: start in
+    // r0, value in r1 per AAPCS. Expired when the cycle counter elapsed past
+    // the timeout window — wrap-safe unsigned compare exactly like firmware.
+    auto start = arg(invocation, 0);
+    auto period = arg(invocation, 1);
+    if(!start || !period) {
         return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "cortex timer args"));
     }
-    auto start = invocation.memory().read_u32(GuestPtr{timer_ptr.value()});
-    auto period = invocation.memory().read_u32(GuestPtr{timer_ptr.value() + 4});
     const std::uint32_t now = static_cast<std::uint32_t>(static_cast<std::uint64_t>(time_ms_) * 64000);
-    const bool expired = static_cast<std::int32_t>(now - (start ? start.value() : 0)) >=
-        static_cast<std::int32_t>(period ? period.value() : 0);
+    const bool expired = !((now - start.value()) < period.value());
     invocation.set_result_u32(expired ? 1 : 0);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::cortex_timer_get(ApiInvocation& invocation) {
+    // Returns the timer struct BY VALUE in r0:r1 — start cycle count low,
+    // timeout window high, matching the AAPCS small-struct convention.
+    auto timeout_us = arg(invocation, 0);
+    if(!timeout_us) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "cortex timer get args"));
+    }
+    const std::uint32_t now = static_cast<std::uint32_t>(static_cast<std::uint64_t>(time_ms_) * 64000);
+    const std::uint64_t value = static_cast<std::uint64_t>(timeout_us.value()) * 64u;
+    invocation.set_result_u64(now | (value << 32u));
     return Result<void>::success();
 }
 
@@ -868,6 +894,12 @@ Result<void> PeripheralService::resources_ext_pin_number(ApiInvocation& invocati
     unsigned number = 0;
     for(std::uint32_t m = mask.value(); m > 1; m >>= 1) ++number;
     invocation.set_result_u32(static_cast<std::uint32_t>(number));
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::cortex_instructions_per_microsecond(ApiInvocation& invocation) {
+    // SystemCoreClock / 1000000 on the STM32WB55 at full speed: 64 cycles.
+    invocation.set_result_u32(64);
     return Result<void>::success();
 }
 
@@ -1001,7 +1033,7 @@ Result<void> PeripheralService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_hal_version_get_ble_local_device_name_ptr", &PeripheralService::version_get_device_name},
         {"furi_hal_version_get_device_name_ptr", &PeripheralService::version_get_device_name},
         {"furi_hal_version_uid", &PeripheralService::version_uid},
-        {"furi_hal_version_uid_size", &PeripheralService::return_one},
+        {"furi_hal_version_uid_size", &PeripheralService::version_uid_size},
         {"furi_hal_version_get_hw_color", &PeripheralService::return_zero},
         {"furi_hal_version_get_hw_target", &PeripheralService::return_one},
         {"furi_hal_version_get_hw_version", &PeripheralService::return_one},
@@ -1018,7 +1050,9 @@ Result<void> PeripheralService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_hal_version_get_fcc_id", &PeripheralService::version_get_device_name},
         {"furi_hal_version_get_ic_id", &PeripheralService::version_get_device_name},
         {"furi_hal_version_get_srrc_id", &PeripheralService::version_get_device_name},
-        {"furi_hal_cortex_instructions_per_microsecond", &PeripheralService::power_float_result},
+        {"furi_hal_cortex_instructions_per_microsecond", &PeripheralService::cortex_instructions_per_microsecond},
+        {"furi_hal_cortex_timer_get", &PeripheralService::cortex_timer_get},
+        {"furi_hal_cortex_timer_wait", &PeripheralService::return_zero},
         {"furi_hal_cortex_timer_is_expired", &PeripheralService::cortex_timer_is_expired},
         {"furi_hal_cortex_delay_us", &PeripheralService::return_zero},
         {"furi_hal_region_is_frequency_allowed", &PeripheralService::return_one},

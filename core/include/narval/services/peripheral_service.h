@@ -85,10 +85,13 @@ private:
     Result<void> ll_tim_oc_init(ApiInvocation& invocation);
     Result<void> power_get_info(ApiInvocation& invocation);
     Result<void> version_uid(ApiInvocation& invocation);
+    Result<void> version_uid_size(ApiInvocation& invocation);
     Result<void> version_get_ble_mac(ApiInvocation& invocation);
     Result<void> ble_glue_get_c2_info(ApiInvocation& invocation);
     Result<void> version_get_device_name(ApiInvocation& invocation);
     Result<void> cortex_timer_is_expired(ApiInvocation& invocation);
+    Result<void> cortex_timer_get(ApiInvocation& invocation);
+    Result<void> cortex_instructions_per_microsecond(ApiInvocation& invocation);
     Result<void> serial_dma_rx(ApiInvocation& invocation);
     Result<void> cdc_receive(ApiInvocation& invocation);
     Result<void> hid_state(ApiInvocation& invocation);
@@ -112,6 +115,7 @@ private:
 
     HandleTable* handles_;
     GuestHeap* heap_;
+    GuestPtr version_uid_ptr_{0};
     GuestWorkQueue* work_queue_;
     std::uint32_t usbd_noop_thunk_ = 0;
 

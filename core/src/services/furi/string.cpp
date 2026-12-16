@@ -304,6 +304,30 @@ Result<void> FuriService::string_clear(ApiInvocation& invocation) {
     return write_string_object(arg(invocation, 0).value(), "", invocation.memory());
 }
 
+Result<void> FuriService::string_search_str(ApiInvocation& invocation) {
+    // Firmware: index of the first needle occurrence at or after start,
+    // FURI_STRING_FAILURE (SIZE_MAX) when absent or start is past the end.
+    auto haystack = read_string_object(arg(invocation, 0).value(), invocation.memory());
+    if(!haystack) return Result<void>::failure(haystack.error());
+    auto ptr = arg(invocation, 1);
+    if(!ptr) return Result<void>::failure(ptr.error());
+    auto start = arg(invocation, 2);
+    if(!start) return Result<void>::failure(start.error());
+    std::string needle;
+    if(ptr.value() != 0) {
+        auto read = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
+        if(!read) return Result<void>::failure(read.error());
+        needle = std::move(read.value());
+    }
+    std::uint32_t result = 0xffffffffu;
+    if(start.value() <= haystack.value().size() && !needle.empty()) {
+        const auto at = haystack.value().find(needle, start.value());
+        if(at != std::string::npos) result = static_cast<std::uint32_t>(at);
+    }
+    invocation.set_result_u32(result);
+    return Result<void>::success();
+}
+
 Result<void> FuriService::string_cmp(ApiInvocation& invocation) {
     auto lhs = read_string_object(arg(invocation, 0).value(), invocation.memory());
     if(!lhs) return Result<void>::failure(lhs.error());

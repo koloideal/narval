@@ -295,6 +295,33 @@ Result<void> FuriService::hal_random_fill_buf(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+Result<void> FuriService::datetime_validate_datetime(ApiInvocation& invocation) {
+    // lib/datetime/datetime.c truth: bounds-check every field, the struct
+    // layout matches datetime_to_timestamp (10 bytes, u16 year at +6).
+    auto ptr = arg(invocation, 0);
+    if(!ptr) return Result<void>::failure(ptr.error());
+    auto raw = invocation.memory().read(GuestPtr{ptr.value()}, 10);
+    if(!raw) return Result<void>::failure(raw.error());
+    const auto* b = raw.value().data();
+    const unsigned hour = static_cast<unsigned>(b[0]);
+    const unsigned minute = static_cast<unsigned>(b[1]);
+    const unsigned second = static_cast<unsigned>(b[2]);
+    const unsigned day = static_cast<unsigned>(b[3]);
+    const unsigned month = static_cast<unsigned>(b[4]);
+    const unsigned year = static_cast<unsigned>(b[6]) + static_cast<unsigned>(b[7]) * 256u;
+    const unsigned weekday = static_cast<unsigned>(b[8]);
+    bool invalid = false;
+    invalid |= second > 59;
+    invalid |= minute > 59;
+    invalid |= hour > 23;
+    invalid |= year < 2000 || year > 2099;
+    invalid |= month == 0 || month > 12;
+    invalid |= day == 0 || day > 31;
+    invalid |= weekday == 0 || weekday > 7;
+    invocation.set_result_u32(invalid ? 0u : 1u);
+    return Result<void>::success();
+}
+
 Result<void> FuriService::datetime_to_timestamp(ApiInvocation& invocation) {
     // DateTime (lib/datetime/datetime.h): u8 hour, u8 minute, u8 second,
     // u8 day, u8 month, u16 year at offset 6 (aligned), u8 weekday at 8 —
