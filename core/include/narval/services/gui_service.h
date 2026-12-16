@@ -65,7 +65,7 @@ public:
 
     // Post-pump continuation processing: inspects finished input/navigation
     // callback results and drives the navigation/exit state machine.
-    void process_callback_results();
+    void process_callback_results(GuestMemory& memory);
     // Pushes a redraw work item for the active dispatcher view when dirty.
     void pump_redraw(std::uint32_t current_tick = 0);
     // Wait completion for view_dispatcher_run: satisfies once the dispatcher
@@ -622,7 +622,9 @@ private:
     void draw_menu_host(MenuObject& menu);
     bool handle_menu_input_host(MenuObject& menu, InputKey key, InputType type);
     void dispatch_view_stack_draw(ViewStackObject& stack, bool composite = false);
-    bool handle_view_stack_key(ViewStackObject& stack, InputKey key, InputType type);
+    bool handle_view_stack_key(ViewStackObject& stack, std::uint32_t stack_handle,
+                               InputKey key, InputType type, GuestMemory& memory,
+                               std::int32_t start_index);
     void invoke_navigation();
     struct IconFrameInfo {
         std::uint32_t width = 0;
@@ -761,6 +763,13 @@ private:
         InputKey key;
         InputType type;
         std::uint32_t dispatcher_handle;
+        // View-stack propagation continuation: when the guest input callback
+        // at one stack level completes unconsumed, delivery resumes at
+        // resume_index and walks further down, mirroring the downward loop
+        // in firmware view_stack_input. stack_handle == 0 means no
+        // continuation.
+        std::uint32_t stack_handle = 0;
+        std::int32_t resume_index = -1;
     };
     std::map<CallbackResult*, InputResultMeta> input_result_meta_;
     std::map<CallbackResult*, std::uint32_t> navigation_result_meta_;

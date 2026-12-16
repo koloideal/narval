@@ -421,7 +421,7 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
     // Input/navigation callback results drive the view dispatcher state
     // machine before any wait satisfaction is evaluated.
     if(impl_->gui) {
-        impl_->gui->process_callback_results();
+        impl_->gui->process_callback_results(impl_->engine->memory());
     }
 
     // Cooperative thread scheduling: every started thread gets a bounded
@@ -498,7 +498,7 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
     // spend their whole lifetime blocked inside view_dispatcher_run, and an
     // early return here would starve view draw callbacks forever.
     if(impl_->gui) {
-        impl_->gui->process_callback_results();
+        impl_->gui->process_callback_results(impl_->engine->memory());
         impl_->gui->pump_redraw(impl_->time_ms);
     }
 

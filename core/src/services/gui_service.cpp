@@ -369,7 +369,7 @@ Result<bool> GuiService::handle_dispatcher_input(std::shared_ptr<ViewDispatcherO
             if(view && view->host_widget_kind == 14) {
                 auto stack = handles_->get<ViewStackObject>(view->host_widget_handle);
                 if(stack) {
-                    if(handle_view_stack_key(*stack, key, type)) {
+                    if(handle_view_stack_key(*stack, view->host_widget_handle, key, type, memory, -1)) {
                         dispatcher->redraw_pending = true;
                         return Result<bool>::success(true);
                     }
@@ -1016,7 +1016,7 @@ void GuiService::pump_redraw(std::uint32_t current_tick) {
     }
 }
 
-void GuiService::process_callback_results() {
+void GuiService::process_callback_results(GuestMemory& memory) {
     // Input consumed semantics: an unconsumed Back input falls through to the
     // navigation callback; anything else is dropped.
     for(auto it = pending_input_results_.begin(); it != pending_input_results_.end();) {
@@ -1028,7 +1028,9 @@ void GuiService::process_callback_results() {
         const auto meta_it = input_result_meta_.find(result.get());
         const bool consumed = result->r0 != 0;
         if(meta_it != input_result_meta_.end()) {
-            const auto [key, type, dispatcher_handle] = meta_it->second;
+            const InputKey key = meta_it->second.key;
+            const InputType type = meta_it->second.type;
+            const std::uint32_t dispatcher_handle = meta_it->second.dispatcher_handle;
             if(dispatcher_handle == 0 && view_holder_) {
                 // View-holder input result: unconsumed events re-arm the draw;
                 // an unconsumed Back fires the holder's back callback.
@@ -1048,6 +1050,22 @@ void GuiService::process_callback_results() {
             }
             auto dispatcher = resolve_dispatcher(dispatcher_handle);
             if(dispatcher) dispatcher->redraw_pending = true;
+            if(!consumed && meta_it->second.stack_handle != 0) {
+                // Firmware view_stack_input descent: the view did not consume
+                // the event, so offer it to the next view down the stack.
+                const std::uint32_t stack_handle = meta_it->second.stack_handle;
+                const std::int32_t resume_index = meta_it->second.resume_index;
+                auto stack = handles_->get<ViewStackObject>(stack_handle);
+                input_result_meta_.erase(meta_it);
+                it = pending_input_results_.erase(it);
+                if(stack && resume_index >= 0) {
+                    handle_view_stack_key(*stack, stack_handle, key, type, memory, resume_index);
+                } else if(stack && key == InputKey::Back &&
+                          (type == InputType::Short || type == InputType::Long)) {
+                    if(auto active = active_dispatcher()) emit_back_navigation(active);
+                }
+                continue;
+            }
             if(!consumed && dispatcher &&
                key == InputKey::Back &&
                (type == InputType::Short || type == InputType::Long)) {
@@ -1462,40 +1480,133 @@ void GuiService::dispatch_view_stack_draw(ViewStackObject& stack, bool composite
     if(auto dispatcher = active_dispatcher()) dispatcher->redraw_pending = false;
 }
 
-bool GuiService::handle_view_stack_key(ViewStackObject& stack, InputKey key, InputType type) {
+bool GuiService::handle_view_stack_key(ViewStackObject& stack, std::uint32_t stack_handle,
+                                       InputKey key, InputType type, GuestMemory& memory,
+                                       std::int32_t start_index) {
+    // Firmware view_stack_input: the event is offered to every view from the
+    // top of the stack downward and the first consumer stops the descent.
+    // Host-backed module views answer synchronously; a plain View queues its
+    // guest input callback and the descent resumes in
+    // process_callback_results once the consumed bit is known. There is no
+    // Back-pop logic in the firmware stack: an unconsumed Back short/long
+    // falls out of the bottom and becomes dispatcher navigation.
     if(stack.views.empty()) return false;
-    auto view = resolve_view(stack.views.back());
-    if(view && view->input_callback != 0) {
-        std::vector<std::byte> payload(8, std::byte{0});
-        const std::uint32_t sequence = input_sequence_++;
-        for(std::size_t i = 0; i < 4; ++i) {
-            payload[i] = static_cast<std::byte>((sequence >> (i * 8u)) & 0xffu);
-        }
-        payload[4] = static_cast<std::byte>(static_cast<std::uint32_t>(key) & 0xffu);
-        payload[5] = static_cast<std::byte>(static_cast<std::uint32_t>(type) & 0xffu);
+    if(start_index < 0) start_index = static_cast<std::int32_t>(stack.views.size()) - 1;
 
-        GuestWorkItem item;
-        item.function = GuestPtr{view->input_callback};
-        item.args = {GuestWorkItem::payload_arg_marker, view->context, 0, 0};
-        item.arg_count = 2;
-        item.stack_payload = std::move(payload);
-        item.debug_name = "view-stack-input";
-        item.result = std::make_shared<CallbackResult>();
-        item.args[2] = static_cast<std::uint32_t>(key);
-        item.args[3] = static_cast<std::uint32_t>(type);
-        input_result_meta_[item.result.get()] = {key, type, attached_dispatcher_};
-        pending_input_results_.push_back(item.result);
-        work_queue_->push(std::move(item));
-        return true;
-    }
-    // No input handler on the top view: Back pops the stack; an empty stack
-    // falls through to the dispatcher navigation path.
-    if(key == InputKey::Back && (type == InputType::Short || type == InputType::Long)) {
-        stack.views.pop_back();
-        if(stack.views.empty()) {
-            if(auto dispatcher = active_dispatcher()) emit_back_navigation(dispatcher);
+    for(std::int32_t i = start_index; i >= 0; --i) {
+        auto view = resolve_view(stack.views[static_cast<std::size_t>(i)]);
+        if(!view) continue;
+
+        if(view->host_widget_kind == 14) {
+            auto nested = handles_->get<ViewStackObject>(view->host_widget_handle);
+            if(nested &&
+               handle_view_stack_key(*nested, view->host_widget_handle, key, type, memory, -1)) {
+                return true;
+            }
+            continue;
         }
-        return true;
+
+        if(view->host_widget_kind != 0 && view->input_callback == 0) {
+            bool consumed = false;
+            bool known = true;
+            switch(view->host_widget_kind) {
+            case 1: {
+                auto submenu = handles_->get<SubmenuObject>(view->host_widget_handle);
+                if(submenu) consumed = handle_submenu_input_host(*submenu, key, type);
+                break;
+            }
+            case 2: {
+                auto widget = handles_->get<WidgetObject>(view->host_widget_handle);
+                if(widget) consumed = handle_widget_input_host(*widget, key, type);
+                break;
+            }
+            case 3: {
+                auto list = handles_->get<VariableItemListObject>(view->host_widget_handle);
+                if(list) consumed = handle_variable_item_list_input_host(*list, key, type);
+                break;
+            }
+            case 4: {
+                auto input = handles_->get<TextInputObject>(view->host_widget_handle);
+                if(input) consumed = handle_text_input_key(*input, key, type, memory);
+                break;
+            }
+            case 6: {
+                auto popup = handles_->get<PopupObject>(view->host_widget_handle);
+                if(popup) consumed = handle_popup_key(*popup);
+                break;
+            }
+            case 8: {
+                auto dialog = handles_->get<DialogExObject>(view->host_widget_handle);
+                if(dialog) consumed = handle_dialog_ex_key(*dialog, key);
+                break;
+            }
+            case 10: {
+                auto input = handles_->get<ByteInputObject>(view->host_widget_handle);
+                if(input) consumed = handle_byte_input_key(*input, key, type, memory);
+                break;
+            }
+            case 11: {
+                auto input = handles_->get<NumberInputObject>(view->host_widget_handle);
+                if(input) consumed = handle_number_input_key(*input, key, type);
+                break;
+            }
+            case 12: {
+                auto menu_obj = handles_->get<MenuObject>(view->host_widget_handle);
+                if(menu_obj) consumed = handle_menu_input_host(*menu_obj, key, type);
+                break;
+            }
+            case 15: {
+                auto menu_obj = handles_->get<ButtonMenuObject>(view->host_widget_handle);
+                if(menu_obj) consumed = handle_button_menu_key(*menu_obj, key, type);
+                break;
+            }
+            default:
+                known = false;
+                break;
+            }
+            (void)known;
+            if(consumed) return true;
+            continue;
+        }
+
+        if(view->input_callback != 0) {
+            std::vector<std::byte> payload(8, std::byte{0});
+            const std::uint32_t sequence = input_sequence_++;
+            for(std::size_t b = 0; b < 4; ++b) {
+                payload[b] = static_cast<std::byte>((sequence >> (b * 8u)) & 0xffu);
+            }
+            payload[4] = static_cast<std::byte>(static_cast<std::uint32_t>(key) & 0xffu);
+            payload[5] = static_cast<std::byte>(static_cast<std::uint32_t>(type) & 0xffu);
+
+            GuestWorkItem item;
+            item.function = GuestPtr{view->input_callback};
+            item.args = {GuestWorkItem::payload_arg_marker, view->context, 0, 0};
+            item.arg_count = 2;
+            item.stack_payload = std::move(payload);
+            item.debug_name = "view-stack-input";
+            item.result = std::make_shared<CallbackResult>();
+            item.args[2] = static_cast<std::uint32_t>(key);
+            item.args[3] = static_cast<std::uint32_t>(type);
+            InputResultMeta meta;
+            meta.key = key;
+            meta.type = type;
+            meta.dispatcher_handle = attached_dispatcher_;
+            meta.stack_handle = stack_handle;
+            meta.resume_index = i - 1;
+            input_result_meta_[item.result.get()] = meta;
+            pending_input_results_.push_back(item.result);
+            work_queue_->push(std::move(item));
+            return true;
+        }
+    }
+
+    // Nobody in the stack consumed the event: a Back short/long bubbles out
+    // to dispatcher navigation, everything else is dropped.
+    if(key == InputKey::Back && (type == InputType::Short || type == InputType::Long)) {
+        if(auto dispatcher = active_dispatcher()) {
+            emit_back_navigation(dispatcher);
+            return true;
+        }
     }
     return false;
 }

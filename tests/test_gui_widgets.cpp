@@ -535,3 +535,81 @@ TEST(TextInputTest, ClearDefaultTextReplacesOnFirstKeystroke) {
     EXPECT_EQ(first.value(), static_cast<std::uint8_t>('Q'));
     EXPECT_EQ(second.value(), 0);
 }
+
+namespace {
+
+// Builds a dispatcher whose single view is a view stack wrapping the given
+// child views (bottom-to-top order). Returns the stack handle.
+std::uint32_t make_view_stack_dispatcher(Fixture& f, std::initializer_list<std::uint32_t> child_views) {
+    const std::uint32_t stack = f.call_result("view_stack_alloc", {});
+    EXPECT_NE(stack, 0u);
+    for(std::uint32_t child : child_views) {
+        EXPECT_TRUE(f.call("view_stack_add_view", {stack, child}).has_value());
+    }
+    const std::uint32_t stack_view = f.call_result("view_stack_get_view", {stack});
+    EXPECT_NE(stack_view, 0u);
+    const std::uint32_t dispatcher = f.call_result("view_dispatcher_alloc", {});
+    EXPECT_TRUE(f.call("view_dispatcher_attach_to_gui", {dispatcher, 0, 0}).has_value());
+    EXPECT_TRUE(f.call("view_dispatcher_set_navigation_event_callback", {dispatcher, 0x1000bbbb}).has_value());
+    EXPECT_TRUE(f.call("view_dispatcher_add_view", {dispatcher, 1, stack_view}).has_value());
+    EXPECT_TRUE(f.call("view_dispatcher_switch_to_view", {dispatcher, 1}).has_value());
+    return stack;
+}
+
+std::uint32_t make_submenu_with_items(Fixture& f, int count) {
+    const std::uint32_t submenu = f.call_result("submenu_alloc", {});
+    EXPECT_NE(submenu, 0u);
+    for(int i = 0; i < count; ++i) {
+        const std::uint32_t label_ptr = 0x20020000 + static_cast<std::uint32_t>(i) * 8;
+        EXPECT_TRUE(f.write_byte(narval::GuestPtr{label_ptr}, static_cast<std::uint8_t>('A' + i)));
+        EXPECT_TRUE(f.write_byte(narval::GuestPtr{label_ptr + 1}, 0));
+        // add_item(submenu, label, index, callback, context)
+        EXPECT_TRUE(f.call("submenu_add_item",
+            {submenu, label_ptr, static_cast<std::uint32_t>(i), 0x10004000, 0x55}).has_value());
+    }
+    return submenu;
+}
+
+} // namespace
+
+TEST(ViewStackInputTest, DescendsPastViewWithoutInputCallbackToSubmenu) {
+    Fixture f;
+    const std::uint32_t submenu = make_submenu_with_items(f, 3);
+    const std::uint32_t submenu_view = f.call_result("submenu_get_view", {submenu});
+    ASSERT_NE(submenu_view, 0u);
+    // A plain View with no input callback sits on top of the submenu: in
+    // firmware the event descends through it to the first consumer below.
+    const std::uint32_t plain_view = f.call_result("view_alloc", {});
+    ASSERT_NE(plain_view, 0u);
+    make_view_stack_dispatcher(f, {submenu_view, plain_view});
+
+    auto& gui = *f.gui;
+    // Down moves the submenu selection 0 -> 1 even though the top view is
+    // input-transparent; Ok then fires the item callback with index 1.
+    ASSERT_TRUE(gui.inject_input(narval::InputKey::Down, narval::InputType::Short, f.memory).has_value());
+    gui.process_callback_results(f.memory);
+    ASSERT_TRUE(gui.inject_input(narval::InputKey::Ok, narval::InputType::Short, f.memory).has_value());
+    gui.process_callback_results(f.memory);
+    bool seen_index_one = false;
+    while(auto item = f.work_queue.pop()) {
+        if(item->debug_name == "submenu-select" && item->args[1] == 1) seen_index_one = true;
+    }
+    EXPECT_TRUE(seen_index_one) << "down input must reach the submenu below the input-less top view";
+}
+
+TEST(ViewStackInputTest, UnconsumedBackFallsOutToNavigation) {
+    Fixture f;
+    const std::uint32_t submenu = make_submenu_with_items(f, 2);
+    const std::uint32_t submenu_view = f.call_result("submenu_get_view", {submenu});
+    ASSERT_NE(submenu_view, 0u);
+    make_view_stack_dispatcher(f, {submenu_view});
+
+    auto& gui = *f.gui;
+    // Firmware truth: the submenu never consumes Back; the event falls out of
+    // the stack bottom and becomes dispatcher navigation — the stack itself
+    // has no pop logic.
+    ASSERT_TRUE(gui.inject_input(narval::InputKey::Back, narval::InputType::Short, f.memory).has_value());
+    gui.process_callback_results(f.memory);
+    EXPECT_TRUE(queue_has_work(f, "view-navigation"));
+}
+
