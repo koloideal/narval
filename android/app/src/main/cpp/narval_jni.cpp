@@ -255,7 +255,11 @@ JNIEXPORT jint JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeFrameIntoDi
     const jlong capacity = env->GetDirectBufferCapacity(direct_buffer);
     if(capacity < static_cast<jlong>(kLcdWidth * kLcdHeight * 4)) return -3;
 
-    std::lock_guard lock(entry->mutex);
+    // A guest NFC transceive can hold the runtime mutex for the whole card
+    // round-trip. Frame delivery degrades gracefully instead: skip this beat
+    // and let the next vsync pick up whatever state the pump has by then.
+    std::unique_lock lock(entry->mutex, std::try_to_lock);
+    if(!lock.owns_lock()) return 0;
     const auto& framebuffer = entry->host->framebuffer();
     const auto* raw = reinterpret_cast<const std::uint8_t*>(framebuffer.bytes().data());
     constexpr std::size_t packed_size = 1024;
