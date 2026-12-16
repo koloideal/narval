@@ -246,6 +246,9 @@ private:
     };
     struct TextBoxObjectT {
         std::string text;
+        // Firmware text_box input scrolls in line units (short/repeat up/down);
+        // back stays unconsumed so the dispatcher navigation layer owns it.
+        std::int32_t scroll_lines = 0;
     };
     struct DialogExObject {
         std::string header;

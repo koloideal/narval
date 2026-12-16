@@ -470,6 +470,27 @@ Result<bool> GuiService::handle_dispatcher_input(std::shared_ptr<ViewDispatcherO
                     return Result<bool>::success(true);
                 }
             }
+            if(view && view->host_widget_kind == 7) {
+                auto box = handles_->get<TextBoxObjectT>(view->host_widget_handle);
+                if(box) {
+                    // Firmware text_box input: up/down scroll one line on
+                    // short/repeat; everything else (including back) is
+                    // unconsumed. Back specifically must bubble into the
+                    // dispatcher navigation or the user is trapped.
+                    if(type == InputType::Short || type == InputType::Repeat) {
+                        const std::int32_t total_lines =
+                            static_cast<std::int32_t>((box->text.size() + 20) / 21);
+                        const std::int32_t max_scroll = total_lines > 6 ? total_lines - 6 : 0;
+                        if(key == InputKey::Down && box->scroll_lines < max_scroll) box->scroll_lines++;
+                        if(key == InputKey::Up && box->scroll_lines > 0) box->scroll_lines--;
+                    }
+                    dispatcher->redraw_pending = true;
+                    if(key == InputKey::Back && type == InputType::Short) {
+                        emit_back_navigation(dispatcher);
+                    }
+                    return Result<bool>::success(true);
+                }
+            }
             if(view && view->host_widget_kind == 6) {
                 auto popup = handles_->get<PopupObject>(view->host_widget_handle);
                 if(popup) {
@@ -1304,7 +1325,10 @@ Result<void> GuiService::text_box_reset(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
     auto box = handles_->get<TextBoxObjectT>(handle.value());
-    if(box) box->text.clear();
+    if(box) {
+        box->text.clear();
+        box->scroll_lines = 0;
+    }
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -1328,6 +1352,7 @@ Result<void> GuiService::text_box_set_text(ApiInvocation& invocation) {
     auto box = handles_->get<TextBoxObjectT>(handle.value());
     if(!box) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid text box"));
     box->text.clear();
+    box->scroll_lines = 0;
     if(ptr.value() != 0) {
         auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
         if(text) box->text = std::move(text.value());

@@ -783,13 +783,26 @@ void GuiService::draw_text_box_host(TextBoxObjectT& box) {
     canvas.color = 1;
     canvas.orientation = 0;
     std::string remaining = box.text;
+    // Scroll is line-quantized against the same fixed wrapping the renderer
+    // uses, so input and paint can never disagree about what is visible.
+    const std::size_t per_line = 21;
+    std::int32_t skip = box.scroll_lines;
     std::int32_t y = 2;
     while(!remaining.empty() && y < 62) {
-        const std::size_t per_line = 21;
         std::string line = remaining.substr(0, per_line);
         remaining = remaining.size() > per_line ? remaining.substr(per_line) : "";
+        if(skip > 0) {
+            skip--;
+            continue;
+        }
         draw_text(canvas, 2, y, line);
         y += 10;
+    }
+    // Scrollbar hint matching firmware: a right-edge track whenever the
+    // content is taller than the viewport.
+    const std::int32_t total_lines = static_cast<std::int32_t>((box.text.size() + per_line - 1) / per_line);
+    if(total_lines > 6) {
+        for(std::int32_t sy = 0; sy < 64; sy += 2) framebuffer_.set_pixel(127, sy, true);
     }
 }
 
