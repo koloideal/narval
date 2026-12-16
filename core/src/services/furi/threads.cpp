@@ -135,6 +135,18 @@ Result<void> FuriService::thread_flags_set(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+Result<void> FuriService::thread_flags_clear_current(ApiInvocation& invocation) {
+    // Firmware: xTaskNotifyAndQuery with zero set-bits on the current task —
+    // clears the mask bits passed in r0 and returns the pre-clear value.
+    auto mask = arg(invocation, 0);
+    auto object = shared_thread_flags_handle_ != 0
+        ? handles_->get<EventFlagObject>(shared_thread_flags_handle_) : nullptr;
+    const std::uint32_t before = object ? object->flags : 0;
+    if(object) object->flags &= ~(mask ? mask.value() : 0xffffffffu);
+    invocation.set_result_u32(before);
+    return Result<void>::success();
+}
+
 Result<void> FuriService::thread_flags_get(ApiInvocation& invocation) {
     auto object = shared_thread_flags_handle_ != 0
         ? handles_->get<EventFlagObject>(shared_thread_flags_handle_) : nullptr;

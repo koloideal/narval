@@ -22,6 +22,18 @@ namespace {
 FuriService::FuriService(HandleTable& handles, GuestHeap& heap, GuestWorkQueue& work_queue)
     : handles_(&handles), heap_(&heap), work_queue_(&work_queue) {}
 
+
+Result<void> FuriService::queue_reset(ApiInvocation& invocation) {
+    // Firmware xQueueReset: drain every pending message, capacity and message
+    // size unchanged; FuriStatusOk on success.
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto queue = handles_->get<MessageQueueObject>(handle.value());
+    if(queue) queue->messages.clear();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
 Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
     const std::pair<const char*, Result<void> (FuriService::*)(ApiInvocation&)> handlers[] = {
         {"furi_thread_set_priority", &FuriService::accept_noop},
@@ -39,6 +51,7 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_message_queue_alloc", &FuriService::queue_alloc},
         {"furi_message_queue_free", &FuriService::queue_free},
         {"furi_message_queue_put", &FuriService::queue_put},
+        {"furi_message_queue_reset", &FuriService::queue_reset},
         {"furi_message_queue_get", &FuriService::queue_get},
         {"furi_timer_alloc", &FuriService::timer_alloc},
         {"furi_timer_free", &FuriService::timer_free},
@@ -101,6 +114,7 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_thread_get_state", &FuriService::thread_get_state},
         {"furi_thread_flags_set", &FuriService::thread_flags_set},
         {"furi_thread_flags_get", &FuriService::thread_flags_get},
+        {"furi_thread_flags_clear", &FuriService::thread_flags_clear_current},
         {"furi_thread_yield", &FuriService::thread_yield},
         {"furi_ms_to_ticks", &FuriService::ms_to_ticks},
         {"furi_hal_rtc_get_datetime", &FuriService::rtc_get_datetime},

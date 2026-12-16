@@ -254,6 +254,8 @@ private:
     Result<void> queue_alloc(ApiInvocation& invocation);
     Result<void> queue_free(ApiInvocation& invocation);
     Result<void> queue_put(ApiInvocation& invocation);
+    Result<void> queue_reset(ApiInvocation& invocation);
+    Result<void> thread_flags_clear_current(ApiInvocation& invocation);
     Result<void> queue_get(ApiInvocation& invocation);
     Result<void> timer_alloc(ApiInvocation& invocation);
     Result<void> timer_free(ApiInvocation& invocation);

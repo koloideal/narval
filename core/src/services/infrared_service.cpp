@@ -34,6 +34,9 @@ Result<void> InfraredService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_hal_infrared_is_busy", &InfraredService::is_busy},
         {"furi_hal_infrared_detect_tx_output", &InfraredService::detect_tx_output},
         {"furi_hal_infrared_set_tx_output", &InfraredService::set_tx_output},
+        // Void one-shot message transmit: empty-air backend accepts and
+        // transmits nothing, same observable outcome as aiming at empty space.
+        {"infrared_send", &InfraredService::return_zero},
         {"infrared_send_raw", &InfraredService::send_raw},
         {"infrared_send_raw_ext", &InfraredService::send_raw_ext},
         {"furi_hal_infrared_async_rx_start", &InfraredService::rx_noop},
