@@ -716,10 +716,21 @@ loader-owned struct, гость читает напрямую — handle не п
    реализованы по firmware-истине (2025-12-16, ~190 usages в корпусе из 576):
    hex-клавиатура byte_input с byte strip/mini editor слоями, двухрядная
    number_input с sign/enter gating, text input с validator callbacks и
-   autohide. Известные нереализованные кластеры по убыванию impact: hardware
-   empty backends (subghz_devices/lfrfid/infrared workers — по политике 4.6
-   обязаны быть корректными пустыми backend'ами), bit_buffer/protocol_dict
-   (protocol apps), cli_registry.
+   autohide.
+4. Hardware worker backends — реализованы как correct empty backends
+   (2025-12-16, ~60 usages): subghz environment/receiver/transmitter/worker
+   объектные жизненные циклы + firmware-exact blocks math (reverse_key с
+   64-bit AAPCS возвратом, crc8, add_bit); infrared worker поверх hal tx
+   pipeline; lfrfid — глубокий кластер: protocol_dict реализован генерически
+   (host читает константные поля ProtocolBase прямо из guest memory, поэтому
+   работает любая firmware-образная таблица), lfrfid_protocols материализован
+   как imported variable — 26 guest-структур с константами, извлечёнными
+   verbatim из прошивки; key-файлы читаются/пишутся в настоящем FlipperFormat.
+   Известные shallow points empty-уровня: render_uid/render_data/
+   render_brief_data не форматируют (per-protocol vtable formatting);
+   subghz_protocol_registry отвечает count=0; decoder/encoder vtable-слоты
+   никогда не вызываются host'ом. Оставшиеся нереализованные кластеры:
+   bit_buffer продвинутые операции, ibutton protocols, rpc.
 
 ### 4.6 Hardware
 
