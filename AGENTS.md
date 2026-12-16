@@ -137,6 +137,11 @@ Loader pipeline
    free по указателю вне всех блоков остаётся ошибкой.
 10. Эмулятор не обязан воспроизводить точные адреса Flipper RAM. Важны ABI и layout, не физический
     адресный план оригинального MCU.
+12. `malloc` НЕ возвращает нули: firmware heap — переработанная SRAM с остатками прошлых
+    аллокаций. Девственно-нулевая куча молча меняет поведение приложений, читающих
+    неинициализированную память (gameoflife ключует посев поля на uninitialized byte и
+    без мусора не сеет никогда). Fill детерминированный 0xAA ради воспроизводимости
+    corpus-сканов; `calloc` зероит явно; внутренние аллокации runtime fill не трогают.
 11. Unicorn-backed memory работает page-granular. Поэтому executable/data regions, требующие разных
     permissions, должны выделяться с page-separated starts при использовании этого backend.
     Доступ (read/write/is_mapped) проверяется по **page-aligned границам** региона
@@ -702,10 +707,14 @@ loader-owned struct, гость читает напрямую — handle не п
 2. Lenient-режим стабит missing imports no-op'ами — возврат 0 там, где ждут
    handle, убивает приложение позже и глубже. Диагностика: сначала
    `narval info <fap> --json` и смотреть missing_symbols.
-3. Известные нереализованные кластеры по убыванию impact: byte_input/
-   number_input/text_input validator (input widgets, ~60 apps), hardware
-   empty backends (subghz_devices/nfc/bt — по политике 4.6 обязаны быть
-   корректными пустыми backend'ами), bit_buffer (protocol apps).
+3. Input widgets (byte_input/number_input/text_input + validators) —
+   реализованы по firmware-истине (2025-12-16, ~190 usages в корпусе из 576):
+   hex-клавиатура byte_input с byte strip/mini editor слоями, двухрядная
+   number_input с sign/enter gating, text input с validator callbacks и
+   autohide. Известные нереализованные кластеры по убыванию impact: hardware
+   empty backends (subghz_devices/lfrfid/infrared workers — по политике 4.6
+   обязаны быть корректными пустыми backend'ами), bit_buffer/protocol_dict
+   (protocol apps), cli_registry.
 
 ### 4.6 Hardware
 
@@ -784,6 +793,10 @@ input идут host-side в `GuiService` без guest callbacks. Правила:
   через resolve_*_handle (embedded-struct map), не сырой handles_->get.
 - Back-навигация единая: `emit_back_navigation(dispatcher)` — navigation callback через
   GuestWorkItem с CallbackResult, иначе `should_exit`.
+- Input widgets следуют firmware consumed-маршрутизации: хендлер возвращает consumed,
+  и только несъеденный short back всплывает в `emit_back_navigation`. Long/repeat back —
+  это backspace/clear внутри виджета, а не выход; ранняя модель «back всегда выходит»
+  делала backspace-семантику невыразимой.
 - `canvas_get_buffer` отдаёт guest-указатель на зеркало framebuffer в guest heap; `canvas_commit`
   синхронизирует guest→host→guest, поэтому raw-пиксельные записи гостя (Arduboy-порты) попадают
   в кадр.
