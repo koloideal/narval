@@ -41,6 +41,19 @@ private:
         std::size_t position = 0;
         std::uint32_t error = 0;
     };
+    // Toolbox DirWalk: recursive-or-flat enumeration snapshotted at open,
+    // matching firmware semantics closely enough for apps that enumerate
+    // saved data. The guest filter callback is stored but not invoked —
+    // synchronous guest calls from inside a host API are outside the current
+    // runtime model; filters are rare in practice.
+    struct DirWalkObject {
+        std::vector<std::pair<std::string, bool>> entries; // full guest path, is_directory
+        std::size_t position = 0;
+        bool recursive = true;
+        std::uint32_t filter_cb = 0;
+        std::uint32_t filter_ctx = 0;
+        std::uint32_t error = 0;
+    };
 
     Result<std::shared_ptr<FileObject>> file_from(ApiInvocation& invocation, std::size_t index = 0);
 
@@ -98,6 +111,14 @@ private:
     Result<void> flipper_format_delete_key(ApiInvocation& invocation);
     Result<void> flipper_format_string_alloc(ApiInvocation& invocation);
     Result<void> storage_return_ok(ApiInvocation& invocation);
+    Result<void> dir_walk_alloc(ApiInvocation& invocation);
+    Result<void> dir_walk_free(ApiInvocation& invocation);
+    Result<void> dir_walk_close(ApiInvocation& invocation);
+    Result<void> dir_walk_open(ApiInvocation& invocation);
+    Result<void> dir_walk_read(ApiInvocation& invocation);
+    Result<void> dir_walk_set_recursive(ApiInvocation& invocation);
+    Result<void> dir_walk_set_filter_cb(ApiInvocation& invocation);
+    Result<void> dir_walk_get_error(ApiInvocation& invocation);
 
     HandleTable* handles_;
     VirtualFilesystem* vfs_;

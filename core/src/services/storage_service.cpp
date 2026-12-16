@@ -70,6 +70,14 @@ Result<void> StorageService::register_handlers(ApiDispatcher& dispatcher) {
         {"storage_common_remove", &StorageService::common_remove},
         {"storage_common_rename", &StorageService::common_rename},
         {"storage_common_exists", &StorageService::common_exists},
+        {"dir_walk_alloc", &StorageService::dir_walk_alloc},
+        {"dir_walk_free", &StorageService::dir_walk_free},
+        {"dir_walk_close", &StorageService::dir_walk_close},
+        {"dir_walk_open", &StorageService::dir_walk_open},
+        {"dir_walk_read", &StorageService::dir_walk_read},
+        {"dir_walk_set_recursive", &StorageService::dir_walk_set_recursive},
+        {"dir_walk_set_filter_cb", &StorageService::dir_walk_set_filter_cb},
+        {"dir_walk_get_error", &StorageService::dir_walk_get_error},
         {"storage_common_copy", &StorageService::common_copy},
         {"storage_common_resolve_path_and_ensure_app_directory", &StorageService::common_resolve_app_directory},
         {"storage_common_migrate", &StorageService::storage_return_ok},
@@ -1562,6 +1570,150 @@ Result<void> StorageService::flipper_format_write_comment_cstr(ApiInvocation& in
     format->lines.push_back("# " + comment);
     format->dirty = true;
     invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+// ---- dir_walk --------------------------------------------------------------
+
+Result<void> StorageService::dir_walk_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<DirWalkObject>()));
+    return Result<void>::success();
+}
+
+Result<void> StorageService::dir_walk_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::dir_walk_close(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto walk = handles_->get<DirWalkObject>(handle.value());
+    if(walk) {
+        walk->entries.clear();
+        walk->position = 0;
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::dir_walk_open(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto path_ptr = arg(invocation, 1);
+    if(!handle || !path_ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "dir_walk_open args"));
+    auto walk = handles_->get<DirWalkObject>(handle.value());
+    if(!walk) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid dir walk"));
+    auto path = read_guest_cstring(invocation.memory(), GuestPtr{path_ptr.value()});
+    if(!path) return Result<void>::failure(path.error());
+
+    walk->entries.clear();
+    walk->position = 0;
+    walk->error = fse_ok;
+    auto resolved = vfs_->resolve(path.value());
+    const bool exists = resolved && std::filesystem::is_directory(resolved.value());
+    if(exists) {
+        std::error_code ec;
+        // Snapshot the enumeration at open: firmware walks live, but apps
+        // enumerate their own mostly-static data trees, so a consistent
+        // snapshot is the more faithful behavior for them.
+        std::function<void(const std::filesystem::path&, const std::string&)> collect =
+            [&](const std::filesystem::path& host_dir, const std::string& guest_dir) {
+                for(const auto& entry : std::filesystem::directory_iterator(host_dir, ec)) {
+                    if(ec) break;
+                    const std::string guest_path = guest_dir + "/" + entry.path().filename().string();
+                    const bool is_dir = entry.is_directory(ec);
+                    walk->entries.emplace_back(guest_path, is_dir);
+                    if(is_dir && walk->recursive) collect(entry.path(), guest_path);
+                }
+            };
+        collect(resolved.value(), path.value().empty() || path.value().back() == '/'
+            ? std::string(path.value()).substr(0, path.value().size() - (path.value().empty() ? 0 : 1))
+            : path.value());
+        if(ec) walk->error = fse_internal;
+    } else {
+        walk->error = fse_not_exist;
+    }
+    invocation.set_result_u32(exists ? 1u : 0u);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::dir_walk_read(ApiInvocation& invocation) {
+    // dir_walk_read(DirWalk*, FuriString* path_out, FileInfo* info_out)
+    //   -> 0 ok / 1 error / 2 last
+    auto handle = arg(invocation, 0);
+    auto string_handle = arg(invocation, 1);
+    auto info_ptr = arg(invocation, 2);
+    if(!handle || !string_handle || !info_ptr) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "dir_walk_read args"));
+    }
+    auto walk = handles_->get<DirWalkObject>(handle.value());
+    if(!walk) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid dir walk"));
+    if(walk->error != fse_ok && walk->entries.empty()) {
+        invocation.set_result_u32(1);
+        return Result<void>::success();
+    }
+    if(walk->position >= walk->entries.size()) {
+        invocation.set_result_u32(2);
+        return Result<void>::success();
+    }
+    const auto& [guest_path, is_dir] = walk->entries[walk->position++];
+    if(string_writer_) {
+        string_writer_(string_handle.value(), guest_path, invocation.memory());
+    }
+    if(info_ptr.value() != 0) {
+        // FileInfo: flags u8 @0 (bit0 directory), padding, size u64 @8.
+        std::vector<std::byte> raw(16, std::byte{0});
+        raw[0] = std::byte{static_cast<std::uint8_t>(is_dir ? 1 : 0)};
+        std::uint64_t size = 0;
+        if(!is_dir) {
+            auto resolved = vfs_->resolve(guest_path);
+            if(resolved) {
+                std::error_code ec;
+                size = std::filesystem::file_size(resolved.value(), ec);
+                if(ec) size = 0;
+            }
+        }
+        for(int i = 0; i < 8; ++i) {
+            raw[8 + i] = std::byte{static_cast<std::uint8_t>((size >> (i * 8)) & 0xff)};
+        }
+        invocation.memory().write(GuestPtr{info_ptr.value()}, raw);
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::dir_walk_set_recursive(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto recursive = arg(invocation, 1);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto walk = handles_->get<DirWalkObject>(handle.value());
+    if(walk && recursive) walk->recursive = recursive.value() != 0;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::dir_walk_set_filter_cb(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto cb = arg(invocation, 1);
+    auto ctx = arg(invocation, 2);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto walk = handles_->get<DirWalkObject>(handle.value());
+    if(walk) {
+        walk->filter_cb = cb ? cb.value() : 0;
+        walk->filter_ctx = ctx ? ctx.value() : 0;
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::dir_walk_get_error(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto walk = handles_->get<DirWalkObject>(handle.value());
+    invocation.set_result_u32(walk ? walk->error : fse_invalid_parameter);
     return Result<void>::success();
 }
 
