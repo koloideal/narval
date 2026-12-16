@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <cstdio>
 #include <limits>
 
 namespace narval {
@@ -94,13 +95,18 @@ Result<void> GuestHeap::free(GuestPtr address) {
         // The scan covers free blocks too: coalescing absorbs a freed block's
         // start into its neighbor, so a double-free otherwise resurfaces as
         // "unknown pointer" after the merge.
+        // Inclusive start: find_allocation only matches live blocks, so an
+        // exact-start hit here is always a free block — the canonical
+        // double-free shape.
         for(const auto& block : blocks_) {
             const std::uint32_t start = base_.value + block.offset;
-            if(address.value > start && address.value < start + block.size) {
+            if(address.value >= start && address.value < start + block.size) {
                 return Result<void>::success();
             }
         }
-        return Result<void>::failure(heap_error(ErrorCode::InvalidArgument, "free of unknown or interior guest pointer"));
+        char detail[96];
+        std::snprintf(detail, sizeof(detail), "free of unknown or interior guest pointer 0x%08x", address.value);
+        return Result<void>::failure(heap_error(ErrorCode::InvalidArgument, detail));
     }
     if(it->free) {
         // Double free: vPortFree corrupts the free list silently on hardware

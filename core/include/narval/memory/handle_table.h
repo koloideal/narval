@@ -29,6 +29,19 @@ public:
         return entries_.erase(handle) != 0;
     }
 
+    bool contains(std::uint32_t handle) const {
+        return entries_.find(handle) != entries_.end();
+    }
+
+    // Handles are issued monotonically and never reused, so every value in
+    // [1, next_) was a live object at some point — including ones already
+    // removed through their proper free api. Firmware represents these same
+    // objects as heap pointers and a stale libc-free there is a silently
+    // tolerated double-free, so the tombstone test is the faithful one.
+    bool was_issued(std::uint32_t handle) const {
+        return handle != 0 && handle < next_;
+    }
+
 
     template<typename T, typename Fn>
     void for_each(Fn&& callback) const {

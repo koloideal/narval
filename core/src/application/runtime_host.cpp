@@ -195,7 +195,7 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
     auto peripherals_registered = impl_->peripherals->register_handlers(impl_->dispatcher);
     if(!peripherals_registered) return peripherals_registered;
 
-    impl_->libc = std::make_unique<LibcService>(impl_->session->heap());
+    impl_->libc = std::make_unique<LibcService>(impl_->session->heap(), &impl_->handles);
     auto libc_registered = impl_->libc->register_handlers(impl_->dispatcher);
     if(!libc_registered) return libc_registered;
 

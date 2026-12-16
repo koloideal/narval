@@ -1,5 +1,6 @@
 #pragma once
 
+#include <narval/memory/handle_table.h>
 #include <cstdint>
 #include <narval/api/api_dispatcher.h>
 #include <narval/memory/guest_heap.h>
@@ -8,7 +9,7 @@ namespace narval {
 
 class LibcService {
 public:
-    explicit LibcService(GuestHeap& heap);
+    explicit LibcService(GuestHeap& heap, HandleTable* handles = nullptr);
 
     Result<void> register_handlers(ApiDispatcher& dispatcher);
 
@@ -70,6 +71,7 @@ private:
     Result<void> aeabi_d2f(ApiInvocation& invocation);
 
     GuestHeap* heap_;
+    HandleTable* handles_ = nullptr;
     std::uint32_t errno_cell_ = 0;
     std::uint32_t random_state_ = 0x6d2b79f5u;
 };

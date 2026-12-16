@@ -20,7 +20,7 @@ Result<std::uint32_t> required_arg(ApiInvocation& invocation, std::size_t index)
 
 } // namespace
 
-LibcService::LibcService(GuestHeap& heap) : heap_(&heap) {}
+LibcService::LibcService(GuestHeap& heap, HandleTable* handles) : heap_(&heap), handles_(handles) {}
 
 Result<void> LibcService::register_handlers(ApiDispatcher& dispatcher) {
     const std::pair<const char*, Result<void> (LibcService::*)(ApiInvocation&)> handlers[] = {
@@ -134,7 +134,18 @@ Result<void> LibcService::free(ApiInvocation& invocation) {
     auto ptr = required_arg(invocation, 0);
     if(!ptr) return Result<void>::failure(ptr.error());
     auto freed = heap_->free(GuestPtr{ptr.value()});
-    if(!freed) return freed;
+    if(!freed) {
+        // Firmware module objects (submenu/widget/...) are malloc'd heap
+        // structs; narval represents them as small-integer handles. Apps and
+        // helper libraries that libc-free such objects (the easy_flipper
+        // pattern) are valid on hardware — the memory just returns to the
+        // heap — so a live handle here is a tolerated no-op, not a fault.
+        if(handles_ != nullptr && handles_->was_issued(ptr.value())) {
+            invocation.set_result_u32(0);
+            return Result<void>::success();
+        }
+        return freed;
+    }
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
