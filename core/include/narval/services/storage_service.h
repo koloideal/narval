@@ -46,6 +46,15 @@ private:
     // saved data. The guest filter callback is stored but not invoked —
     // synchronous guest calls from inside a host API are outside the current
     // runtime model; filters are rare in practice.
+    // Toolbox keys dictionary: hex-encoded keys one per line, `#` comments
+    // skipped — the mfc/ibutton key files are exactly this format.
+    struct KeysDictObject {
+        std::string path;
+        std::size_t key_size = 0;
+        std::vector<std::vector<std::uint8_t>> keys;
+        std::size_t position = 0;
+        bool dirty = false;
+    };
     struct DirWalkObject {
         std::vector<std::pair<std::string, bool>> entries; // full guest path, is_directory
         std::size_t position = 0;
@@ -119,6 +128,16 @@ private:
     Result<void> dir_walk_set_recursive(ApiInvocation& invocation);
     Result<void> dir_walk_set_filter_cb(ApiInvocation& invocation);
     Result<void> dir_walk_get_error(ApiInvocation& invocation);
+    Result<void> stream_write_format(ApiInvocation& invocation);
+    Result<void> keys_dict_alloc(ApiInvocation& invocation);
+    Result<void> keys_dict_free(ApiInvocation& invocation);
+    Result<void> keys_dict_check_presence(ApiInvocation& invocation);
+    Result<void> keys_dict_add_key(ApiInvocation& invocation);
+    Result<void> keys_dict_delete_key(ApiInvocation& invocation);
+    Result<void> keys_dict_is_key_present(ApiInvocation& invocation);
+    Result<void> keys_dict_get_next_key(ApiInvocation& invocation);
+    Result<void> keys_dict_get_total_keys(ApiInvocation& invocation);
+    Result<void> keys_dict_rewind(ApiInvocation& invocation);
 
     HandleTable* handles_;
     VirtualFilesystem* vfs_;

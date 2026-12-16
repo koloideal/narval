@@ -1,9 +1,11 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <sstream>
 #include <fstream>
 #include <narval/services/storage_service.h>
+#include <narval/services/guest_printf.h>
 
 #include <narval/memory/guest_string.h>
 #include <narval/services/furi_service.h>
@@ -95,6 +97,16 @@ Result<void> StorageService::register_handlers(ApiDispatcher& dispatcher) {
         {"stream_read_line", &StorageService::stream_read_line},
         {"stream_rewind", &StorageService::stream_rewind},
         {"stream_write_char", &StorageService::stream_write_char},
+        {"stream_write_format", &StorageService::stream_write_format},
+        {"keys_dict_alloc", &StorageService::keys_dict_alloc},
+        {"keys_dict_free", &StorageService::keys_dict_free},
+        {"keys_dict_check_presence", &StorageService::keys_dict_check_presence},
+        {"keys_dict_add_key", &StorageService::keys_dict_add_key},
+        {"keys_dict_delete_key", &StorageService::keys_dict_delete_key},
+        {"keys_dict_is_key_present", &StorageService::keys_dict_is_key_present},
+        {"keys_dict_get_next_key", &StorageService::keys_dict_get_next_key},
+        {"keys_dict_get_total_keys", &StorageService::keys_dict_get_total_keys},
+        {"keys_dict_rewind", &StorageService::keys_dict_rewind},
         {"stream_write_cstring", &StorageService::stream_write_cstring},
         {"stream_copy", &StorageService::stream_copy},
         {"file_stream_alloc", &StorageService::file_stream_alloc},
@@ -1714,6 +1726,224 @@ Result<void> StorageService::dir_walk_get_error(ApiInvocation& invocation) {
     if(!handle) return Result<void>::failure(handle.error());
     auto walk = handles_->get<DirWalkObject>(handle.value());
     invocation.set_result_u32(walk ? walk->error : fse_invalid_parameter);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::stream_write_format(ApiInvocation& invocation) {
+    // stream_write_format(Stream*, format, ...) — printf-family variadic:
+    // format lives at arg1, variadic payload starts at arg2.
+    auto stream = stream_from(invocation);
+    if(!stream) return Result<void>::failure(stream.error());
+    auto format_ptr = invocation.arg32(1);
+    if(!format_ptr) return Result<void>::failure(format_ptr.error());
+    auto formatted = format_guest_printf(invocation, GuestPtr{format_ptr.value()}, 2);
+    if(!formatted) return Result<void>::failure(formatted.error());
+    auto* object = stream.value().get();
+    const std::string& text = formatted.value();
+    const std::size_t end = object->position + text.size();
+    if(end > object->buffer.size()) object->buffer.resize(end);
+    for(std::size_t i = 0; i < text.size(); ++i) {
+        object->buffer[object->position + i] = static_cast<std::byte>(text[i]);
+    }
+    object->position = end;
+    object->dirty = object->writable;
+    invocation.set_result_u32(static_cast<std::uint32_t>(text.size()));
+    return Result<void>::success();
+}
+
+// ---- keys_dict ---------------------------------------------------------------
+
+namespace {
+std::vector<std::uint8_t> keys_dict_parse_hex(const std::string& line) {
+    std::vector<std::uint8_t> out;
+    for(std::size_t i = 0; i + 1 < line.size(); i += 2) {
+        auto nibble = [](char c) -> int {
+            if(c >= '0' && c <= '9') return c - '0';
+            if(c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if(c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
+        };
+        const int hi = nibble(line[i]);
+        const int lo = nibble(line[i + 1]);
+        if(hi < 0 || lo < 0) return {};
+        out.push_back(static_cast<std::uint8_t>((hi << 4) | lo));
+    }
+    return out;
+}
+} // namespace
+
+Result<void> StorageService::keys_dict_alloc(ApiInvocation& invocation) {
+    // keys_dict_alloc(path, mode, key_size) — mode 0 open-existing, 1 open-always.
+    auto path_ptr = arg(invocation, 0);
+    auto mode = arg(invocation, 1);
+    auto key_size = arg(invocation, 2);
+    if(!path_ptr || !mode || !key_size) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "keys_dict_alloc args"));
+    }
+    auto path = read_guest_cstring(invocation.memory(), GuestPtr{path_ptr.value()});
+    if(!path) return Result<void>::failure(path.error());
+    auto object = std::make_shared<KeysDictObject>();
+    object->path = path.value();
+    object->key_size = key_size.value();
+    auto resolved = vfs_->resolve(path.value());
+    const bool exists = resolved && std::filesystem::exists(resolved.value());
+    if(exists) {
+        std::ifstream in(resolved.value());
+        std::string line;
+        while(std::getline(in, line)) {
+            while(!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+            if(line.empty() || line.front() == '#') continue;
+            auto key = keys_dict_parse_hex(line);
+            if(key.size() == object->key_size) object->keys.push_back(std::move(key));
+        }
+    } else if(mode.value() == 0) {
+        // Open-existing on a missing file: firmware fails the alloc.
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    invocation.set_result_u32(handles_->insert(object));
+    return Result<void>::success();
+}
+
+Result<void> StorageService::keys_dict_free(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto object = handles_->get<KeysDictObject>(handle.value());
+    if(object && object->dirty) {
+        if(auto resolved = vfs_->resolve(object->path)) {
+            if(auto parent = resolved.value().parent_path(); !parent.empty()) {
+                std::error_code ec;
+                std::filesystem::create_directories(parent, ec);
+            }
+            std::ofstream out(resolved.value(), std::ios::trunc);
+            static const char* digits = "0123456789ABCDEF";
+            for(const auto& key : object->keys) {
+                for(std::uint8_t byte : key) {
+                    out << digits[byte >> 4] << digits[byte & 0xf];
+                }
+                out << '\n';
+            }
+        }
+    }
+    handles_->remove(handle.value());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::keys_dict_check_presence(ApiInvocation& invocation) {
+    auto path_ptr = arg(invocation, 0);
+    if(!path_ptr) return Result<void>::failure(path_ptr.error());
+    auto path = read_guest_cstring(invocation.memory(), GuestPtr{path_ptr.value()});
+    if(!path) return Result<void>::failure(path.error());
+    auto resolved = vfs_->resolve(path.value());
+    invocation.set_result_u32(resolved && std::filesystem::exists(resolved.value()) ? 1u : 0u);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::keys_dict_add_key(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto key_ptr = arg(invocation, 1);
+    auto key_size = arg(invocation, 2);
+    if(!handle || !key_ptr || !key_size) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "keys_dict_add_key args"));
+    }
+    auto object = handles_->get<KeysDictObject>(handle.value());
+    if(!object) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid keys dict"));
+    auto bytes = invocation.memory().read(GuestPtr{key_ptr.value()}, key_size.value());
+    if(!bytes) return Result<void>::failure(bytes.error());
+    std::vector<std::uint8_t> key;
+    key.reserve(bytes.value().size());
+    for(std::byte b : bytes.value()) key.push_back(static_cast<std::uint8_t>(b));
+    bool added = false;
+    if(key.size() == object->key_size &&
+       std::find(object->keys.begin(), object->keys.end(), key) == object->keys.end()) {
+        object->keys.push_back(std::move(key));
+        object->dirty = true;
+        added = true;
+    }
+    invocation.set_result_u32(added ? 1u : 0u);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::keys_dict_delete_key(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto key_ptr = arg(invocation, 1);
+    auto key_size = arg(invocation, 2);
+    if(!handle || !key_ptr || !key_size) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "keys_dict_delete_key args"));
+    }
+    auto object = handles_->get<KeysDictObject>(handle.value());
+    if(!object) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid keys dict"));
+    auto bytes = invocation.memory().read(GuestPtr{key_ptr.value()}, key_size.value());
+    if(!bytes) return Result<void>::failure(bytes.error());
+    std::vector<std::uint8_t> key;
+    key.reserve(bytes.value().size());
+    for(std::byte b : bytes.value()) key.push_back(static_cast<std::uint8_t>(b));
+    auto it = std::find(object->keys.begin(), object->keys.end(), key);
+    const bool removed = it != object->keys.end();
+    if(removed) {
+        object->keys.erase(it);
+        object->dirty = true;
+    }
+    invocation.set_result_u32(removed ? 1u : 0u);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::keys_dict_is_key_present(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto key_ptr = arg(invocation, 1);
+    auto key_size = arg(invocation, 2);
+    if(!handle || !key_ptr || !key_size) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "keys_dict_present args"));
+    }
+    auto object = handles_->get<KeysDictObject>(handle.value());
+    if(!object) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid keys dict"));
+    auto bytes = invocation.memory().read(GuestPtr{key_ptr.value()}, key_size.value());
+    if(!bytes) return Result<void>::failure(bytes.error());
+    std::vector<std::uint8_t> key;
+    key.reserve(bytes.value().size());
+    for(std::byte b : bytes.value()) key.push_back(static_cast<std::uint8_t>(b));
+    invocation.set_result_u32(
+        std::find(object->keys.begin(), object->keys.end(), key) != object->keys.end() ? 1u : 0u);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::keys_dict_get_next_key(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto key_ptr = arg(invocation, 1);
+    auto key_size = arg(invocation, 2);
+    if(!handle || !key_ptr || !key_size) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "keys_dict_next args"));
+    }
+    auto object = handles_->get<KeysDictObject>(handle.value());
+    if(!object) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid keys dict"));
+    if(object->position >= object->keys.size() || key_size.value() != object->key_size) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const auto& key = object->keys[object->position++];
+    std::vector<std::byte> raw;
+    raw.reserve(key.size());
+    for(std::uint8_t b : key) raw.push_back(static_cast<std::byte>(b));
+    invocation.memory().write(GuestPtr{key_ptr.value()}, raw);
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::keys_dict_get_total_keys(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto object = handles_->get<KeysDictObject>(handle.value());
+    invocation.set_result_u32(object ? static_cast<std::uint32_t>(object->keys.size()) : 0u);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::keys_dict_rewind(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto object = handles_->get<KeysDictObject>(handle.value());
+    if(object) object->position = 0;
+    invocation.set_result_u32(object ? 1u : 0u);
     return Result<void>::success();
 }
 
