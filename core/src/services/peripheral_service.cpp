@@ -1277,6 +1277,19 @@ Result<void> PeripheralService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_hal_subghz_shutdown", &PeripheralService::return_zero},
         {"loader_is_locked", &PeripheralService::return_zero},
         {"loader_get_application_name", &PeripheralService::return_zero},
+        // Launcher surface: narval runs one app per session and cannot chain,
+        // but the firmware-success shape is what chaining apps expect before
+        // they exit themselves — accepting silently is the correct-empty
+        // backend, refusing would wedge apps into error paths for a flow the
+        // host shell (library screen) owns anyway.
+        {"loader_start", &PeripheralService::return_zero},
+        {"loader_enqueue_launch", &PeripheralService::return_zero},
+        {"loader_clear_launch_queue", &PeripheralService::return_zero},
+        {"loader_lock", &PeripheralService::return_one},
+        {"loader_show_menu", &PeripheralService::return_zero},
+        {"loader_signal", &PeripheralService::return_zero},
+        {"loader_get_application_launch_path", &PeripheralService::return_zero},
+        {"loader_get_pubsub", &PeripheralService::return_zero},
         {"furi_hal_usb_reinit", &PeripheralService::return_zero},
         {"furi_hal_usb_is_locked", &PeripheralService::return_zero},
         {"furi_hal_bt_is_active", &PeripheralService::return_zero},
