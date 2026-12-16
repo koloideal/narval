@@ -15,6 +15,7 @@
 #include <functional>
 #include <narval/runtime/guest_work_queue.h>
 #include <map>
+#include <deque>
 #include <vector>
 
 namespace narval {
@@ -67,7 +68,7 @@ public:
     // callback results and drives the navigation/exit state machine.
     void process_callback_results(GuestMemory& memory);
     // Pushes a redraw work item for the active dispatcher view when dirty.
-    void pump_redraw(std::uint32_t current_tick = 0);
+    void pump_redraw(std::uint32_t current_tick, GuestMemory& memory);
     // Wait completion for view_dispatcher_run: satisfies once the dispatcher
     // is asked to exit.
     std::optional<std::uint32_t> try_satisfy_wait(const WaitDescriptor& wait);
@@ -821,6 +822,12 @@ private:
     // clobber host-side canvas_* drawing.
     std::vector<std::byte> guest_fb_baseline_;
     std::uint32_t input_sequence_ = 0;
+    // Boot-time input buffer, modeling firmware's gui input_queue: key events
+    // arriving before any consumer attaches (dispatcher/viewport) are not
+    // dropped but queued, then replayed once routing exists. Bounded like the
+    // firmware queue.
+    std::deque<std::pair<InputKey, InputType>> pending_input_events_;
+    bool draining_input_ = false;
     std::uint32_t active_input_viewport_ = 0;
     // Synthetic-thunk addresses planted in materialized dispatcher ViewPorts.
     std::uint32_t dispatcher_draw_thunk_ = 0;

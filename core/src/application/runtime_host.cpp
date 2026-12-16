@@ -503,7 +503,7 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
     // early return here would starve view draw callbacks forever.
     if(impl_->gui) {
         impl_->gui->process_callback_results(impl_->engine->memory());
-        impl_->gui->pump_redraw(impl_->time_ms);
+        impl_->gui->pump_redraw(impl_->time_ms, impl_->engine->memory());
     }
 
     // Nfc card-driven orchestration shares the same constraint: poller

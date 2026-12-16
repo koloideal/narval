@@ -364,8 +364,17 @@ const MonoFramebuffer& GuiService::framebuffer() const {
 Result<bool> GuiService::handle_dispatcher_input(std::shared_ptr<ViewDispatcherObject> dispatcher,
                                                  InputKey key, InputType type, GuestMemory& memory) {
         auto view_it = dispatcher->views.find(dispatcher->current_view);
+        if(std::getenv("NARVAL_TRACE_INPUT") != nullptr) {
+            fprintf(stderr, "[input] dispatcher route current=%u found=%d nviews=%zu\n",
+                dispatcher->current_view, view_it != dispatcher->views.end() ? 1 : 0,
+                dispatcher->views.size());
+        }
         if(view_it != dispatcher->views.end()) {
             auto view = resolve_view(view_it->second);
+            if(std::getenv("NARVAL_TRACE_INPUT") != nullptr) {
+                fprintf(stderr, "[input] view kind=%d cb=%x\n",
+                    view ? view->host_widget_kind : -1, view ? view->input_callback : 0);
+            }
             if(view && view->host_widget_kind == 14) {
                 auto stack = handles_->get<ViewStackObject>(view->host_widget_handle);
                 if(stack) {
@@ -605,6 +614,11 @@ Result<bool> GuiService::handle_dispatcher_input(std::shared_ptr<ViewDispatcherO
 }
 
 Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory& memory) {
+    if(std::getenv("NARVAL_TRACE_INPUT") != nullptr) {
+        fprintf(stderr, "[input] inject key=%u type=%u dispatcher=%u attached_vp=%d\n",
+            static_cast<unsigned>(key), static_cast<unsigned>(type),
+            attached_dispatcher_, active_input_viewport_ != 0 ? 1 : 0);
+    }
     if(modal_dialog_message_ && !dialog_message_result_ && type == InputType::Short) {
         if(auto result = dialog_key_result(*modal_dialog_message_, key)) {
             dialog_message_result_ = *result;
@@ -672,6 +686,14 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory&
     }
     auto view_port = handles_->get<ViewPortObject>(active_input_viewport_);
     if(view_port == nullptr || view_port->input_callback == 0 || !view_port->enabled) {
+        // No consumer attached yet: firmware queues the event in the gui
+        // input queue regardless (gui_input_events_callback puts before any
+        // routing decision), so boot-time keypresses are replayed once a
+        // dispatcher/viewport attaches instead of vanishing.
+        if(!draining_input_ && pending_input_events_.size() < 8) {
+            pending_input_events_.emplace_back(key, type);
+            return Result<bool>::success(true);
+        }
         return Result<bool>::success(false);
     }
 
@@ -889,8 +911,20 @@ void GuiService::dispatch_current_view_draw(const std::shared_ptr<ViewDispatcher
     push_active_view_draw();
 }
 
-void GuiService::pump_redraw(std::uint32_t current_tick) {
+void GuiService::pump_redraw(std::uint32_t current_tick, GuestMemory& memory) {
     current_tick_ = current_tick;
+    if(!pending_input_events_.empty() && !draining_input_) {
+        draining_input_ = true;
+        std::deque<std::pair<InputKey, InputType>> remaining;
+        while(!pending_input_events_.empty()) {
+            auto [key, type] = pending_input_events_.front();
+            pending_input_events_.pop_front();
+            auto consumed = inject_input(key, type, memory);
+            if(!consumed || !consumed.value()) remaining.emplace_back(key, type);
+        }
+        pending_input_events_ = std::move(remaining);
+        draining_input_ = false;
+    }
     auto dispatcher = active_dispatcher();
     if(view_holder_ && view_holder_->attached && (!dispatcher || !dispatcher->running) &&
        !modal_file_browser_ && !modal_dialog_message_ && work_queue_->empty()) {
@@ -1002,7 +1036,20 @@ void GuiService::pump_redraw(std::uint32_t current_tick) {
             dispatcher->redraw_pending ? 1 : 0, work_queue_->size(), dispatcher->current_view);
     }
     if(!dispatcher->redraw_pending) return;
-    if(work_queue_->size() > 0) return;
+    if(work_queue_->size() > 0) {
+        // Host-widget views paint synchronously from host-side state: there
+        // is no guest-callback ordering hazard, and deferring them behind a
+        // never-draining work queue starved their redraws forever — tick-
+        // driven scene-manager apps re-enqueue a tick every slice, so the
+        // queue is never empty at pump time. Guest-callback views (and the
+        // vp draw hook) still defer: their draw must queue behind the input
+        // work that mutated state.
+        auto view_it = dispatcher->views.find(dispatcher->current_view);
+        auto view = view_it != dispatcher->views.end() ? resolve_view(view_it->second) : nullptr;
+        const bool host_backed = view && view->host_widget_kind != 0 &&
+            view->draw_callback == 0 && dispatcher->vp_draw_callback == 0;
+        if(!host_backed) return;
+    }
 
     if(dispatcher->vp_draw_callback != 0) {
         // The app hooked the dispatcher's viewport draw callback: run its
@@ -1019,10 +1066,15 @@ void GuiService::pump_redraw(std::uint32_t current_tick) {
         dispatcher->redraw_pending = false;
         return;
     }
+    const std::size_t queue_before = work_queue_->size();
     dispatch_current_view_draw(dispatcher);
     dispatcher->redraw_pending = false;
-    // Anything drawn synchronously above (host widgets) is a completed frame.
-    if(work_queue_->empty()) {
+    // A dispatch that did not enqueue new guest work painted synchronously
+    // (host widgets): the framebuffer is a complete frame regardless of how
+    // much unrelated work (ticks) is still queued. Gating the publish on a
+    // fully-empty queue starved tick-driven apps exactly like the redraw
+    // deferral above did.
+    if(work_queue_->size() == queue_before) {
         published_frame_ = framebuffer_;
         has_published_frame_ = true;
     }
@@ -1384,6 +1436,10 @@ Result<void> GuiService::menu_set_selected_item(ApiInvocation& invocation) {
 }
 
 bool GuiService::handle_menu_input_host(MenuObject& menu, InputKey key, InputType type) {
+    if(std::getenv("NARVAL_TRACE_INPUT") != nullptr) {
+        fprintf(stderr, "[input] menu key=%u type=%u items=%zu selected=%u\n",
+            static_cast<unsigned>(key), static_cast<unsigned>(type), menu.items.size(), menu.selected);
+    }
     if(type != InputType::Short && type != InputType::Repeat) return false;
     if(menu.items.empty()) return false;
     const std::uint32_t count = static_cast<std::uint32_t>(menu.items.size());
