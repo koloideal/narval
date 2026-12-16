@@ -50,6 +50,7 @@ import dev.narval.library.CatalogClient
 import dev.narval.library.FapEntry
 import dev.narval.library.FapLibrary
 import dev.narval.library.NetworkStatus
+import dev.narval.library.SystemAppsRepository
 import dev.narval.library.normalizedFapName
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
@@ -376,6 +377,10 @@ private fun CatalogTab(
     var refreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
+    // The firmware built-ins are bundled capability, not network data: they
+    // lead the listing regardless of catalog reachability, and the system/
+    // uid namespace keeps them collision-free against official entries.
+    val systemApps = remember { SystemAppsRepository.systemApps(context) }
 
     fun refresh(force: Boolean) {
         scope.launch {
@@ -385,12 +390,18 @@ private fun CatalogTab(
                 val result = CatalogClient.fetchApplications(forceRefresh = force)
                 offline = !NetworkStatus.isOnline(context)
                 if (result != null) {
-                    apps = result
+                    apps = systemApps + result
                     // Warm store pages in the background so opening one is a
                     // cache read instead of a visible network wait.
                     CatalogClient.prefetchDetails(result)
                 } else if (apps == null) {
-                    error = if (offline) "offline" else "catalog unavailable"
+                    // Offline with no catalog cache still leaves a meaningful
+                    // list: the system entries install from their own cached
+                    // resources and everything else is honestly badged offline.
+                    apps = systemApps
+                    if (systemApps.isEmpty()) {
+                        error = if (offline) "offline" else "catalog unavailable"
+                    }
                 }
             } catch (e: Exception) {
                 offline = !NetworkStatus.isOnline(context)
@@ -405,7 +416,18 @@ private fun CatalogTab(
         installing = app.versionUid
         dev.narval.diagnostics.NarvalLog.i("catalog", "installing ${app.alias}")
         scope.launch {
-            val bytes = CatalogClient.downloadFap(app)
+            val bytes = if (app.uid.startsWith("system/")) {
+                // System faps live inside the firmware resources bundle; the
+                // first install suspends on the one-time download, later ones
+                // read straight from the extracted cache — offline included.
+                if (SystemAppsRepository.ensureResources(context)) {
+                    SystemAppsRepository.fapBytes(context, app.alias)
+                } else {
+                    null
+                }
+            } else {
+                CatalogClient.downloadFap(app)
+            }
             if (bytes != null) {
                 val entry = library.import(bytes, app.alias)
                 if (entry != null) {
@@ -418,8 +440,12 @@ private fun CatalogTab(
                     statusLine = "install failed: cannot write file"
                 }
             } else {
-                statusLine = if (!NetworkStatus.isOnline(context)) {
+                statusLine = if (!NetworkStatus.isOnline(context) &&
+                    !(app.uid.startsWith("system/") && SystemAppsRepository.resourcesReady(context))
+                ) {
                     "install failed: no internet connection"
+                } else if (app.uid.startsWith("system/")) {
+                    "install failed: firmware resources unavailable"
                 } else {
                     "install failed: no compatible build"
                 }
@@ -442,9 +468,12 @@ private fun CatalogTab(
     }
 
     // Category chips mirror the official store: the catalog tags every app
-    // with a category id, the distinct set becomes the filter row.
+    // with a category id, the distinct set becomes the filter row. The
+    // synthetic system category is local-only — the remote category list
+    // never knows it, so the label is seeded here instead of degrading to
+    // the raw-id fallback.
     var categoryFilter by remember { mutableStateOf<String?>(null) }
-    var categoryNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var categoryNames by remember { mutableStateOf(mapOf("system" to "System")) }
     // Retried whenever the listing changes and self-heals within the same
     // composition: the first attempt can fire while the network is still
     // down (offline disk cache fills the listing before connectivity comes
@@ -461,7 +490,7 @@ private fun CatalogTab(
                 emptyMap()
             }
             if (fetched.isNotEmpty()) {
-                categoryNames = fetched
+                categoryNames = fetched + mapOf("system" to "System")
                 return@LaunchedEffect
             }
             kotlinx.coroutines.delay(4000)

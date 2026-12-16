@@ -1,0 +1,71 @@
+{
+  "version": "1.5.1",
+  "apps": [
+    {
+      "id": "nfc",
+      "name": "NFC",
+      "description": "Read, emulate and save NFC cards",
+      "category": "NFC"
+    },
+    {
+      "id": "subghz",
+      "name": "Sub-GHz",
+      "description": "Sub-GHz transceiver remote control",
+      "category": "Sub-GHz"
+    },
+    {
+      "id": "infrared",
+      "name": "Infrared",
+      "description": "Universal infrared remote",
+      "category": "Infrared"
+    },
+    {
+      "id": "ibutton",
+      "name": "iButton",
+      "description": "iButton keys read and emulate",
+      "category": "iButton"
+    },
+    {
+      "id": "lfrfid",
+      "name": "125 kHz RFID",
+      "description": "125 kHz RFID read and emulate",
+      "category": "RFID"
+    },
+    {
+      "id": "gpio",
+      "name": "GPIO",
+      "description": "GPIO pins control and monitoring",
+      "category": "GPIO"
+    },
+    {
+      "id": "bad_usb",
+      "name": "Bad USB",
+      "description": "Bad USB keyboard injection",
+      "category": "USB"
+    },
+    {
+      "id": "u2f",
+      "name": "U2F",
+      "description": "Universal 2nd Factor authentication",
+      "category": "USB"
+    },
+    {
+      "id": "hid_usb",
+      "name": "USB Remote",
+      "description": "Remote control over USB",
+      "category": "USB"
+    },
+    {
+      "id": "hid_ble",
+      "name": "Bluetooth Remote",
+      "description": "Remote control over Bluetooth",
+      "category": "Bluetooth"
+    },
+    {
+      "id": "snake_game",
+      "name": "Snake Game",
+      "description": "Classic Snake Game",
+      "category": "Games"
+    }
+  ]
+}

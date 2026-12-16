@@ -74,12 +74,27 @@ fun CatalogDetailScreen(
     // catalog list the detail page sits on top of.
     BackHandler(onBack = onBack)
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // Firmware built-ins have no remote store page: their detail is
+    // synthesized locally and the icon falls back to a bundled glyph — the
+    // catalog asset pipeline simply does not apply to them.
+    val isSystemApp = app.uid.startsWith("system/")
+
     var detail by remember(app.uid) { mutableStateOf<CatalogDetail?>(null) }
     var failed by remember(app.uid) { mutableStateOf(false) }
     var shots by remember(app.uid) { mutableStateOf<List<ImageBitmap>>(emptyList()) }
     var icon by remember(app.uid) { mutableStateOf<ImageBitmap?>(null) }
 
     LaunchedEffect(app.uid) {
+        if (isSystemApp) {
+            val local = dev.narval.library.SystemAppsRepository.detailFor(context, app)
+            if (local == null) {
+                failed = true
+            } else {
+                detail = local
+            }
+            return@LaunchedEffect
+        }
         val loaded = CatalogClient.fetchDetail(app)
         if (loaded == null) {
             failed = true
@@ -122,7 +137,7 @@ fun CatalogDetailScreen(
                 .padding(horizontal = 16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (icon != null) {
+                if (icon != null || isSystemApp) {
                     // Catalog glyphs are monochrome black-on-transparent and
                     // vanish against the dark page, so they sit on the same
                     // amber tile the lcd screenshots do.
@@ -133,13 +148,27 @@ fun CatalogDetailScreen(
                             .background(ScreenshotAmber)
                             .padding(6.dp),
                     ) {
-                        Image(
-                            bitmap = icon!!,
-                            contentDescription = null,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Fit,
-                            filterQuality = FilterQuality.None,
-                        )
+                        if (isSystemApp) {
+                            // Vector glyphs rasterize at density, so the
+                            // pixel-snap filterQuality knob of bitmap icons
+                            // neither exists nor is needed on this overload.
+                            Image(
+                                painter = androidx.compose.ui.res.painterResource(
+                                    dev.narval.R.drawable.ic_system_app,
+                                ),
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Fit,
+                            )
+                        } else {
+                            Image(
+                                bitmap = icon!!,
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Fit,
+                                filterQuality = FilterQuality.None,
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                 }

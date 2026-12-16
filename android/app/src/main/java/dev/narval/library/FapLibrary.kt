@@ -122,10 +122,16 @@ class FapLibrary(private val context: Context) {
             }
             ?: emptyList()
 
-    /** Imports bytes under a collision-free display filename. Returns the entry. */
+    /** Imports bytes under a collision-free display filename. Returns the entry.
+     *  A caller-supplied identity (the catalog alias) wins over the manifest
+     *  display name: the filename is the stable identity installedEntryOf
+     *  matches on, while the meta name stays pure display metadata. Firmware
+     *  system applications are the hard case — hid_usb and hid_ble both carry
+     *  the meta name "Remote", so meta-first naming silently overwrote one
+     *  with the other. */
     fun import(bytes: ByteArray, suggestedName: String? = null): FapEntry? {
         val meta = FapMetaParser.parseMeta(bytes)
-        val base = (meta?.name ?: suggestedName ?: "application")
+        val base = (suggestedName ?: meta?.name ?: "application")
             .replace(Regex("[^A-Za-z0-9_.-]"), "_")
         val candidate = File(dir, "$base.fap")
         return try {

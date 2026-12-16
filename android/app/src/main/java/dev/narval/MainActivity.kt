@@ -144,7 +144,17 @@ fun NarvalApp(
             old.stop()
             old.destroy()
         }
-        val runtime = NarvalRuntime(java.io.File(context.filesDir, "vfs").absolutePath)
+        val vfsRoot = java.io.File(context.filesDir, "vfs")
+        // Firmware system applications expect the factory sd-image data —
+        // the apps_data plugin trees their resources bundle ships. The seed
+        // is copy-if-missing, so re-running it before every launch heals
+        // deletions without ever overwriting user-written data. System
+        // entries import under their appid filename, which is what makes
+        // this check reliable.
+        if (entry.file.nameWithoutExtension in dev.narval.library.SystemAppsRepository.systemAppIds(context)) {
+            dev.narval.library.SystemAppsRepository.seedSystemData(context, vfsRoot)
+        }
+        val runtime = NarvalRuntime(vfsRoot.absolutePath)
         val error = runtime.loadFap(bytes, entry.file.name.removeSuffix(".fap"))
         if (error != null) {
             dev.narval.diagnostics.NarvalLog.e("run", "load failed for ${entry.file.name}: $error")
@@ -210,6 +220,7 @@ fun NarvalApp(
                 onResetData = {
                     library.clear()
                     dev.narval.library.CatalogClient.clearCache()
+                    dev.narval.library.SystemAppsRepository.clearCache(context)
                     settings.clearAll()
                     context.getSharedPreferences("narval", android.content.Context.MODE_PRIVATE)
                         .edit().clear().apply()
