@@ -193,6 +193,15 @@ Loader pipeline
 9. `ApiResolver` должен быть profile-aware, даже если изначально поддерживается один профиль.
 10. Реализации API не размещаются внутри resolver. Resolver связывает символ и thunk; host behavior
     живёт в services.
+11. Порядок аргументов каждой реализации API сверяется с заголовком прошивки, а не с интуицией по
+    имени. Подтверждённый системный прецедент: `furi_thread_alloc_ex(name, stack_size, callback,
+    context)` читался как `(callback, stack, context)` — каждый worker thread стартовал по адресу
+    строки с именем и умирал молча, что дало десятки «замороженных» приложений. Баги этого класса
+    не видны в компиляции и не падают громко: сигнатура всегда «четыре u32». Локальный клон
+    прошивки живёт в `~/.cache/flipperzero-firmware` — сверка обязательна до реализации, а не после.
+12. `view_stack_input` в прошивке опускает событие по стеку сверху вниз, пока кто-то не consumed;
+    у самого стека нет pop-on-back логики. Host-backed module views участвуют в propagation
+    синхронно, guest views — через continuation в input result meta.
 
 ### 4.3.0 CPU hook cost decision (измерено 2025-12)
 
