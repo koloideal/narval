@@ -873,6 +873,57 @@ Result<void> PeripheralService::cdc_receive(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+Result<void> PeripheralService::region_get(ApiInvocation& invocation) {
+    // Materialized firmware-shaped FuriHalRegion (EU/RU constants verbatim
+    // from furi_hal_region.c): country_code[4] @0, bands_count u16 @4,
+    // bands[] @8 with 12-byte stride {start u32, end u32, power_limit i8,
+    // duty_cycle u8, pad2}. Provisioned-hardware semantics: a real device
+    // always has region data, so guests never see the NULL error path.
+    if(region_backing_.value == 0) {
+        auto allocation = heap_->allocate(8 + 24, 4);
+        if(!allocation) {
+            invocation.set_result_u32(0);
+            return Result<void>::success();
+        }
+        std::vector<std::byte> bytes(8 + 24, std::byte{0});
+        auto put32 = [&](std::size_t off, std::uint32_t value) {
+            for(int b = 0; b < 4; ++b) {
+                bytes[off + b] = static_cast<std::byte>((value >> (b * 8)) & 0xff);
+            }
+        };
+        bytes[0] = std::byte{'E'};
+        bytes[1] = std::byte{'U'};
+        bytes[4] = std::byte{2}; // bands_count u16
+        put32(8, 433050000);
+        put32(12, 434790000);
+        bytes[16] = std::byte{12};
+        bytes[17] = std::byte{50};
+        put32(20, 868150000);
+        put32(24, 868550000);
+        bytes[28] = std::byte{12};
+        bytes[29] = std::byte{50};
+        (void)invocation.memory().write(allocation.value(), bytes);
+        region_backing_ = allocation.value();
+    }
+    invocation.set_result_u32(region_backing_.value);
+    return Result<void>::success();
+}
+
+Result<void> PeripheralService::region_get_band(ApiInvocation& invocation) {
+    auto index = arg(invocation, 0);
+    if(region_backing_.value == 0) {
+        // Force materialization through the same path.
+        ApiInvocation probe = invocation;
+        (void)region_get(probe);
+    }
+    if(region_backing_.value == 0 || !index || index.value() >= 2) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    invocation.set_result_u32(region_backing_.value + 8 + index.value() * 12);
+    return Result<void>::success();
+}
+
 Result<void> PeripheralService::nfc_wait_event(ApiInvocation& invocation) {
     // Empty-air contract: no rf events ever fire, so the wait always runs to
     // its timeout and reports FuriHalNfcEventTimeout (1U << 11). The block is
@@ -1082,9 +1133,11 @@ Result<void> PeripheralService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_hal_cortex_timer_is_expired", &PeripheralService::cortex_timer_is_expired},
         {"furi_hal_cortex_delay_us", &PeripheralService::return_zero},
         {"furi_hal_region_is_frequency_allowed", &PeripheralService::return_one},
-        {"furi_hal_region_get", &PeripheralService::return_zero},
+        {"furi_hal_region_get", &PeripheralService::region_get},
+        {"furi_hal_region_is_provisioned", &PeripheralService::return_one},
+        {"furi_hal_region_get_band", &PeripheralService::region_get_band},
         {"furi_hal_region_set", &PeripheralService::return_zero},
-        {"furi_hal_region_get_name", &PeripheralService::version_get_device_name},
+        {"furi_hal_region_get_name", &PeripheralService::region_get},
         {"furi_hal_crypto_enclave_load_key", &PeripheralService::return_zero},
         {"furi_hal_crypto_enclave_unload_key", &PeripheralService::return_zero},
         {"furi_hal_crypto_enclave_ensure_key", &PeripheralService::return_zero},

@@ -96,6 +96,9 @@ private:
     Result<void> cdc_receive(ApiInvocation& invocation);
     Result<void> hid_state(ApiInvocation& invocation);
     Result<void> nfc_wait_event(ApiInvocation& invocation);
+    Result<void> region_get(ApiInvocation& invocation);
+    Result<void> region_get_band(ApiInvocation& invocation);
+    GuestPtr region_backing_{0};
     Result<void> adc_convert_to_voltage(ApiInvocation& invocation);
     Result<void> resources_ext_pin_number(ApiInvocation& invocation);
     Result<void> power_float_result(ApiInvocation& invocation);
