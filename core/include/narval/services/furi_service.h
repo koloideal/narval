@@ -170,6 +170,7 @@ private:
     // Shared flag word backing furi_thread_flags_*: the cooperative scheduler
     // gives every context one pseudo id, so all ids alias this object.
     std::uint32_t shared_thread_flags_handle_ = 0;
+    std::uint32_t version_struct_ptr_ = 0;
     // Currently installed usb interface (furi_hal_usb_set_config/get_config
     // on the empty backend echo each other).
     std::uint32_t usb_current_config_ = 0;
@@ -255,6 +256,10 @@ private:
     Result<void> queue_free(ApiInvocation& invocation);
     Result<void> queue_put(ApiInvocation& invocation);
     Result<void> queue_reset(ApiInvocation& invocation);
+    Result<void> version_get(ApiInvocation& invocation);
+    Result<void> version_get_string_field(ApiInvocation& invocation);
+    Result<void> version_get_target(ApiInvocation& invocation);
+    Result<void> version_get_dirty_flag(ApiInvocation& invocation);
     Result<void> thread_flags_clear_current(ApiInvocation& invocation);
     Result<void> queue_get(ApiInvocation& invocation);
     Result<void> timer_alloc(ApiInvocation& invocation);

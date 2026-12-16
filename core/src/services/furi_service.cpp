@@ -115,6 +115,16 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_thread_flags_set", &FuriService::thread_flags_set},
         {"furi_thread_flags_get", &FuriService::thread_flags_get},
         {"furi_thread_flags_clear", &FuriService::thread_flags_clear_current},
+        {"version_get", &FuriService::version_get},
+        {"version_get_githash", &FuriService::version_get_string_field},
+        {"version_get_gitbranch", &FuriService::version_get_string_field},
+        {"version_get_gitbranchnum", &FuriService::version_get_string_field},
+        {"version_get_builddate", &FuriService::version_get_string_field},
+        {"version_get_version", &FuriService::version_get_string_field},
+        {"version_get_firmware_origin", &FuriService::version_get_string_field},
+        {"version_get_git_origin", &FuriService::version_get_string_field},
+        {"version_get_target", &FuriService::version_get_target},
+        {"version_get_dirty_flag", &FuriService::version_get_dirty_flag},
         {"furi_thread_yield", &FuriService::thread_yield},
         {"furi_ms_to_ticks", &FuriService::ms_to_ticks},
         {"furi_hal_rtc_get_datetime", &FuriService::rtc_get_datetime},
@@ -929,6 +939,105 @@ Result<void> FuriService::value_index_uint32(ApiInvocation& invocation) {
         }
     }
     invocation.set_result_u32(count.value());
+    return Result<void>::success();
+}
+
+// ---- toolbox Version ---------------------------------------------------------
+// Firmware Version struct (lib/toolbox/version.c): u16 magic, u8 major,
+// u8 minor, then const char* payload pointers, target byte, dirty bool,
+// origin strings. Narval reports the firmware release its system-apps
+// resources pin to — identity claims must be consistent across the surface.
+
+namespace {
+constexpr std::uint32_t version_magic = 0xBE40;
+}
+
+Result<void> FuriService::version_get(ApiInvocation& invocation) {
+    if(version_struct_ptr_ == 0) {
+        struct Field { const char* text; std::uint32_t offset_in_block; std::uint32_t struct_offset; };
+        // Layout: 0x20 struct, then NUL-terminated strings back to back.
+        const std::pair<const char*, std::uint32_t> fields[] = {
+            {"abcdef0", 0x04},   // git_hash
+            {"release", 0x08},   // git_branch
+            {"2025-06-01", 0x0c},// build_date
+            {"1.5.1", 0x10},     // version
+            {"official", 0x18},  // firmware_origin
+            {"https://github.com/flipperdevices/flipperzero-firmware.git", 0x1c}, // git_origin
+        };
+        std::uint32_t total = 0x20;
+        for(const auto& [text, _] : fields) total += static_cast<std::uint32_t>(std::strlen(text)) + 1;
+        auto allocation = heap_->allocate(total, 4);
+        if(!allocation) {
+            invocation.set_result_u32(0);
+            return Result<void>::success();
+        }
+        version_struct_ptr_ = allocation.value().value;
+        auto put = [&](std::uint32_t addr, std::uint32_t value) {
+            const std::vector<std::byte> word{
+                static_cast<std::byte>(value & 0xffu),
+                static_cast<std::byte>((value >> 8u) & 0xffu),
+                static_cast<std::byte>((value >> 16u) & 0xffu),
+                static_cast<std::byte>((value >> 24u) & 0xffu)};
+            (void)invocation.memory().write(GuestPtr{addr}, word);
+        };
+        put(version_struct_ptr_ + 0x00, version_magic | (1u << 16) | (1u << 24)); // magic, major=1, minor=1 packed LE
+        put(version_struct_ptr_ + 0x14, 7); // target f7, dirty=0
+        std::uint32_t cursor = version_struct_ptr_ + 0x20;
+        for(const auto& [text, struct_offset] : fields) {
+            put(version_struct_ptr_ + struct_offset, cursor);
+            const std::size_t len = std::strlen(text) + 1;
+            std::vector<std::byte> raw(len);
+            for(std::size_t i = 0; i < len; ++i) raw[i] = static_cast<std::byte>(text[i]);
+            (void)invocation.memory().write(GuestPtr{cursor}, raw);
+            cursor += static_cast<std::uint32_t>(len);
+        }
+    }
+    invocation.set_result_u32(version_struct_ptr_);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::version_get_string_field(ApiInvocation& invocation) {
+    // Accessors accept NULL for the running version; narval has exactly one,
+    // so the answer is field-invariant. The placement name picks the field.
+    if(version_struct_ptr_ == 0) {
+        ApiInvocation primer = invocation;
+        (void)version_get(primer);
+    }
+    if(version_struct_ptr_ == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const std::string name = invocation.placement().name;
+    std::uint32_t struct_offset = 0x10; // version string by default
+    if(name == "version_get_githash") struct_offset = 0x04;
+    else if(name == "version_get_gitbranch") struct_offset = 0x08;
+    else if(name == "version_get_builddate") struct_offset = 0x0c;
+    else if(name == "version_get_firmware_origin") struct_offset = 0x18;
+    else if(name == "version_get_git_origin") struct_offset = 0x1c;
+    else if(name == "version_get_gitbranchnum") struct_offset = 0; // "0" — falls back below
+    if(struct_offset == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto bytes = invocation.memory().read(GuestPtr{version_struct_ptr_ + struct_offset}, 4);
+    if(!bytes || bytes.value().size() < 4) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const auto* b = bytes.value().data();
+    invocation.set_result_u32(
+        static_cast<std::uint32_t>(b[0]) | (static_cast<std::uint32_t>(b[1]) << 8u) |
+        (static_cast<std::uint32_t>(b[2]) << 16u) | (static_cast<std::uint32_t>(b[3]) << 24u));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::version_get_target(ApiInvocation& invocation) {
+    invocation.set_result_u32(7); // f7 — the only target narval emulates
+    return Result<void>::success();
+}
+
+Result<void> FuriService::version_get_dirty_flag(ApiInvocation& invocation) {
+    invocation.set_result_u32(0);
     return Result<void>::success();
 }
 
