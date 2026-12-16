@@ -632,6 +632,36 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory&
     if(view_holder_ && view_holder_->attached && !active_dispatcher() &&
        type == InputType::Short) {
         auto view = resolve_view(view_holder_->view_handle);
+        if(view && view->host_widget_kind != 0) {
+            // Host-backed module views inside a view holder consume input
+            // through the same host handlers the dispatcher path uses; the
+            // render side already mirrored this split (blank-fix), the input
+            // side is what lets view_holder submenu/widget UIs act.
+            bool consumed = false;
+            if(view->host_widget_kind == 1) {
+                if(auto submenu = handles_->get<SubmenuObject>(view->host_widget_handle)) {
+                    consumed = handle_submenu_input_host(*submenu, key, type);
+                }
+            } else if(view->host_widget_kind == 2) {
+                if(auto widget = handles_->get<WidgetObject>(view->host_widget_handle)) {
+                    consumed = handle_widget_input_host(*widget, key, type);
+                }
+            } else if(view->host_widget_kind == 12) {
+                if(auto menu = handles_->get<MenuObject>(view->host_widget_handle)) {
+                    consumed = handle_menu_input_host(*menu, key, type);
+                }
+            }
+            view_holder_->dirty = true;
+            if(!consumed && key == InputKey::Back && view_holder_->back_callback != 0) {
+                GuestWorkItem work;
+                work.function = GuestPtr{view_holder_->back_callback};
+                work.args = {view_holder_->back_context, 0, 0, 0};
+                work.arg_count = 1;
+                work.debug_name = "view-holder-back";
+                work_queue_->push(std::move(work));
+            }
+            return Result<bool>::success(true);
+        }
         if(view && view->input_callback != 0) {
             std::vector<std::byte> payload(8, std::byte{0});
             const std::uint32_t sequence = input_sequence_++;
