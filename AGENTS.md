@@ -304,6 +304,9 @@ menu-логику игр) реагируют исключительно на Sho
 
 Поэтому RuntimeHost владеет InputPressModel: физические края Press/Release от адаптеров
 трекаются по виртуальному времени, логические события синтезируются в advance_time и на release.
+Кроме того, прошивочный gui кладёт ВСЕ события в input_queue безусловно, до любой маршрутизации —
+поэтому ввод, пришедший до attach потребителя (dispatcher/viewport у slow-booting приложений),
+не дропается: narval буферизует до 8 событий и replay'ит их на pump, пока маршрут не появится.
 GUI-виджеты обязаны следовать прошивочной фильтрации типов (активация/навигация на Short/Repeat,
 не на Press), иначе один тап срабатывает дважды. В CLI typeless-токен скрипта означает realistic
 tap (press + release через два слайса); удержание моделируется явным `:press` без авто-release.
@@ -755,6 +758,12 @@ loader-owned struct, гость читает напрямую — handle не п
      которых нет guest draw callback — redraw pump обязан роутить
      host-backed views через синхронный dispatcher-draw путь, иначе
      приложение blank навсегда (tama_connect, tamagometer_companion — fix).
+   - Redraw/publish pipeline не должен gate'иться на полностью пустой guest work queue:
+     scene-manager приложения re-enqueue'ят tick каждый слайс, очередь не пуста НИКОГДА, и
+     redraw starvation гарантирован. Host-widget views рисуются синхронно из host-state без
+     guest ordering hazard — bypass'ят deferral; publish разрешён когда сам dispatch не
+     enqueue'ил новой guest-работы. Input host-widget views внутри view_holder идёт через те
+     же host handlers, что и dispatcher path (render/input симметричны).
    - Hardware-wait blank — не баг: video_game_module_tool делает
      flasher_init/GPIO в on_enter первой сцены и ждёт ответа внешнего
      Video Game Module; view не переключается — на железе без модуля
@@ -920,6 +929,10 @@ ViewDispatcher и слабая scheduler-модель у нас являются
    Unicorn distribution содержит GPLv2 text и lineage QEMU; перед публичным/commercial distribution
    нужен отдельный license decision. Держать adapter строго заменяемым — часть защиты от этого риска.
 4. В репозиторий не коммитятся проприетарные или сомнительные дампы/прошивки/иконки.
+5. Системные приложения прошивки (nfc, subghz, snake_game и др.) — GPL-бинарники. Они НЕ
+   коммитятся в репозиторий и не бандлятся в APK: Android-клиент скачивает официальный
+   resources bundle с update.flipperzero.one в runtime и кеширует локально — та же позиция,
+   что и у community-каталога.
 
 ## 8. Compatibility policy
 
