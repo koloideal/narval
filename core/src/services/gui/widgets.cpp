@@ -2563,14 +2563,86 @@ Result<void> GuiService::number_input_set_result_callback(ApiInvocation& invocat
     input->context = context.value();
     input->min_value = static_cast<std::int32_t>(min_value.value());
     input->max_value = static_cast<std::int32_t>(max_value.value());
-    input->digits = std::to_string(static_cast<std::int32_t>(current.value()));
+    // Firmware clamps the seed value into range and prints it verbatim —
+    // the empty-display-for-zero convention only appears later through
+    // digit editing, not here.
+    std::int32_t seed = static_cast<std::int32_t>(current.value());
+    if(seed < input->min_value) seed = input->min_value;
+    if(seed > input->max_value) seed = input->max_value;
+    input->current_number = seed;
+    input->digits = std::to_string(seed);
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
 
 namespace {
-constexpr char number_keys[] = "0123456789-.";
-constexpr std::uint32_t number_key_count = sizeof(number_keys) - 1;
+// Firmware number_input.c truth: two keyboard rows at origin (7,31).
+// Row 0: digits 0-4 at y=12 plus backspace at x=103,y=4; row 1: digits 5-9,
+// sign at x=55,y=17 (only when the range spans zero) and enter at x=95,y=17.
+struct NumberInputKeyPos {
+    char glyph;
+    std::int32_t x;
+    std::int32_t y;
+};
+
+constexpr char kNumberEnter = '\r';
+constexpr char kNumberBackspace = '\b';
+constexpr char kNumberSign = '-';
+
+constexpr NumberInputKeyPos kNumberRow0[] = {
+    {'0', 0, 12}, {'1', 11, 12}, {'2', 22, 12}, {'3', 33, 12}, {'4', 44, 12},
+    {kNumberBackspace, 103, 4},
+};
+constexpr NumberInputKeyPos kNumberRow1[] = {
+    {'5', 0, 26}, {'6', 11, 26}, {'7', 22, 26}, {'8', 33, 26}, {'9', 44, 26},
+    {kNumberSign, 55, 17}, {kNumberEnter, 95, 17},
+};
+constexpr std::int32_t kNumberKeyboardOriginX = 7;
+constexpr std::int32_t kNumberKeyboardOriginY = 31;
+
+const NumberInputKeyPos* number_row(std::size_t row, std::size_t& count) {
+    if(row == 0) {
+        count = sizeof(kNumberRow0) / sizeof(kNumberRow0[0]);
+        return kNumberRow0;
+    }
+    count = sizeof(kNumberRow1) / sizeof(kNumberRow1[0]);
+    return kNumberRow1;
+}
+
+bool number_use_sign(std::int32_t min_value, std::int32_t max_value) {
+    return min_value < 0 && max_value >= 0;
+}
+
+std::int32_t number_parse(const std::string& digits) {
+    if(digits.empty() || digits == "-") return 0;
+    return static_cast<std::int32_t>(std::strtol(digits.c_str(), nullptr, 10));
+}
+
+bool number_too_large(const std::string& digits, std::int32_t max_value) {
+    return number_parse(digits) > max_value;
+}
+
+bool number_too_small(const std::string& digits, std::int32_t min_value) {
+    return number_parse(digits) < min_value;
+}
+
+// Visible column count of a row once the sign key visibility is applied:
+// firmware skips the sign cell entirely when the range does not span zero,
+// so navigation must skip it too.
+std::size_t number_row_columns(std::size_t row, bool use_sign) {
+    std::size_t count = 0;
+    const NumberInputKeyPos* keys = number_row(row, count);
+    if(use_sign) return count;
+    std::size_t visible = count;
+    for(std::size_t i = 0; i < count; ++i) {
+        if(keys[i].glyph == kNumberSign) {
+            visible = count - 1;
+            break;
+        }
+    }
+    return visible;
+}
+
 } // namespace
 
 void GuiService::draw_number_input_host(NumberInputObject& input) {
@@ -2580,98 +2652,165 @@ void GuiService::draw_number_input_host(NumberInputObject& input) {
     canvas.color = 1;
     canvas.orientation = 0;
     canvas.font = 0;
+
+    // Firmware: slightly rounded frame around the value, plain text inside.
+    // The host canvas approximates the elements helper as a 1px outline,
+    // same as the api-level elements_slightly_rounded_frame implementation.
+    fill_rect(canvas, 6, 14, 116, 15, false);
+    if(!input.digits.empty()) {
+        draw_text(canvas, 8, 25, input.digits);
+    }
     if(!input.header.empty()) {
-        draw_text(canvas, 3, 9, input.header);
+        canvas.font = 0;
+        draw_text(canvas, 2, 9, input.header);
     }
-    // Current value centered.
-    canvas.font = 0;
-    const std::string shown = input.digits.empty() ? std::string("0") : input.digits;
-    draw_aligned_line(canvas, 64, 30, 4 /*AlignCenter*/, 3 /*AlignBottom*/, shown);
-    // Keyboard: one row of digit keys, save = last key after '.'.
-    const std::int32_t key_y = 52;
-    const std::int32_t cell = 10;
-    const std::int32_t total = static_cast<std::int32_t>(number_key_count + 2) * cell;
-    const std::int32_t start_x = (128 - total) / 2;
-    for(std::uint32_t i = 0; i < number_key_count; ++i) {
-        const std::int32_t kx = start_x + static_cast<std::int32_t>(i) * cell;
-        const bool selected = input.selected_key == i;
-        if(selected) {
-            fill_rect_rounded(canvas, kx - 1, key_y - 8, cell - 1, 11, 2);
-            canvas.color = 0;
+
+    for(std::size_t row = 0; row < 2; ++row) {
+        std::size_t count = 0;
+        const NumberInputKeyPos* keys = number_row(row, count);
+        for(std::size_t column = 0; column < count; ++column) {
+            const NumberInputKeyPos& key = keys[column];
+            if(key.glyph == kNumberSign && !number_use_sign(input.min_value, input.max_value)) continue;
+            const bool selected = input.selected_row == row && input.selected_column == column;
+            const std::int32_t kx = kNumberKeyboardOriginX + key.x;
+            const std::int32_t ky = kNumberKeyboardOriginY + key.y;
+            if(key.glyph == kNumberEnter) {
+                const bool blocked = number_too_small(input.digits, input.min_value) || number_too_large(input.digits, input.max_value);
+                const char* icon_name = blocked
+                    ? (selected ? "I_KeySaveBlockedSelected_24x11" : "I_KeySaveBlocked_24x11")
+                    : (selected ? "I_KeySaveSelected_24x11" : "I_KeySave_24x11");
+                auto icon = decode_builtin_icon(icon_name);
+                if(icon) paint_icon(canvas, kx, ky, *icon);
+                continue;
+            }
+            if(key.glyph == kNumberBackspace) {
+                auto icon = decode_builtin_icon(selected ? "I_KeyBackspaceSelected_16x9" : "I_KeyBackspace_16x9");
+                if(icon) paint_icon(canvas, kx, ky, *icon);
+                continue;
+            }
+            if(key.glyph == kNumberSign) {
+                auto icon = decode_builtin_icon(selected ? "I_KeySignSelected_21x11" : "I_KeySign_21x11");
+                if(icon) paint_icon(canvas, kx, ky, *icon);
+                continue;
+            }
+            if(selected) {
+                fill_rect(canvas, kx - 3, ky - 10, 11, 13, true);
+                canvas.color = 0;
+            }
+            char glyph[2] = {key.glyph, 0};
+            draw_text(canvas, kx, ky, glyph);
+            canvas.color = 1;
         }
-        char glyph[2] = {number_keys[i], 0};
-        draw_text(canvas, kx + 1, key_y, glyph);
-        canvas.color = 1;
-    }
-    // Save key: "OK" cell.
-    {
-        const std::int32_t kx = start_x + static_cast<std::int32_t>(number_key_count) * cell;
-        const bool selected = input.selected_key == number_key_count;
-        if(selected) {
-            fill_rect_rounded(canvas, kx - 1, key_y - 8, cell + 3, 11, 2);
-            canvas.color = 0;
-        }
-        draw_text(canvas, kx + 1, key_y, ">");
-        canvas.color = 1;
-    }
-    {
-        const std::int32_t kx = start_x + static_cast<std::int32_t>(number_key_count + 1) * cell;
-        const bool selected = input.selected_key == number_key_count + 1;
-        if(selected) {
-            fill_rect_rounded(canvas, kx - 1, key_y - 8, cell - 1, 11, 2);
-            canvas.color = 0;
-        }
-        draw_text(canvas, kx + 1, key_y, "<");
-        canvas.color = 1;
     }
 }
 
 bool GuiService::handle_number_input_key(NumberInputObject& input, InputKey key, InputType type) {
-    if(type != InputType::Short && type != InputType::Repeat) return false;
-    const std::uint32_t total_keys = number_key_count + 2; // digits + save + del
-    if(key == InputKey::Left) {
-        input.selected_key = input.selected_key == 0 ? total_keys - 1 : input.selected_key - 1;
-        return true;
-    }
-    if(key == InputKey::Right) {
-        input.selected_key = (input.selected_key + 1) % total_keys;
-        return true;
-    }
-    if(key == InputKey::Ok) {
-        if(input.selected_key < number_key_count) {
-            const char c = number_keys[input.selected_key];
-            // Reject a second '-' or '.' and '-' not at position 0.
-            if(c == '-' && !input.digits.empty()) return true;
-            if(c == '.' && input.digits.find('.') != std::string::npos) return true;
-            input.digits += c;
-        } else if(input.selected_key == number_key_count) {
-            // save
-            std::int32_t value = input.digits.empty() ? 0 : static_cast<std::int32_t>(std::strtol(input.digits.c_str(), nullptr, 10));
-            if(value < input.min_value) value = input.min_value;
-            if(value > input.max_value) value = input.max_value;
-            if(input.result_callback != 0) {
-                GuestWorkItem work;
-                work.function = GuestPtr{input.result_callback};
-                work.args = {input.context, static_cast<std::uint32_t>(value), 0, 0};
-                work.arg_count = 2;
-                work.debug_name = "number-input-result";
-                work_queue_->push(std::move(work));
-            }
-        } else {
-            if(!input.digits.empty()) input.digits.pop_back();
+    // Firmware filter: short/long/repeat all activate navigation keys, and
+    // back is not consumed at all — it bubbles into dispatcher navigation.
+    if(type != InputType::Short && type != InputType::Long && type != InputType::Repeat) return false;
+    const bool navigation_key =
+        key == InputKey::Left || key == InputKey::Right ||
+        key == InputKey::Up || key == InputKey::Down || key == InputKey::Ok;
+    if(!navigation_key) return false;
+
+    const bool use_sign = number_use_sign(input.min_value, input.max_value);
+    auto column_count = [use_sign](std::size_t row) {
+        return number_row_columns(row, use_sign);
+    };
+
+    if(key == InputKey::Up) {
+        if(input.selected_row > 0) {
+            input.selected_row--;
+            const std::size_t columns = column_count(input.selected_row);
+            if(input.selected_column > columns - 1) input.selected_column = columns - 1;
         }
         return true;
     }
-    if(key == InputKey::Up || key == InputKey::Down) {
-        // Increment/decrement whole value as firmware does on the number row.
-        std::int32_t value = input.digits.empty() ? 0 : static_cast<std::int32_t>(std::strtol(input.digits.c_str(), nullptr, 10));
-        value += key == InputKey::Up ? 1 : -1;
-        if(value < input.min_value) value = input.min_value;
-        if(value > input.max_value) value = input.max_value;
-        input.digits = std::to_string(value);
+    if(key == InputKey::Down) {
+        if(input.selected_row < 1) {
+            if(input.selected_column >= column_count(input.selected_row) - 1) {
+                input.selected_column = column_count(input.selected_row + 1) - 1;
+            }
+            input.selected_row += 1;
+        }
         return true;
     }
-    return false;
+    if(key == InputKey::Left) {
+        const std::size_t columns = column_count(input.selected_row);
+        input.selected_column = input.selected_column == 0 ? columns - 1 : input.selected_column - 1;
+        return true;
+    }
+    if(key == InputKey::Right) {
+        const std::size_t columns = column_count(input.selected_row);
+        input.selected_column = (input.selected_column + 1) % columns;
+        return true;
+    }
+
+    // Ok: dispatch on the selected key.
+    std::size_t count = 0;
+    const NumberInputKeyPos* keys = number_row(input.selected_row, count);
+    // Row arrays include the sign slot even when hidden; map the visible
+    // column back to the raw key index.
+    std::size_t raw_column = input.selected_column;
+    if(!use_sign && input.selected_row == 1) {
+        // Sign hidden: visible columns index digits 5-9 then enter directly.
+        // Sign sits at raw index 5; visible columns >= 5 shift by one.
+        if(raw_column >= 5) raw_column += 1;
+    }
+    if(raw_column >= count) return true;
+    const char selected = keys[raw_column].glyph;
+
+    if(selected == kNumberEnter) {
+        // Firmware: out-of-range values simply cannot be saved — typing
+        // through them is allowed because valid numbers may sit behind them.
+        if(number_too_large(input.digits, input.max_value) || number_too_small(input.digits, input.min_value)) return true;
+        input.current_number = number_parse(input.digits);
+        if(input.result_callback != 0) {
+            GuestWorkItem work;
+            work.function = GuestPtr{input.result_callback};
+            work.args = {input.context, static_cast<std::uint32_t>(input.current_number), 0, 0};
+            work.arg_count = 2;
+            work.debug_name = "number-input-result";
+            work_queue_->push(std::move(work));
+        }
+        return true;
+    }
+    if(selected == kNumberBackspace) {
+        const std::size_t length = input.digits.size();
+        if(length < 1 || (length < 2 && input.current_number <= 0)) return true;
+        input.digits.pop_back();
+        input.current_number = number_parse(input.digits);
+        return true;
+    }
+    if(selected == kNumberSign) {
+        const std::int32_t number = number_parse(input.digits);
+        if(number == 0 && input.digits != "-") {
+            input.digits = "-";
+            return true;
+        }
+        const std::int32_t negated = number * -1;
+        const std::string previous = input.digits;
+        input.digits = std::to_string(negated);
+        if(number_too_large(input.digits, input.max_value) || number_too_small(input.digits, input.min_value)) {
+            input.digits = std::to_string(input.current_number);
+            return true;
+        }
+        (void)previous;
+        input.current_number = number_parse(input.digits);
+        if(input.current_number == 0) input.digits.clear();
+        return true;
+    }
+
+    // Digit key.
+    input.digits += selected;
+    if((input.max_value >= 0 && number_too_large(input.digits, input.max_value)) ||
+       (input.min_value < 0 && number_too_small(input.digits, input.min_value))) {
+        input.digits = std::to_string(input.current_number);
+        return true;
+    }
+    input.current_number = number_parse(input.digits);
+    if(input.current_number == 0) input.digits.clear();
+    return true;
 }
 
 Result<void> GuiService::file_browser_alloc(ApiInvocation& invocation) {

@@ -426,9 +426,12 @@ Result<bool> GuiService::handle_dispatcher_input(std::shared_ptr<ViewDispatcherO
             if(view && view->host_widget_kind == 11) {
                 auto input = handles_->get<NumberInputObject>(view->host_widget_handle);
                 if(input) {
-                    handle_number_input_key(*input, key, type);
+                    // Same firmware routing as the text input: the widget
+                    // reports consumption and unconsumed back bubbles into
+                    // dispatcher navigation.
+                    const bool consumed = handle_number_input_key(*input, key, type);
                     dispatcher->redraw_pending = true;
-                    if(key == InputKey::Back && (type == InputType::Short || type == InputType::Long)) {
+                    if(!consumed && key == InputKey::Back && type == InputType::Short) {
                         emit_back_navigation(dispatcher);
                     }
                     return Result<bool>::success(true);

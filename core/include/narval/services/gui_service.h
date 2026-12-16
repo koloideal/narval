@@ -203,9 +203,12 @@ private:
         std::uint32_t result_callback = 0;
         std::uint32_t context = 0;
         std::string digits;
-        std::uint32_t selected_key = 0;
+        std::int32_t current_number = 0;
         std::int32_t min_value = 0;
         std::int32_t max_value = 0;
+        // Firmware model: two-dimensional keyboard cursor.
+        std::size_t selected_row = 0;
+        std::size_t selected_column = 0;
     };
     struct DecodedIcon {
         std::uint32_t width = 0;

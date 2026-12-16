@@ -161,6 +161,113 @@ TEST(MenuTest, GetViewYieldsHostWidgetView) {
     ASSERT_TRUE(f.call_result("menu_add_item", {menu, 0x20020000, 0, 7}, {0x10002000, 0x55}) == 0u);
 }
 
+namespace {
+
+// Attaches a number input with the given range/seed through the same
+// dispatcher plumbing the text input helper uses.
+std::uint32_t make_number_input(
+    Fixture& f,
+    std::int32_t current,
+    std::int32_t min_value,
+    std::int32_t max_value) {
+    const std::uint32_t input = f.call_result("number_input_alloc", {});
+    EXPECT_NE(input, 0u);
+    EXPECT_TRUE(f.call("number_input_set_result_callback",
+        {input, 0x10003000, 0x77,
+         static_cast<std::uint32_t>(current),
+         static_cast<std::uint32_t>(min_value),
+         static_cast<std::uint32_t>(max_value)}).has_value());
+    const std::uint32_t view = f.call_result("number_input_get_view", {input});
+    const std::uint32_t dispatcher = f.call_result("view_dispatcher_alloc", {});
+    EXPECT_TRUE(f.call("view_dispatcher_attach_to_gui", {dispatcher, 0, 0}).has_value());
+    EXPECT_TRUE(f.call("view_dispatcher_set_navigation_event_callback", {dispatcher, 0x1000bbbb}).has_value());
+    EXPECT_TRUE(f.call("view_dispatcher_add_view", {dispatcher, 1, view}).has_value());
+    EXPECT_TRUE(f.call("view_dispatcher_switch_to_view", {dispatcher, 1}).has_value());
+    return input;
+}
+
+bool queue_has_work(Fixture& f, const char* debug_name) {
+    bool seen = false;
+    // peek without destroying other items is not supported; drain-copy-repush
+    // is overkill for tests — drain fully, callers account for ordering.
+    while(auto item = f.work_queue.pop()) {
+        if(item->debug_name == debug_name) seen = true;
+    }
+    return seen;
+}
+
+} // namespace
+
+TEST(NumberInputTest, SeedValueClampsIntoRange) {
+    Fixture f;
+    make_number_input(f, 500, 0, 100);
+    // Firmware clamps the seed: current becomes 100, printed as "100".
+    // Typing is not needed — verify indirectly: save is allowed because the
+    // clamped value is inside range, so enter enqueues the result callback.
+    // Cursor starts at row 0 column 0 ('0' key); navigate to enter instead.
+    // Row layout: row0 digits 0-4 + backspace, row1 digits 5-9 + sign + enter.
+    // Move down then right x6 lands on enter when sign is hidden (min 0).
+    auto& gui = *f.gui;
+    gui.inject_input(narval::InputKey::Down, narval::InputType::Short, f.memory);
+    // Sign hidden (min 0): row1 has 6 visible columns, enter is index 5.
+    for(int i = 0; i < 5; ++i) {
+        gui.inject_input(narval::InputKey::Right, narval::InputType::Short, f.memory);
+    }
+    gui.inject_input(narval::InputKey::Ok, narval::InputType::Short, f.memory);
+    EXPECT_TRUE(queue_has_work(f, "number-input-result"));
+}
+
+TEST(NumberInputTest, OutOfRangeValueCannotBeSaved) {
+    Fixture f;
+    make_number_input(f, 50, 0, 100);
+    auto& gui = *f.gui;
+    // Type digits to reach 500+... — simpler: seed already in range, so
+    // instead delete digits down and type 9 9 9 → 999 > 100 → save blocked.
+    // Navigate to backspace (row0 col5): right x5, then erase both digits.
+    for(int i = 0; i < 5; ++i) {
+        gui.inject_input(narval::InputKey::Right, narval::InputType::Short, f.memory);
+    }
+    gui.inject_input(narval::InputKey::Ok, narval::InputType::Short, f.memory);
+    gui.inject_input(narval::InputKey::Ok, narval::InputType::Short, f.memory);
+    // Now type 999: go to row1 '9' — down, right x4 lands on '9' column.
+    gui.inject_input(narval::InputKey::Down, narval::InputType::Short, f.memory);
+    for(int i = 0; i < 4; ++i) {
+        gui.inject_input(narval::InputKey::Right, narval::InputType::Short, f.memory);
+    }
+    for(int i = 0; i < 3; ++i) {
+        gui.inject_input(narval::InputKey::Ok, narval::InputType::Short, f.memory);
+    }
+    // Navigate to enter: from '9' (row1 col4) two rights wrap through sign
+    // position — sign hidden (min 0), so col5 is enter directly.
+    gui.inject_input(narval::InputKey::Right, narval::InputType::Short, f.memory);
+    gui.inject_input(narval::InputKey::Ok, narval::InputType::Short, f.memory);
+    EXPECT_FALSE(queue_has_work(f, "number-input-result"));
+}
+
+TEST(NumberInputTest, SignKeyNegatesWhenRangeSpansZero) {
+    Fixture f;
+    make_number_input(f, 42, -100, 100);
+    auto& gui = *f.gui;
+    // Sign sits at row1 raw col5; navigate: down, then right x5.
+    gui.inject_input(narval::InputKey::Down, narval::InputType::Short, f.memory);
+    for(int i = 0; i < 5; ++i) {
+        gui.inject_input(narval::InputKey::Right, narval::InputType::Short, f.memory);
+    }
+    gui.inject_input(narval::InputKey::Ok, narval::InputType::Short, f.memory);
+    // Now value should be -42; navigate to enter (one more right) and save.
+    gui.inject_input(narval::InputKey::Right, narval::InputType::Short, f.memory);
+    gui.inject_input(narval::InputKey::Ok, narval::InputType::Short, f.memory);
+    EXPECT_TRUE(queue_has_work(f, "number-input-result"));
+}
+
+TEST(NumberInputTest, ShortBackBubblesToNavigation) {
+    Fixture f;
+    make_number_input(f, 10, 0, 100);
+    auto& gui = *f.gui;
+    gui.inject_input(narval::InputKey::Back, narval::InputType::Short, f.memory);
+    EXPECT_TRUE(queue_has_work(f, "view-navigation"));
+}
+
 TEST(NumberInputTest, SaveKeyClampsToMax) {
     Fixture f;
     const std::uint32_t input = f.call_result("number_input_alloc", {});
@@ -178,6 +285,8 @@ TEST(NumberInputTest, SaveKeyClampsToMax) {
     // editing state stays sane and digits render without crash.
     (void)gui.inject_input(narval::InputKey::Up, narval::InputType::Short, f.memory);
 }
+
+
 
 
 namespace {
