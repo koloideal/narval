@@ -304,6 +304,25 @@ Result<void> FuriService::string_clear(ApiInvocation& invocation) {
     return write_string_object(arg(invocation, 0).value(), "", invocation.memory());
 }
 
+Result<void> FuriService::string_search_char(ApiInvocation& invocation) {
+    // Firmware: index of the first occurrence of c at or after start,
+    // FURI_STRING_FAILURE (SIZE_MAX) when absent or start is past the end.
+    auto haystack = read_string_object(arg(invocation, 0).value(), invocation.memory());
+    if(!haystack) return Result<void>::failure(haystack.error());
+    auto ch = arg(invocation, 1);
+    if(!ch) return Result<void>::failure(ch.error());
+    auto start = arg(invocation, 2);
+    if(!start) return Result<void>::failure(start.error());
+    const std::string& text = haystack.value();
+    std::size_t found = std::string::npos;
+    if(start.value() < text.size()) {
+        found = text.find(static_cast<char>(ch.value() & 0xffu), start.value());
+    }
+    invocation.set_result_u32(
+        found == std::string::npos ? 0xffffffffu : static_cast<std::uint32_t>(found));
+    return Result<void>::success();
+}
+
 Result<void> FuriService::string_search_str(ApiInvocation& invocation) {
     // Firmware: index of the first needle occurrence at or after start,
     // FURI_STRING_FAILURE (SIZE_MAX) when absent or start is past the end.

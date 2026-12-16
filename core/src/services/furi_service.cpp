@@ -91,6 +91,7 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_string_reset", &FuriService::string_clear},
         {"furi_string_cmp", &FuriService::string_cmp},
         {"furi_string_search_str", &FuriService::string_search_str},
+        {"furi_string_search_char", &FuriService::string_search_char},
         {"furi_string_cmp_str", &FuriService::string_cmp_str},
         {"furi_string_cmpi", &FuriService::string_cmp},
         {"furi_string_cmpi_str", &FuriService::string_cmp_str},
@@ -284,6 +285,7 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_record_close", &FuriService::record_close},
         {"furi_log_print_format", &FuriService::log_print_format},
         {"dolphin_deed", &FuriService::dolphin_deed},
+        {"dolphin_stats", &FuriService::dolphin_stats},
         {"__furi_crash_implementation", &FuriService::crash_implementation},
     };
     for(const auto& [name, method] : handlers) {
@@ -679,6 +681,36 @@ Result<void> FuriService::record_close(ApiInvocation& invocation) {
 
 Result<void> FuriService::log_print_format(ApiInvocation& invocation) {
     invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::dolphin_stats(ApiInvocation& invocation) {
+    // DolphinStats is returned BY VALUE: under AAPCS a 24-byte struct travels
+    // through a hidden first pointer — r0 is the caller's out buffer, the
+    // dolphin handle shifts to r1. Layout (lib/dolphin): u32 icounter @0,
+    // u32 butthurt @4, u64 timestamp @8, u8 level @16, bool pending @17.
+    auto out_ptr = arg(invocation, 0);
+    if(!out_ptr) return Result<void>::failure(out_ptr.error());
+    if(out_ptr.value() != 0) {
+        std::vector<std::byte> raw(24, std::byte{0});
+        auto put32 = [&](std::size_t off, std::uint32_t v) {
+            for(int i = 0; i < 4; ++i) raw[off + i] = static_cast<std::byte>((v >> (i * 8)) & 0xffu);
+        };
+        auto put64 = [&](std::size_t off, std::uint64_t v) {
+            for(int i = 0; i < 8; ++i) raw[off + i] = static_cast<std::byte>((v >> (i * 8)) & 0xffu);
+        };
+        // A contented mid-level companion: deed tracking has no persistent
+        // economy in emulation, but apps render level/mood straight from
+        // these fields, so they must be plausible rather than zero.
+        put32(0, 100);   // icounter
+        put32(4, 0);     // butthurt
+        put64(8, static_cast<std::uint64_t>(std::time(nullptr)));
+        raw[16] = std::byte{2}; // level
+        raw[17] = std::byte{0}; // level_up_is_pending
+        invocation.memory().write(GuestPtr{out_ptr.value()}, raw);
+    }
+    // AAPCS: the hidden struct pointer is also the return value in r0.
+    invocation.set_result_u32(out_ptr.value());
     return Result<void>::success();
 }
 

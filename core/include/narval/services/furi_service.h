@@ -256,6 +256,8 @@ private:
     Result<void> queue_free(ApiInvocation& invocation);
     Result<void> queue_put(ApiInvocation& invocation);
     Result<void> queue_reset(ApiInvocation& invocation);
+    Result<void> string_search_char(ApiInvocation& invocation);
+    Result<void> dolphin_stats(ApiInvocation& invocation);
     Result<void> version_get(ApiInvocation& invocation);
     Result<void> version_get_string_field(ApiInvocation& invocation);
     Result<void> version_get_target(ApiInvocation& invocation);
