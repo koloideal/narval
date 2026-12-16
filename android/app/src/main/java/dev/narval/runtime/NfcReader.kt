@@ -183,6 +183,9 @@ class NfcReader(
         } catch (e: Exception) {
             dev.narval.diagnostics.NarvalLog.e("nfc", "disableReaderMode failed", e)
         }
+        // The connected live-tag channel must not outlive the screen that
+        // owns it — otherwise the radio stays held until the next tag error.
+        closeLiveSession()
         lastTagId = null
     }
 

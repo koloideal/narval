@@ -284,7 +284,10 @@ fun EmulatorScreen(
         runtime?.registerNfcBridge(nfcReader)
     }
     DisposableEffect(Unit) {
-        onDispose { runtime?.registerNfcBridge(null) }
+        onDispose {
+            runtime?.registerNfcBridge(null)
+            effectPlayer?.close()
+        }
     }
 
     // compose may hand a themed ContextWrapper rather than the activity
@@ -467,6 +470,21 @@ fun EmulatorScreen(
             val l = DeviceLayout(size)
             layout = l
             drawDevice(l, lcdFrame, pressedKey, ledRgb, backlight = backlightOn)
+        }
+        // Pointer streams can die without a clean up-transition (cancel,
+        // recomposition restart, screen exit): anything still tracked as held
+        // would read as pressed forever inside the guest, so drain releases
+        // for every outstanding key when this input session ends.
+        DisposableEffect(runtime) {
+            onDispose {
+                for ((_, key) in heldByPointer) {
+                    runtime.injectInput(key, NarvalRuntime.InputType.Release)
+                }
+                heldByPointer.clear()
+                chordHold.leftSinceNanos = 0L
+                chordHold.backSinceNanos = 0L
+                pressedKey = null
+            }
         }
     }
 }

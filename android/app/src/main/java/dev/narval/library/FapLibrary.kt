@@ -55,7 +55,10 @@ object FapMetaParser {
         return Meta(name, apiMajor, apiMinor, version.toUInt(), icon)
     }
 
-    /** Minimal ELF32 section lookup: enough for ET_REL fap containers. */
+    /** Minimal ELF32 section lookup: enough for ET_REL fap containers.
+     *  Every offset is treated as hostile input: fields are uint32 read into
+     *  signed Int, so negative values and overflowing arithmetic are both
+     *  reachable from a malformed file and must reject before indexing. */
     private fun findSection(bytes: ByteArray, wanted: String): ByteArray? {
         if (bytes.size < 52) return null
         fun le32at(off: Int): Long =
@@ -66,30 +69,33 @@ object FapMetaParser {
         fun le16at(off: Int): Int =
             (bytes[off].toInt() and 0xff) or ((bytes[off + 1].toInt() and 0xff) shl 8)
         if (bytes[0] != 0x7f.toByte() || bytes[1] != 'E'.code.toByte()) return null
-        val shoff = le32at(0x20).toInt()
+        val shoff = le32at(0x20) // keep unsigned: section offsets are validated as Long
         val shentsize = le16at(0x2e)
         val shnum = le16at(0x30)
         val shstrndx = le16at(0x32)
-        if (shoff <= 0 || shnum <= 0 || shstrndx >= shnum) return null
+        if (shnum <= 0 || shnum > 1024 || shstrndx >= shnum) return null
+        if (shentsize < 40) return null
         fun sectionHeader(i: Int): LongArray? {
-            val off = shoff + i * shentsize
-            if (off + 40 > bytes.size) return null
-            return LongArray(10) { k -> le32at(off + k * 4) }
+            val off = shoff + i.toLong() * shentsize
+            if (off < 0 || off + 40 > bytes.size) return null
+            return LongArray(10) { k -> le32at(off.toInt() + k * 4) }
         }
         val shstr = sectionHeader(shstrndx) ?: return null
-        val strOff = shstr[4].toInt()
+        val strOff = shstr[4]
+        val strSize = shstr[5]
+        if (strOff < 0 || strOff >= bytes.size || strOff + strSize > bytes.size) return null
         for (i in 0 until shnum) {
             val sh = sectionHeader(i) ?: continue
-            val nameOff = strOff + sh[0].toInt()
-            if (nameOff >= bytes.size) continue
-            var end = nameOff
+            val nameOff = strOff + sh[0]
+            if (nameOff < 0 || nameOff >= bytes.size) continue
+            var end = nameOff.toInt()
             while (end < bytes.size && bytes[end].toInt() != 0) end++
-            val sectionName = String(bytes, nameOff, end - nameOff, Charsets.UTF_8)
+            val sectionName = String(bytes, nameOff.toInt(), end - nameOff.toInt(), Charsets.UTF_8)
             if (sectionName == wanted) {
-                val dataOff = sh[4].toInt()
-                val size = sh[5].toInt()
-                if (dataOff + size > bytes.size) return null
-                return bytes.copyOfRange(dataOff, dataOff + size)
+                val dataOff = sh[4]
+                val size = sh[5]
+                if (dataOff < 0 || size < 0 || dataOff + size > bytes.size) return null
+                return bytes.copyOfRange(dataOff.toInt(), (dataOff + size).toInt())
             }
         }
         return null
@@ -110,7 +116,9 @@ class FapLibrary(private val context: Context) {
             ?.sortedBy { it.name.lowercase() }
             ?.mapNotNull { file ->
                 val bytes = try { file.readBytes() } catch (e: Exception) { return@mapNotNull null }
-                val meta = FapMetaParser.parseMeta(bytes)
+                // The parser must never take the whole listing down with one
+                // malformed file — imports arrive over arbitrary-byte channels.
+                val meta = runCatching { FapMetaParser.parseMeta(bytes) }.getOrNull()
                 FapEntry(
                     file = file,
                     name = meta?.name ?: file.nameWithoutExtension,
@@ -130,12 +138,28 @@ class FapLibrary(private val context: Context) {
      *  the meta name "Remote", so meta-first naming silently overwrote one
      *  with the other. */
     fun import(bytes: ByteArray, suggestedName: String? = null): FapEntry? {
-        val meta = FapMetaParser.parseMeta(bytes)
+        val meta = runCatching { FapMetaParser.parseMeta(bytes) }.getOrNull()
         val base = (suggestedName ?: meta?.name ?: "application")
             .replace(Regex("[^A-Za-z0-9_.-]"), "_")
-        val candidate = File(dir, "$base.fap")
+        // Same display base, different content must not silently overwrite an
+        // installed application — sanitize collisions apart, but keep the
+        // exact-name idempotent reimport path stable for updates.
+        var candidate = File(dir, "$base.fap")
+        var suffix = 2
+        while (candidate.exists() && !(runCatching { candidate.readBytes() }.getOrNull()?.contentEquals(bytes) == true)) {
+            candidate = File(dir, "$base-$suffix.fap")
+            suffix++
+            if (suffix > 100) return null
+        }
         return try {
-            candidate.writeBytes(bytes)
+            // Atomic materialization: a crash mid-write must not leave a
+            // truncated .fap behind for the listing to choke on.
+            val tmp = File(dir, "${candidate.name}.tmp")
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(candidate)) {
+                candidate.writeBytes(bytes)
+                tmp.delete()
+            }
             FapEntry(
                 file = candidate,
                 name = meta?.name ?: base,

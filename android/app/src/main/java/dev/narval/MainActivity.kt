@@ -20,6 +20,7 @@ import dev.narval.ui.EmulatorScreen
 import dev.narval.ui.LibraryScreen
 import dev.narval.ui.NarvalTheme
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val pendingUri = mutableStateOf<Uri?>(null)
@@ -128,14 +129,10 @@ fun NarvalApp(
     }
     val context = androidx.compose.ui.platform.LocalContext.current
 
+    val launchScope = androidx.compose.runtime.rememberCoroutineScope()
+
     fun launch(entry: FapEntry) {
         dev.narval.diagnostics.NarvalLog.i("run", "launch: ${entry.file.name}")
-        val bytes = library.readBytes(entry)
-        if (bytes == null) {
-            dev.narval.diagnostics.NarvalLog.e("run", "cannot read ${entry.file.name}")
-            state = AppState.Error("cannot read ${entry.file.name}")
-            return
-        }
         // Launching over a live runtime (a new VIEW intent arriving mid-game)
         // must retire the old one first — adoption overwrites the holder, and
         // an overwritten runtime is a leaked native thread nobody can stop.
@@ -144,28 +141,43 @@ fun NarvalApp(
             old.stop()
             old.destroy()
         }
-        val vfsRoot = java.io.File(context.filesDir, "vfs")
-        // Firmware system applications expect the factory sd-image data —
-        // the apps_data plugin trees their resources bundle ships. The seed
-        // is copy-if-missing, so re-running it before every launch heals
-        // deletions without ever overwriting user-written data. System
-        // entries import under their appid filename, which is what makes
-        // this check reliable.
-        if (entry.file.nameWithoutExtension in dev.narval.library.SystemAppsRepository.systemAppIds(context)) {
-            dev.narval.library.SystemAppsRepository.seedSystemData(context, vfsRoot)
-        }
-        val runtime = NarvalRuntime(vfsRoot.absolutePath)
-        val error = runtime.loadFap(bytes, entry.file.name.removeSuffix(".fap"))
-        if (error != null) {
-            dev.narval.diagnostics.NarvalLog.e("run", "load failed for ${entry.file.name}: $error")
-            runtime.destroy()
-            state = AppState.Error(error)
-        } else {
-            runtime.start()
-            dev.narval.diagnostics.NarvalLog.i("run", "started: ${entry.file.name}")
-            lastPlayedStore().edit().putString("last_fap", entry.file.name).apply()
-            ActiveRuntime.adopt(runtime, entry)
-            state = AppState.Running(runtime, entry)
+        // Disk reads, the system-data seeding walk, ELF parsing and memory
+        // mapping all block for hundreds of milliseconds on large apps —
+        // none of that may run on the UI thread.
+        launchScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val bytes = library.readBytes(entry)
+            if (bytes == null) {
+                dev.narval.diagnostics.NarvalLog.e("run", "cannot read ${entry.file.name}")
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    state = AppState.Error("cannot read ${entry.file.name}")
+                }
+                return@launch
+            }
+            val vfsRoot = java.io.File(context.filesDir, "vfs")
+            // Firmware system applications expect the factory sd-image data —
+            // the apps_data plugin trees their resources bundle ships. The seed
+            // is copy-if-missing, so re-running it before every launch heals
+            // deletions without ever overwriting user-written data. System
+            // entries import under their appid filename, which is what makes
+            // this check reliable.
+            if (entry.file.nameWithoutExtension in dev.narval.library.SystemAppsRepository.systemAppIds(context)) {
+                dev.narval.library.SystemAppsRepository.seedSystemData(context, vfsRoot)
+            }
+            val runtime = NarvalRuntime(vfsRoot.absolutePath)
+            val error = runtime.loadFap(bytes, entry.file.name.removeSuffix(".fap"))
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                if (error != null) {
+                    dev.narval.diagnostics.NarvalLog.e("run", "load failed for ${entry.file.name}: $error")
+                    runtime.destroy()
+                    state = AppState.Error(error)
+                } else {
+                    runtime.start()
+                    dev.narval.diagnostics.NarvalLog.i("run", "started: ${entry.file.name}")
+                    lastPlayedStore().edit().putString("last_fap", entry.file.name).apply()
+                    ActiveRuntime.adopt(runtime, entry)
+                    state = AppState.Running(runtime, entry)
+                }
+            }
         }
     }
 

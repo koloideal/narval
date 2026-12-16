@@ -217,8 +217,13 @@ object SystemAppsRepository {
         }
         runCatching { File(temp, ".extracted-$VERSION").writeText("$VERSION\n") }
         val target = resourcesDir(context)
-        target.deleteRecursively()
+        // Swap through a backup rename: between delete and rename the tree
+        // would otherwise be missing entirely, failing concurrent installs.
+        val backup = File(context.filesDir, "system_resources.bak")
+        backup.deleteRecursively()
+        if (target.exists()) target.renameTo(backup)
         if (temp.renameTo(target)) {
+            backup.deleteRecursively()
             dev.narval.diagnostics.NarvalLog.i("system", "resources extracted: ${bytes.size} bytes bundle")
         } else {
             dev.narval.diagnostics.NarvalLog.e("system", "cannot move extracted resources into place")

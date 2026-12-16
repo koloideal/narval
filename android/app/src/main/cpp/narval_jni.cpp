@@ -158,6 +158,7 @@ JNIEXPORT jstring JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeLoadFap(
     jstring appid) {
     auto entry = find(handle);
     if(!entry) return env->NewStringUTF("invalid runtime handle");
+    if(fap_bytes == nullptr) return env->NewStringUTF("missing fap bytes");
 
     const jsize length = env->GetArrayLength(fap_bytes);
     std::vector<std::byte> bytes(static_cast<std::size_t>(length));
@@ -184,7 +185,13 @@ JNIEXPORT jboolean JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeStart(
     jobject,
     jlong handle) {
     auto entry = find(handle);
-    if(!entry || !entry->host->loaded() || entry->running.load()) return JNI_FALSE;
+    if(!entry) return JNI_FALSE;
+    std::lock_guard lock(entry->mutex);
+    if(!entry->host->loaded() || entry->running.load()) return JNI_FALSE;
+    // A self-exited pump thread (guest finished / pump error) stays joinable
+    // until joined; assigning a fresh std::thread over a joinable one is
+    // std::terminate. Reap the old thread before restarting.
+    if(entry->thread.joinable()) entry->thread.join();
     entry->stop_requested.store(false);
     entry->running.store(true);
     entry->thread = std::thread(runtime_loop, entry);
@@ -332,6 +339,9 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeRegisterNfc
         if(g_nfc_bridge != nullptr) {
             jclass cls = env->GetObjectClass(g_nfc_bridge);
             g_nfc_transceive_method = env->GetMethodID(cls, "transceive", "([B)[B");
+            // A pending NoSuchMethodError would propagate into the caller's
+            // Java frame on return — the bridge simply stays disabled instead.
+            if(env->ExceptionCheck()) env->ExceptionClear();
             env->DeleteLocalRef(cls);
         }
     }

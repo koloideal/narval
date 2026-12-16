@@ -8,6 +8,7 @@ import android.os.VibrationEffect as AndroidVibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -31,6 +32,13 @@ class EffectPlayer(
     }
 
     private val scope = CoroutineScope(Dispatchers.Default)
+
+    /** Cancels every scheduled tone/vibration job. The screen owning this
+     *  player must call it on dispose — otherwise the scope outlives the
+     *  composition and keeps dispatching after exit. */
+    fun close() {
+        scope.cancel()
+    }
 
     fun play(effect: NotificationEffect) {
         if (vibrationEnabled() && effect.pulses.isNotEmpty()) {
