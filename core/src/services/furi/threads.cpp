@@ -148,18 +148,21 @@ Result<void> FuriService::thread_yield(ApiInvocation& invocation) {
 }
 
 Result<void> FuriService::thread_alloc_ex(ApiInvocation& invocation) {
-    // furi_thread_alloc_ex(FuriThreadBody body, uint32 stack_size, void* context, const char* name)
-    auto entry = arg(invocation, 0);
+    // Firmware signature: furi_thread_alloc_ex(name, stack_size, callback,
+    // context) — the entry point is the THIRD argument. Reading it as the
+    // first makes the thread start at the name string and die executing
+    // text bytes, which is exactly the dead-worker freeze pattern.
+    auto name_ptr = arg(invocation, 0);
     auto stack_size = arg(invocation, 1);
-    auto context = arg(invocation, 2);
-    if(!entry || !stack_size || !context) {
+    auto entry = arg(invocation, 2);
+    auto context = arg(invocation, 3);
+    if(!stack_size || !entry) {
         return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "thread alloc_ex args"));
     }
     auto object = std::make_shared<ThreadObject>();
     object->entry = entry.value();
     object->stack_size = stack_size.value();
-    object->context_arg = context.value();
-    auto name_ptr = arg(invocation, 3);
+    object->context_arg = context.has_value() ? context.value() : 0;
     if(name_ptr && name_ptr.value() != 0) {
         auto name = read_guest_cstring(invocation.memory(), GuestPtr{name_ptr.value()});
         if(name) object->name = std::move(name.value());

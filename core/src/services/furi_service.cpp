@@ -343,6 +343,13 @@ std::optional<std::uint32_t> FuriService::try_satisfy_wait(
             const GuestPtr out_ptr{captured_context.r[1]};
             auto written = memory.write(out_ptr, queue->messages.front());
             if(!written) return status_timeout;
+            if(std::getenv("NARVAL_TRACE_QUEUE") != nullptr) {
+                const auto& msg = queue->messages.front();
+                fprintf(stderr, "[queue] deliver handle=%u out=%08x key=%u type=%u\n",
+                    wait.object_handle, out_ptr.value,
+                    msg.size() > 4 ? static_cast<unsigned>(static_cast<std::uint8_t>(msg[4])) : 0u,
+                    msg.size() > 5 ? static_cast<unsigned>(static_cast<std::uint8_t>(msg[5])) : 0u);
+            }
             queue->messages.pop_front();
             return status_ok;
         }
