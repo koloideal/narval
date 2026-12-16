@@ -873,6 +873,24 @@ Result<void> PeripheralService::cdc_receive(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+Result<void> PeripheralService::nfc_wait_event(ApiInvocation& invocation) {
+    // Empty-air contract: no rf events ever fire, so the wait always runs to
+    // its timeout and reports FuriHalNfcEventTimeout (1U << 11). The block is
+    // a real virtual-time suspension — polling loops keep hardware pacing
+    // instead of spinning hot.
+    auto timeout = arg(invocation, 0);
+    if(!timeout) return Result<void>::failure(timeout.error());
+    if(timeout.value() == 0) {
+        invocation.set_result_u32(1u << 11);
+        return Result<void>::success();
+    }
+    WaitDescriptor wait;
+    wait.reason = WaitReason::Delay;
+    wait.wake_tick = time_ms_ + timeout.value();
+    invocation.request_block(wait, 1u << 11);
+    return Result<void>::success();
+}
+
 Result<void> PeripheralService::hid_state(ApiInvocation& invocation) {
     invocation.set_result_u32(0);
     return Result<void>::success();
@@ -1095,17 +1113,49 @@ Result<void> PeripheralService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_hal_rfid_field_detect_start", &PeripheralService::return_zero},
         {"furi_hal_rfid_field_detect_stop", &PeripheralService::return_zero},
         {"furi_hal_rfid_field_is_present", &PeripheralService::return_zero},
-        {"furi_hal_nfc_acquire", &PeripheralService::return_one},
+        {"furi_hal_nfc_acquire", &PeripheralService::return_zero},
         {"furi_hal_nfc_release", &PeripheralService::return_zero},
         {"furi_hal_nfc_field_detect_start", &PeripheralService::return_zero},
         {"furi_hal_nfc_field_detect_stop", &PeripheralService::return_zero},
         {"furi_hal_nfc_field_is_present", &PeripheralService::return_zero},
-        {"furi_hal_nfc_is_hal_ready", &PeripheralService::return_one},
+        {"furi_hal_nfc_is_hal_ready", &PeripheralService::return_zero},
         {"furi_hal_nfc_low_power_mode_start", &PeripheralService::return_zero},
         {"furi_hal_nfc_low_power_mode_stop", &PeripheralService::return_zero},
         {"furi_hal_nfc_abort", &PeripheralService::return_zero},
         {"furi_hal_nfc_reset_mode", &PeripheralService::return_zero},
         {"furi_hal_nfc_poller_field_on", &PeripheralService::return_zero},
+        // Firmware error-enum contract: 0 == FuriHalNfcErrorNone means success.
+        // Hardware-present-idle backend: chip operations succeed, no card/field
+        // events ever occur. (Inverted returns here show up as deliberate
+        // app-side error screens, e.g. nfc "Error: NFC Chip Failed".)
+        {"furi_hal_nfc_event_start", &PeripheralService::return_zero},
+        {"furi_hal_nfc_event_stop", &PeripheralService::return_zero},
+        {"furi_hal_nfc_felica_listener_set_sensf_res_data", &PeripheralService::return_zero},
+        {"furi_hal_nfc_init", &PeripheralService::return_zero},
+        {"furi_hal_nfc_iso14443a_listener_set_col_res_data", &PeripheralService::return_zero},
+        {"furi_hal_nfc_iso14443a_listener_tx_custom_parity", &PeripheralService::return_zero},
+        {"furi_hal_nfc_iso14443a_poller_trx_short_frame", &PeripheralService::return_zero},
+        {"furi_hal_nfc_iso14443a_poller_tx_custom_parity", &PeripheralService::return_zero},
+        {"furi_hal_nfc_iso14443a_rx_sdd_frame", &PeripheralService::return_zero},
+        {"furi_hal_nfc_iso14443a_tx_sdd_frame", &PeripheralService::return_zero},
+        {"furi_hal_nfc_iso15693_listener_tx_sof", &PeripheralService::return_zero},
+        {"furi_hal_nfc_listener_enable_rx", &PeripheralService::return_zero},
+        {"furi_hal_nfc_listener_idle", &PeripheralService::return_zero},
+        {"furi_hal_nfc_listener_rx", &PeripheralService::return_zero},
+        {"furi_hal_nfc_listener_sleep", &PeripheralService::return_zero},
+        {"furi_hal_nfc_listener_tx", &PeripheralService::return_zero},
+        {"furi_hal_nfc_listener_wait_event", &PeripheralService::nfc_wait_event},
+        {"furi_hal_nfc_poller_rx", &PeripheralService::return_zero},
+        {"furi_hal_nfc_poller_tx", &PeripheralService::return_zero},
+        {"furi_hal_nfc_poller_wait_event", &PeripheralService::nfc_wait_event},
+        {"furi_hal_nfc_set_mode", &PeripheralService::return_zero},
+        {"furi_hal_nfc_timer_block_tx_is_running", &PeripheralService::return_zero},
+        {"furi_hal_nfc_timer_block_tx_start", &PeripheralService::return_zero},
+        {"furi_hal_nfc_timer_block_tx_start_us", &PeripheralService::return_zero},
+        {"furi_hal_nfc_timer_block_tx_stop", &PeripheralService::return_zero},
+        {"furi_hal_nfc_timer_fwt_start", &PeripheralService::return_zero},
+        {"furi_hal_nfc_timer_fwt_stop", &PeripheralService::return_zero},
+        {"furi_hal_nfc_trx_reset", &PeripheralService::return_zero},
         {"furi_hal_hid_kb_press", &PeripheralService::return_one},
         {"furi_hal_hid_kb_release", &PeripheralService::return_one},
         {"furi_hal_hid_kb_release_all", &PeripheralService::return_one},
