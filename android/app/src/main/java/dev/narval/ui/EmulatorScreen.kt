@@ -28,6 +28,12 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowInsetsCompat
@@ -38,6 +44,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -232,7 +239,17 @@ fun EmulatorScreen(
     settings: dev.narval.settings.SettingsStore? = null,
     onExit: (crashError: String?) -> Unit,
 ) {
-    var pixels by remember { mutableStateOf<IntArray?>(null) }
+    // Lcd pixels arrive as argb8888 in a direct byte buffer (native writes
+    // straight into it — no per-frame array allocation) and are uploaded
+    // into one of two bitmaps. Double buffering keeps the upload from
+    // tearing the frame compose might be drawing at the same moment, and
+    // makes the state swap itself the only publication step.
+    var lcdFrame by remember { mutableStateOf<ImageBitmap?>(null) }
+    val frameByteBuffer = remember { java.nio.ByteBuffer.allocateDirect(128 * 64 * 4) }
+    val lcdBitmaps = remember {
+        Array(2) { android.graphics.Bitmap.createBitmap(128, 64, android.graphics.Bitmap.Config.ARGB_8888) }
+    }
+    val lcdImageBitmaps = remember { lcdBitmaps.map { it.asImageBitmap() } }
     var pressedKey by remember { mutableStateOf<NarvalRuntime.InputKey?>(null) }
     var ledRgb by remember { mutableStateOf(0) }
     // Held-back timestamps are ordinary state, not compose state: the render
@@ -289,8 +306,18 @@ fun EmulatorScreen(
     }
 
     LaunchedEffect(runtime) {
+        var frontBitmap = 0
         while (true) {
-            pixels = runtime.framebuffer()
+            // Native expands the packed mono bits into the direct buffer only
+            // when content changed; an idle poll is a lock plus a 1kb memcmp,
+            // so the cadence can track vsync instead of the old blind 30hz.
+            if (runtime.frameIntoDirect(frameByteBuffer, LcdPixel.toArgb())) {
+                frameByteBuffer.clear()
+                val back = 1 - frontBitmap
+                lcdBitmaps[back].copyPixelsFromBuffer(frameByteBuffer)
+                lcdFrame = lcdImageBitmaps[back]
+                frontBitmap = back
+            }
             ledRgb = runtime.ledColor()
             runtime.pollEffect()?.let { effectPlayer?.play(it) }
             if(settings?.infraredEnabled != false) {
@@ -327,7 +354,7 @@ fun EmulatorScreen(
                 onExit(crash)
                 break
             }
-            delay(33)
+            delay(16)
         }
     }
 
@@ -439,7 +466,7 @@ fun EmulatorScreen(
         ) {
             val l = DeviceLayout(size)
             layout = l
-            drawDevice(l, pixels, pressedKey, ledRgb, backlight = backlightOn)
+            drawDevice(l, lcdFrame, pressedKey, ledRgb, backlight = backlightOn)
         }
     }
 }
@@ -535,7 +562,7 @@ private fun DrawScope.drawButtonFace(center: Offset, r: Float, pressed: Boolean)
 
 private fun DrawScope.drawDevice(
     l: DeviceLayout,
-    pixels: IntArray?,
+    lcdFrame: ImageBitmap?,
     pressedKey: NarvalRuntime.InputKey?,
     ledRgb: Int,
     backlight: Boolean = true,
@@ -656,17 +683,43 @@ private fun DrawScope.drawDevice(
         size = glassSize,
         cornerRadius = glassCorner,
     )
-    if (pixels != null) {
-        val cw = l.lcdW / 128f
-        val ch = l.lcdH / 64f
-        val dot = Size(cw * 0.9f, ch * 0.9f)
-        for (y in 0 until 64) {
-            for (x in 0 until 128) {
-                if (pixels[y * 128 + x] != 0) {
-                    drawRect(color = LcdPixel, topLeft = Offset(l.lcdLeft + x * cw, l.lcdTop + y * ch), size = dot)
-                }
-            }
+    if (lcdFrame != null) {
+        val dstLeft = l.lcdLeft
+        val dstTop = l.lcdTop
+        val dstW = l.lcdW
+        val dstH = l.lcdH
+        drawImage(
+            image = lcdFrame,
+            srcOffset = IntOffset.Zero,
+            srcSize = IntSize(128, 64),
+            dstOffset = IntOffset(dstLeft.roundToInt(), dstTop.roundToInt()),
+            dstSize = IntSize(dstW.roundToInt(), dstH.roundToInt()),
+            filterQuality = FilterQuality.None,
+        )
+        // Dot-matrix texture: real lcd pixels do not bleed into each other,
+        // so a hairline of bare glass shows between them. The bitmap blit
+        // fills edge to edge; the grid is repainted on top with the very
+        // same backlight gradient as the glass, restoring the gaps in a
+        // single filled path instead of thousands of pixel rects.
+        val cw = dstW / 128f
+        val ch = dstH / 64f
+        val gapPath = Path()
+        for (x in 1..128) {
+            val gx = dstLeft + x * cw - cw * 0.1f
+            gapPath.addRect(Rect(gx, dstTop, gx + cw * 0.1f, dstTop + dstH))
         }
+        for (y in 1..64) {
+            val gy = dstTop + y * ch - ch * 0.1f
+            gapPath.addRect(Rect(dstLeft, gy, dstLeft + dstW, gy + ch * 0.1f))
+        }
+        drawPath(
+            path = gapPath,
+            brush = Brush.verticalGradient(
+                colors = if (backlight) listOf(LcdTop, LcdBottom) else listOf(Color(0xFF9AA48E), Color(0xFF8A957F)),
+                startY = l.glassTop,
+                endY = l.glassTop + l.glassH,
+            ),
+        )
     }
     val glassPath = Path().apply {
         addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(glassRect, glassSize), glassCorner))

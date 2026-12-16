@@ -28,8 +28,17 @@ class NarvalRuntime(storagePath: String) {
         }
     }
 
-    /** Returns 128x64 pixels, 1 for set (black) and 0 for clear. */
-    fun framebuffer(): IntArray? = nativeFramebuffer(handle)
+    /**
+     * Expands the current frame into [target] as argb8888 with [pixelColor]
+     * for set pixels (transparent elsewhere), but only when the content
+     * changed since the previous call. [target] must be a direct byte buffer
+     * of at least 128*64*4 bytes. Returns true when fresh pixels were
+     * written; false means the previous frame still stands and the caller
+     * can skip re-uploading anything. An unchanged poll costs one lock and
+     * a 1kb memcmp — cheap enough to run at vsync cadence.
+     */
+    fun frameIntoDirect(target: java.nio.ByteBuffer, pixelColor: Int): Boolean =
+        nativeFrameIntoDirect(handle, target, pixelColor) == 1
 
     fun injectInput(key: InputKey, type: InputType) =
         nativeInjectInput(handle, key.ordinal, type.ordinal)
@@ -111,7 +120,7 @@ private external fun nativeStart(handle: Long): Boolean
 private external fun nativeStop(handle: Long)
 private external fun nativeSetPaused(handle: Long, paused: Boolean)
 private external fun nativeDestroy(handle: Long)
-private external fun nativeFramebuffer(handle: Long): IntArray?
+private external fun nativeFrameIntoDirect(handle: Long, target: java.nio.ByteBuffer, pixelColor: Int): Int
 private external fun nativeInjectInput(handle: Long, key: Int, type: Int)
 private external fun nativeIsFinished(handle: Long): Boolean
 private external fun nativeRuntimeError(handle: Long): String?

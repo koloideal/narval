@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <narval/application/runtime_host.h>
@@ -28,7 +29,15 @@ struct RuntimeEntry {
     // only tracks clean exits, so without this a crashed app froze the
     // emulator screen forever — nothing ever reported it done.
     std::string pump_error;
+    // Last frame bits seen by the consumer-facing copy path; the snapshot
+    // compare is what turns "is there a new frame" into a 1kb memcmp
+    // instead of re-expanding 8192 pixels every poll.
+    std::array<std::uint8_t, 1024> fb_snapshot{};
+    bool fb_has_snapshot = false;
 };
+
+constexpr std::uint32_t kLcdWidth = 128;
+constexpr std::uint32_t kLcdHeight = 64;
 
 std::mutex registry_mutex;
 std::unordered_map<jlong, std::shared_ptr<RuntimeEntry>> registry;
@@ -219,31 +228,51 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeDestroy(JNI
     if(entry->thread.joinable()) entry->thread.join();
 }
 
-JNIEXPORT jintArray JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeFramebuffer(
+// Zero-copy frame path: expands the packed monochrome bits into a
+// caller-owned direct byte buffer as argb8888, but only when the frame
+// actually changed since the previous poll. Returns 1 when the buffer
+// holds fresh pixels, 0 when nothing changed (caller keeps the previous
+// bitmap), negative on misuse. The idle cost of a poll is one lock and a
+// 1kb memcmp — orders below the legacy path's per-pixel expansion plus a
+// fresh jintArray allocation every call.
+JNIEXPORT jint JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeFrameIntoDirect(
     JNIEnv* env,
     jobject,
-    jlong handle) {
+    jlong handle,
+    jobject direct_buffer,
+    jint pixel_argb) {
     auto entry = find(handle);
-    if(!entry) return nullptr;
+    if(!entry || direct_buffer == nullptr) return -1;
+    auto* out = static_cast<std::uint32_t*>(env->GetDirectBufferAddress(direct_buffer));
+    if(out == nullptr) return -2;
+    const jlong capacity = env->GetDirectBufferCapacity(direct_buffer);
+    if(capacity < static_cast<jlong>(kLcdWidth * kLcdHeight * 4)) return -3;
 
-    constexpr jint width = 128;
-    constexpr jint height = 64;
-    jintArray pixels = env->NewIntArray(width * height);
-    if(pixels == nullptr) return nullptr;
-
-    std::vector<jint> buffer(static_cast<std::size_t>(width * height));
-    {
-        std::lock_guard lock(entry->mutex);
-        const auto& framebuffer = entry->host->framebuffer();
-        for(jint y = 0; y < height; ++y) {
-            for(jint x = 0; x < width; ++x) {
-                buffer[static_cast<std::size_t>(y * width + x)] =
-                    framebuffer.pixel(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y)) ? 1 : 0;
+    std::lock_guard lock(entry->mutex);
+    const auto& framebuffer = entry->host->framebuffer();
+    const auto* raw = reinterpret_cast<const std::uint8_t*>(framebuffer.bytes().data());
+    constexpr std::size_t packed_size = 1024;
+    if(entry->fb_has_snapshot &&
+       std::memcmp(raw, entry->fb_snapshot.data(), packed_size) == 0) {
+        return 0;
+    }
+    std::memcpy(entry->fb_snapshot.data(), raw, packed_size);
+    entry->fb_has_snapshot = true;
+    const std::uint32_t color = static_cast<std::uint32_t>(pixel_argb);
+    // Bits are packed column-wise per 8-row strip: byte index
+    // x + (y/8)*width, bit y%8 (MonoFramebuffer layout).
+    for(std::uint32_t strip = 0; strip < kLcdHeight / 8; ++strip) {
+        const std::uint8_t* strip_bytes = raw + strip * kLcdWidth;
+        for(std::uint32_t x = 0; x < kLcdWidth; ++x) {
+            const std::uint8_t column = strip_bytes[x];
+            std::uint32_t* out_column = out + x;
+            for(std::uint32_t bit = 0; bit < 8; ++bit) {
+                const std::uint32_t y = strip * 8 + bit;
+                out_column[y * kLcdWidth] = ((column >> bit) & 1u) != 0u ? color : 0u;
             }
         }
     }
-    env->SetIntArrayRegion(pixels, 0, width * height, buffer.data());
-    return pixels;
+    return 1;
 }
 
 JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeInjectInput(
