@@ -29,6 +29,15 @@ def ink_of(pbm: Path) -> int:
     return sum(bin(byte).count("1") for byte in body)
 
 
+
+def rotating_script(slices: int) -> str:
+    keys = ["ok", "down", "up", "right", "left"]
+    tokens = []
+    step = 25
+    for i, at in enumerate(range(20, slices - 10, step)):
+        tokens.append(f"{at}:{keys[i % len(keys)]}")
+    return ",".join(tokens)
+
 def run_one(cli: str, fap: Path, slices: int, interactive: bool = False) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         pbm = Path(tmp) / "fb.pbm"
@@ -37,10 +46,16 @@ def run_one(cli: str, fap: Path, slices: int, interactive: bool = False) -> dict
             "NARVAL_SLICES": str(slices),
             "NARVAL_FB_OUT": str(pbm),
             "NARVAL_TRACE_STUBS": "1",
+            # Rotating keys across the whole slice budget: fixed scripts at the
+            # start miss apps with long intros (startup tunes blocking input
+            # firmware-faithfully, slow compute boot) and apps whose control
+            # scheme differs from the default key order (knit_counter clamps
+            # down at zero but reacts to up). Reaction windows stay per-press,
+            # so an app only counts interactive if a frame change follows
+            # some press within 8 slices of it.
             "NARVAL_INPUT_SCRIPT": os.environ.get(
                 "CB_INPUT_SCRIPT",
-                "20:ok,50:down,80:down,110:ok,140:right,170:ok,200:left,230:up" if interactive
-                else "100:ok"),
+                rotating_script(slices) if interactive else "100:ok"),
             "NARVAL_FB_HASH": "1",
         })
         try:
