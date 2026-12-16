@@ -740,6 +740,30 @@ loader-owned struct, гость читает напрямую — handle не п
    subghz_protocol_registry отвечает count=0; decoder/encoder vtable-слоты
    никогда не вызываются host'ом. Оставшиеся нереализованные кластеры:
    bit_buffer продвинутые операции, ibutton protocols, rpc.
+5. Blank-кластер разрешён полностью (2025-12-16): из 5 blank-приложений
+   ровно один был host-багом. Уроки по категориям:
+   - view_holder_set_view принимает и module views (submenu, widget), у
+     которых нет guest draw callback — redraw pump обязан роутить
+     host-backed views через синхронный dispatcher-draw путь, иначе
+     приложение blank навсегда (tama_connect, tamagometer_companion — fix).
+   - Hardware-wait blank — не баг: video_game_module_tool делает
+     flasher_init/GPIO в on_enter первой сцены и ждёт ответа внешнего
+     Video Game Module; view не переключается — на железе без модуля
+     картина та же.
+   - Compute-heavy boot — scanner artifact: deadzone прогоняет ~10-20M
+     инструкций soft-fp double math (genann neural net init) перед первым
+     кадром. На железе это ~300ms, в нарвале это сотни слайсов — за
+     пределами scan window. Приложение рендерит (ink 2397 на 1200 слайсах).
+     Диагностика: NARVAL_PC_SAMPLE локализует spin без полного трейса.
+   - Input-drop amplification — firmware-faithful, не баг: gameoflife
+     аллоцирует очередь capacity=1 и делает queue_put с timeout=0 из input
+     callback — дроп при занятой очереди задуман в прошивке. На железе
+     consumer освобождает очередь за микросекунды, поэтому дропов нет;
+     в нарвале compute-bound главный цикл (одно поколение GoL — ~1.4M
+     инструкций, ~75 слайсов) не успевает drain'ить между событиями tap'а.
+     Доставка байт-в-байт корректна (верифицировано NARVAL_TRACE_QUEUE hex
+     дампами: key@byte8, type@byte9 в 12-byte сообщении). Поле пустое —
+     ink 0 корректен.
 
 ### 4.6 Hardware
 
