@@ -125,18 +125,59 @@ TEST(ByteInputTest, NibbleEditWritesBackToGuestBuffer) {
         {input, 0x10001000, 0, 0x44}, {buffer, 2});
 
     auto& gui = *f.gui;
-    // Up increments the high nibble of byte 0 (starts 0x00 -> 0x10).
+    // Firmware model: the widget starts on the hex keyboard (row 0). Up
+    // moves through the byte strip (-1) into the mini editor (-2), and only
+    // there do up/down edit nibbles directly.
+    ASSERT_TRUE(gui.inject_input(narval::InputKey::Up, narval::InputType::Short, f.memory).has_value());
+    ASSERT_TRUE(gui.inject_input(narval::InputKey::Up, narval::InputType::Short, f.memory).has_value());
+    // Now in the mini editor: up increments the high nibble 0x00 -> 0x10.
     auto injected = gui.inject_input(narval::InputKey::Up, narval::InputType::Short, f.memory);
     ASSERT_TRUE(injected.has_value());
     EXPECT_TRUE(injected.value());
     auto written = f.read_byte(narval::GuestPtr{buffer});
     ASSERT_TRUE(written.has_value());
     EXPECT_EQ(written.value(), 0x10);
-    // Cursor auto-advanced to the low nibble; down decrements it -> 0x1f.
+    // Down decrements the same nibble back -> 0x00.
     ASSERT_TRUE(gui.inject_input(narval::InputKey::Down, narval::InputType::Short, f.memory).has_value());
     written = f.read_byte(narval::GuestPtr{buffer});
     ASSERT_TRUE(written.has_value());
-    EXPECT_EQ(written.value(), 0x1f);
+    EXPECT_EQ(written.value(), 0x00);
+}
+
+TEST(ByteInputTest, KeyboardTypesHexDigitsIntoBuffer) {
+    Fixture f;
+    const std::uint32_t input = f.call_result("byte_input_alloc", {});
+    ASSERT_NE(input, 0u);
+    const std::uint32_t view = f.call_result("byte_input_get_view", {input});
+    ASSERT_NE(view, 0u);
+    const std::uint32_t dispatcher = f.call_result("view_dispatcher_alloc", {});
+    ASSERT_TRUE(f.call("view_dispatcher_attach_to_gui", {dispatcher, 0, 0}).has_value());
+    ASSERT_TRUE(f.call("view_dispatcher_add_view", {dispatcher, 1, view}).has_value());
+    ASSERT_TRUE(f.call("view_dispatcher_switch_to_view", {dispatcher, 1}).has_value());
+    const std::uint32_t buffer = 0x20010000;
+    ASSERT_TRUE(f.write_byte(narval::GuestPtr{buffer}, 0));
+    ASSERT_TRUE(f.write_byte(narval::GuestPtr{buffer + 1}, 0));
+    (void)f.call_result("byte_input_set_result_callback",
+        {input, 0x10001000, 0, 0x44}, {buffer, 2});
+
+    auto& gui = *f.gui;
+    // Cursor starts on row 0 column 0 = '0'. Move right once to '1' and
+    // type it: high nibble of byte 0 becomes 1 (0x10), cursor drops to the
+    // low nibble automatically.
+    ASSERT_TRUE(gui.inject_input(narval::InputKey::Right, narval::InputType::Short, f.memory).has_value());
+    ASSERT_TRUE(gui.inject_input(narval::InputKey::Ok, narval::InputType::Short, f.memory).has_value());
+    auto written = f.read_byte(narval::GuestPtr{buffer});
+    ASSERT_TRUE(written.has_value());
+    EXPECT_EQ(written.value(), 0x10);
+    // Move right four more times to '5' and type: low nibble -> 0x15, and
+    // the cursor advances to byte 1 high nibble.
+    for(int i = 0; i < 4; ++i) {
+        ASSERT_TRUE(gui.inject_input(narval::InputKey::Right, narval::InputType::Short, f.memory).has_value());
+    }
+    ASSERT_TRUE(gui.inject_input(narval::InputKey::Ok, narval::InputType::Short, f.memory).has_value());
+    written = f.read_byte(narval::GuestPtr{buffer});
+    ASSERT_TRUE(written.has_value());
+    EXPECT_EQ(written.value(), 0x15);
 }
 
 TEST(CanvasGetBufferTest, GuestWritesLandInFramebuffer) {

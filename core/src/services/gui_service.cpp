@@ -440,9 +440,12 @@ Result<bool> GuiService::handle_dispatcher_input(std::shared_ptr<ViewDispatcherO
             if(view && view->host_widget_kind == 10) {
                 auto input = handles_->get<ByteInputObject>(view->host_widget_handle);
                 if(input) {
-                    handle_byte_input_key(*input, key, type, memory);
+                    // Firmware routing: long/repeat back is the clear-byte
+                    // gesture consumed inside the widget, short back bubbles
+                    // into navigation unless the mini editor eats it.
+                    const bool consumed = handle_byte_input_key(*input, key, type, memory);
                     dispatcher->redraw_pending = true;
-                    if(key == InputKey::Back && (type == InputType::Short || type == InputType::Long)) {
+                    if(!consumed && key == InputKey::Back && type == InputType::Short) {
                         emit_back_navigation(dispatcher);
                     }
                     return Result<bool>::success(true);

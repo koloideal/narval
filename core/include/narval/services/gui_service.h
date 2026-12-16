@@ -197,6 +197,10 @@ private:
         std::vector<std::uint8_t> bytes;
         std::uint32_t selected_byte = 0;
         bool high_nibble = true;
+        // Firmware row model: 0/1 hex keyboard, -1 byte strip, -2 mini editor.
+        std::int32_t selected_row = 0;
+        std::uint32_t selected_column = 0;
+        std::uint32_t first_visible_byte = 0;
     };
     struct NumberInputObject {
         std::string header;

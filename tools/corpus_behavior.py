@@ -44,8 +44,12 @@ def run_one(cli: str, fap: Path, slices: int, interactive: bool = False) -> dict
             "NARVAL_FB_HASH": "1",
         })
         try:
-            proc = subprocess.run([cli, "run", str(fap)], env=env, capture_output=True, text=True, timeout=120)
-            out, err, code = proc.stdout, proc.stderr, proc.returncode
+            # Bytes, not text: apps can print uninitialized-memory garbage
+            # (the heap is deliberately nonzero), which must not kill the scan.
+            proc = subprocess.run([cli, "run", str(fap)], env=env, capture_output=True, timeout=120)
+            out = proc.stdout.decode("utf-8", errors="replace")
+            err = proc.stderr.decode("utf-8", errors="replace")
+            code = proc.returncode
         except subprocess.TimeoutExpired:
             return {"path": str(fap), "status": "timeout", "error": "", "ink": -1, "stubs": []}
         stubs = sorted(set(re.findall(r"^\[stub\] (\S+)", err, re.M)))
