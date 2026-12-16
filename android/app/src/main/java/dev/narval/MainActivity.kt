@@ -144,7 +144,7 @@ fun NarvalApp(
         // Disk reads, the system-data seeding walk, ELF parsing and memory
         // mapping all block for hundreds of milliseconds on large apps —
         // none of that may run on the UI thread.
-        launchScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        launchScope.launch(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
             val bytes = library.readBytes(entry)
             if (bytes == null) {
                 dev.narval.diagnostics.NarvalLog.e("run", "cannot read ${entry.file.name}")

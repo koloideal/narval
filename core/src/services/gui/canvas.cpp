@@ -798,11 +798,20 @@ void GuiService::draw_text_box_host(TextBoxObjectT& box) {
         draw_text(canvas, 2, y, line);
         y += 10;
     }
-    // Scrollbar hint matching firmware: a right-edge track whenever the
-    // content is taller than the viewport.
+    // Firmware elements_scrollbar: white-clear the 3px strip, dotted track
+    // at width-2, position block sized height/total and offset by pos.
     const std::int32_t total_lines = static_cast<std::int32_t>((box.text.size() + per_line - 1) / per_line);
     if(total_lines > 6) {
-        for(std::int32_t sy = 0; sy < 64; sy += 2) framebuffer_.set_pixel(127, sy, true);
+        for(std::int32_t sy = 0; sy < 64; ++sy) {
+            for(std::int32_t sx = 125; sx < 128; ++sx) framebuffer_.set_pixel(sx, sy, false);
+        }
+        for(std::int32_t sy = 0; sy < 64; sy += 2) framebuffer_.set_pixel(126, sy, true);
+        const float block_h = 64.0f / static_cast<float>(total_lines);
+        const int32_t block_y = static_cast<int32_t>(block_h * box.scroll_lines);
+        const int32_t block_height = static_cast<int32_t>(block_h) > 1 ? static_cast<int32_t>(block_h) : 1;
+        for(std::int32_t sy = block_y; sy < block_y + block_height && sy < 64; ++sy) {
+            for(std::int32_t sx = 125; sx < 128; ++sx) framebuffer_.set_pixel(sx, sy, true);
+        }
     }
 }
 
