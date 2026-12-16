@@ -10,8 +10,12 @@ Result<void> BtService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_hal_bt_start_advertising", &BtService::hal_start_advertising},
         {"furi_hal_bt_stop_advertising", &BtService::hal_stop_advertising},
         {"furi_hal_bt_init", &BtService::nop},
-        {"furi_hal_bt_extra_beacon_start", &BtService::nop},
-        {"furi_hal_bt_extra_beacon_stop", &BtService::nop},
+        // Firmware contract is bool success; returning false is an explicit
+        // failure signal and apps crash on it deliberately (findmy). Correct
+        // empty backend: the beacon accepts start/stop and simply never
+        // transmits, exactly like idle hardware with no peers in range.
+        {"furi_hal_bt_extra_beacon_start", &BtService::return_true},
+        {"furi_hal_bt_extra_beacon_stop", &BtService::return_true},
         {"bt_set_status_changed_callback", &BtService::set_status_changed_callback},
         {"bt_forget_bonded_devices", &BtService::nop},
         {"bt_keys_storage_set_default_path", &BtService::nop},
