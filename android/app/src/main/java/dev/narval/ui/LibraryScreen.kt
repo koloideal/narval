@@ -107,11 +107,7 @@ fun LibraryScreen(
         appContext.getSharedPreferences("narval", android.content.Context.MODE_PRIVATE)
             .getString("last_fap", null)
     }
-    var entries by remember {
-        mutableStateOf(
-            library.list().sortedByDescending { it.file.name == lastPlayed },
-        )
-    }
+    var entries by remember { mutableStateOf<List<FapEntry>>(emptyList()) }
     var pendingDelete by remember { mutableStateOf<FapEntry?>(null) }
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -120,15 +116,29 @@ fun LibraryScreen(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
-        try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                val output = ByteArrayOutputStream()
-                input.copyTo(output)
-                library.import(output.toByteArray())
-                entries = library.list()
+        // Content-resolver reads block arbitrarily long on slow providers —
+        // the copy, the ELF parse and the refresh belong off the UI thread.
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    val output = ByteArrayOutputStream()
+                    input.copyTo(output)
+                    library.import(output.toByteArray())
+                    val refreshed = library.list()
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        entries = refreshed
+                    }
+                }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
         }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            library.list().sortedByDescending { it.file.name == lastPlayed }
+        }
+        entries = loaded
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -196,7 +206,12 @@ fun LibraryScreen(
             else -> CatalogTab(
                 library = library,
                 onInstalled = {
-                    entries = library.list()
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val refreshed = library.list()
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            entries = refreshed
+                        }
+                    }
                 },
                 onLaunch = onLaunch,
             )
@@ -211,9 +226,14 @@ fun LibraryScreen(
             text = { Text("the .fap file will be removed from the library", color = FlipperGray, fontFamily = mono) },
             confirmButton = {
                 TextButton(onClick = {
-                    library.delete(entry)
-                    entries = library.list()
-                    pendingDelete = null
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        library.delete(entry)
+                        val refreshed = library.list()
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            entries = refreshed
+                            pendingDelete = null
+                        }
+                    }
                 }) {
                     Text("DELETE", color = FlipperOrange, fontFamily = mono)
                 }

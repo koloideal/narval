@@ -120,7 +120,12 @@ object CatalogClient {
                         .put("sdkApi", app.sdkApi),
                 )
             }
-            file.writeText(array.toString())
+            val tmp = java.io.File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(array.toString())
+            if (!tmp.renameTo(file)) {
+                file.writeText(array.toString())
+                tmp.delete()
+            }
         }
     }
 
@@ -155,7 +160,12 @@ object CatalogClient {
                         .put("priority", category.priority),
                 )
             }
-            file.writeText(array.toString())
+            val tmp = java.io.File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(array.toString())
+            if (!tmp.renameTo(file)) {
+                file.writeText(array.toString())
+                tmp.delete()
+            }
         }
     }
 
@@ -353,7 +363,22 @@ object CatalogClient {
                 if (connection.responseCode !in 200..299) {
                     null
                 } else {
-                    connection.inputStream.use { it.readBytes() }
+                    // Catalog payloads are small json/icons — a hostile or
+                    // broken response must not be able to exhaust memory.
+                    connection.inputStream.use { stream ->
+                        val cap = 32 * 1024 * 1024
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16384)
+                        var total = 0
+                        while (true) {
+                            val n = stream.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > cap) return@use null
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    }
                 }
             } finally {
                 connection.disconnect()

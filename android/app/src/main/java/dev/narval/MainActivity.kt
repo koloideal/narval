@@ -207,10 +207,19 @@ fun NarvalApp(
             // over the one the activity just re-attached to.
             onUriConsumed()
             try {
-                context.contentResolver.openInputStream(initialUri)?.use { input ->
-                    val output = ByteArrayOutputStream()
-                    input.copyTo(output)
-                    val entry = library.import(output.toByteArray())
+                // The stream copy and ELF parse can block for hundreds of
+                // milliseconds — the LaunchedEffect itself runs on Main.
+                val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    context.contentResolver.openInputStream(initialUri)?.use { input ->
+                        val output = ByteArrayOutputStream()
+                        input.copyTo(output)
+                        output.toByteArray()
+                    }
+                }
+                if (bytes != null) {
+                    val entry = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        library.import(bytes)
+                    }
                     if (entry != null) launch(entry)
                 }
             } catch (e: Exception) {

@@ -353,7 +353,23 @@ object SystemAppsRepository {
                 if (connection.responseCode !in 200..299) {
                     null
                 } else {
-                    connection.inputStream.use { it.readBytes() }
+                    // The resources bundle is legitimately a few megabytes;
+                    // the cap exists so a broken or hostile response cannot
+                    // exhaust memory, not to constrain the real download.
+                    connection.inputStream.use { stream ->
+                        val cap = 64 * 1024 * 1024
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16384)
+                        var total = 0
+                        while (true) {
+                            val n = stream.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > cap) return@use null
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    }
                 }
             } finally {
                 connection.disconnect()
