@@ -1,3 +1,5 @@
+#include <cstdio>
+#include <cstdlib>
 #include <narval/application/fap_image_loader.h>
 
 #include <narval/api/api_import_resolver.h>
@@ -63,6 +65,13 @@ Result<LoadedFapImage> FapImageLoader::load(
     auto load_result = SectionLoader::load(package.elf, memory_layout, memory);
     if(!load_result) {
         return Result<LoadedFapImage>::failure(load_result.error());
+    }
+
+    if(std::getenv("NARVAL_TRACE_LAYOUT") != nullptr) {
+        for(const auto& placement : memory_layout.placements) {
+            fprintf(stderr, "[layout] %s @0x%08x size=0x%zx\n",
+                placement.name.c_str(), placement.address.value, placement.size);
+        }
     }
 
     auto api_layout_result = ApiImportPlanner::plan(
