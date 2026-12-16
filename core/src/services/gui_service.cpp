@@ -135,6 +135,7 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"view_dispatcher_remove_view", &GuiService::view_dispatcher_remove_view},
         {"view_dispatcher_switch_to_view", &GuiService::view_dispatcher_switch_to_view},
         {"view_dispatcher_run", &GuiService::view_dispatcher_run},
+        {"view_dispatcher_enable_queue", &GuiService::view_dispatcher_enable_queue},
         {"view_dispatcher_stop", &GuiService::view_dispatcher_stop},
         {"view_dispatcher_set_event_callback_context", &GuiService::view_dispatcher_set_event_callback_context},
         {"view_dispatcher_set_navigation_event_callback", &GuiService::view_dispatcher_set_navigation_event_callback},
@@ -488,8 +489,15 @@ Result<bool> GuiService::handle_dispatcher_input(std::shared_ptr<ViewDispatcherO
             if(view && view->host_widget_kind == 4) {
                 auto input = handles_->get<TextInputObject>(view->host_widget_handle);
                 if(input) {
-                    handle_text_input_key(*input, key, type, memory);
+                    // Firmware routing semantics: the widget reports consumption
+                    // and only an unconsumed back bubbles into dispatcher
+                    // navigation — that is how short-back exits the keyboard
+                    // while long/repeat back stay inside as backspace.
+                    const bool consumed = handle_text_input_key(*input, key, type, memory);
                     dispatcher->redraw_pending = true;
+                    if(!consumed && key == InputKey::Back && type == InputType::Short) {
+                        emit_back_navigation(dispatcher);
+                    }
                     return Result<bool>::success(true);
                 }
             }
@@ -876,6 +884,7 @@ void GuiService::dispatch_current_view_draw(const std::shared_ptr<ViewDispatcher
 }
 
 void GuiService::pump_redraw(std::uint32_t current_tick) {
+    current_tick_ = current_tick;
     auto dispatcher = active_dispatcher();
     if(view_holder_ && view_holder_->attached && (!dispatcher || !dispatcher->running) &&
        !modal_file_browser_ && !modal_dialog_message_ && work_queue_->empty()) {

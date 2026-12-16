@@ -11,6 +11,7 @@
 #include <narval/services/firmware_assets.h>
 
 #include <algorithm>
+#include <map>
 #include <cstdlib>
 #include <narval/memory/guest_string.h>
 #include <narval/services/u8g2_font.h>
@@ -1084,67 +1085,243 @@ Result<void> GuiService::variable_item_get_context(ApiInvocation& invocation) {
 
 namespace {
 
-constexpr std::array<const char*, 4> kKeyboardRows{
-    "1234567890",
-    "qwertyuiop",
-    "asdfghjkl;",
-    "zxcvbnm<>_",
+// Firmware text_input.c keyboard geometry, verbatim: three rows of keys
+// placed by explicit offsets inside a (1, 29) origin, digits riding the
+// right edge of every row, the wide icon keys (backspace 16x9, save 24x11)
+// between letters and digits. '\r' and '\b' are the firmware's marker
+// glyphs for the save and backspace keys — never inserted as text.
+constexpr char kEnterKey = '\r';
+constexpr char kBackspaceKey = '\b';
+constexpr std::int32_t kKeyboardOriginX = 1;
+constexpr std::int32_t kKeyboardOriginY = 29;
+
+struct TextInputKeyDef {
+    char glyph;
+    std::int32_t x;
+    std::int32_t y;
 };
 
-char keyboard_key_at(std::uint32_t x, std::uint32_t y, bool uppercase) {
-    if(y >= kKeyboardRows.size()) return '\0';
-    const char* row = kKeyboardRows[y];
-    const std::size_t len = std::strlen(row);
-    if(x >= len) return '\0';
-    char c = row[x];
-    if(uppercase && c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
-    return c;
+constexpr TextInputKeyDef kKeyboardRow1[] = {
+    {'q', 1, 8}, {'w', 10, 8}, {'e', 19, 8}, {'r', 28, 8}, {'t', 37, 8},
+    {'y', 46, 8}, {'u', 55, 8}, {'i', 64, 8}, {'o', 73, 8}, {'p', 82, 8},
+    {'0', 91, 8}, {'1', 100, 8}, {'2', 110, 8}, {'3', 120, 8},
+};
+constexpr TextInputKeyDef kKeyboardRow2[] = {
+    {'a', 1, 20}, {'s', 10, 20}, {'d', 19, 20}, {'f', 28, 20}, {'g', 37, 20},
+    {'h', 46, 20}, {'j', 55, 20}, {'k', 64, 20}, {'l', 73, 20},
+    {kBackspaceKey, 82, 20},
+    {'4', 100, 20}, {'5', 110, 20}, {'6', 120, 20},
+};
+constexpr TextInputKeyDef kKeyboardRow3[] = {
+    {'z', 1, 32}, {'x', 10, 32}, {'c', 19, 32}, {'v', 28, 32}, {'b', 37, 32},
+    {'n', 46, 32}, {'m', 55, 32}, {'_', 64, 32},
+    {kEnterKey, 74, 32},
+    {'7', 100, 32}, {'8', 110, 32}, {'9', 120, 32},
+};
+
+struct TextInputRow {
+    const TextInputKeyDef* keys;
+    std::uint32_t count;
+};
+
+constexpr std::array<TextInputRow, 3> kKeyboardRows{{
+    {kKeyboardRow1, sizeof(kKeyboardRow1) / sizeof(kKeyboardRow1[0])},
+    {kKeyboardRow2, sizeof(kKeyboardRow2) / sizeof(kKeyboardRow2[0])},
+    {kKeyboardRow3, sizeof(kKeyboardRow3) / sizeof(kKeyboardRow3[0])},
+}};
+
+std::uint32_t keyboard_row_size(std::uint32_t row) {
+    return row < kKeyboardRows.size() ? kKeyboardRows[row].count : 0;
 }
 
+const TextInputKeyDef* keyboard_key(std::uint32_t row, std::uint32_t column) {
+    if(row >= kKeyboardRows.size() || column >= kKeyboardRows[row].count) return nullptr;
+    return &kKeyboardRows[row].keys[column];
+}
+
+char uppercase_of(char c) {
+    return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+}
+
+// Host-side decode of a builtin firmware icon's frame zero. Frame payloads
+// carry the same compress-format header decode_icon_frame handles in guest
+// memory — is_compressed byte, reserved, little-endian size, heatshrink
+// stream — so this is the raw-span mirror of that logic. Icons are immutable
+// firmware content and the keyboard repaints them every frame, so decoded
+// bitmaps are cached by name.
 } // namespace
 
+std::optional<GuiService::DecodedIcon> GuiService::decode_builtin_icon(const char* name) {
+    static std::map<std::string, std::optional<GuiService::DecodedIcon>> cache;
+    if(auto it = cache.find(name); it != cache.end()) return it->second;
+
+    std::optional<GuiService::DecodedIcon> result;
+    if(const FirmwareIconData* icon = firmware_icon_find(name)) {
+        const std::uint8_t* frame = icon->data + icon->frame_offsets[0];
+        const std::size_t row_bytes = (icon->width + 7u) / 8u;
+        const std::size_t data_size = row_bytes * icon->height;
+
+        GuiService::DecodedIcon decoded;
+        decoded.width = icon->width;
+        decoded.height = icon->height;
+        if(frame[0] != 0) {
+            const std::uint32_t compressed_size =
+                static_cast<std::uint32_t>(frame[2]) | (static_cast<std::uint32_t>(frame[3]) << 8u);
+            HeatshrinkDecoder decoder(frame + 4, compressed_size);
+            decoded.bits = decoder.decode(data_size);
+        } else {
+            decoded.bits.assign(frame + 1, frame + 1 + data_size);
+        }
+        if(decoded.bits.size() >= data_size) result = std::move(decoded);
+    }
+    cache.emplace(name, result);
+    return result;
+}
+
 void GuiService::draw_text_input_host(TextInputObject& input) {
+    // The validator message self-hides four virtual seconds after appearing
+    // (firmware runs a one-shot timer); the pump supplies virtual time, so
+    // the check lives where the overlay is drawn.
+    if(input.validator_visible && input.validator_shown_tick != 0 &&
+       current_tick_ - input.validator_shown_tick >= 4000) {
+        input.validator_visible = false;
+    }
+
     framebuffer_.clear();
     CanvasObject canvas;
     canvas.framebuffer = &framebuffer_;
     canvas.color = 1;
     canvas.orientation = 0;
+    canvas.font = 0;
 
-    if(!input.validator_error.empty()) {
-        std::string first_line = input.validator_error.substr(0, input.validator_error.find('\n'));
-        draw_text(canvas, 2, 0, first_line);
-    } else if(!input.header.empty()) {
-        draw_text(canvas, 2, 0, input.header);
+    // Rounded-frame outline from the filled-round primitive: paint the
+    // shape, erode one pixel inside with the inverse color — corner rounding
+    // stays consistent everywhere because one rasterizer serves both.
+    auto rframe = [&](CanvasObject& c, std::int32_t x, std::int32_t y,
+                      std::uint32_t w, std::uint32_t h, std::uint32_t radius) {
+        const std::uint32_t saved = c.color;
+        c.color = 1;
+        fill_rect_rounded(c, x, y, w, h, radius);
+        c.color = 0;
+        fill_rect_rounded(c, x + 1, y + 1, w - 2, h - 2, radius > 0 ? radius - 1 : 0);
+        c.color = saved;
+    };
+
+    // Firmware layout: primary-font header, then the input box inside a
+    // slightly rounded frame — the frame is part of the widget identity,
+    // not decoration. Baseline semantics mirror canvas_draw_str.
+    if(!input.header.empty()) {
+        draw_text(canvas, 2, 8, input.header);
     }
-    fill_rect(canvas, 2, 12, 124, 11, true);
-    canvas.color = 0;
-    std::string shown = input.text.empty() ? std::string(" ") : input.text;
-    if(shown.size() > 19) shown = shown.substr(shown.size() - 19);
-    draw_text(canvas, 4, 14, shown);
-    canvas.color = 1;
+    rframe(canvas, 1, 12, 126, 15, 2);
 
-    const std::int32_t key_w = 12;
-    const std::int32_t key_h = 9;
-    const std::int32_t origin_y = 28;
+    // Text scrolls left with a leading ellipsis once it outgrows the box;
+    // the firmware measures with the primary font throughout.
+    const std::string& text = input.text;
+    std::int32_t start_x = 4;
+    std::int32_t needed_width = 120;
+    auto width_of = [&](const std::string& value) {
+        return active_font(canvas).utf8_width(value);
+    };
+    if(width_of(text) > needed_width) {
+        draw_text(canvas, start_x, 22, "...");
+        start_x += 6;
+        needed_width -= 8;
+    }
+    std::size_t skip = 0;
+    while(skip < text.size() && width_of(text.substr(skip)) > needed_width) {
+        ++skip;
+    }
+    const std::string shown = text.substr(skip);
+
+    if(input.clear_default_text) {
+        // Default text rides inverted inside its own box and the first
+        // keystroke replaces it wholesale — no cursor in this state.
+        const std::int32_t w = width_of(shown);
+        fill_rect_rounded(canvas, start_x - 1, 14, static_cast<std::uint32_t>(w) + 2, 10, 2);
+        canvas.color = 0;
+        draw_text(canvas, start_x, 22, shown);
+        canvas.color = 1;
+    } else {
+        // Firmware's cursor is two hairline bars one pixel apart — reads as
+        // a single thick caret at lcd scale.
+        const std::int32_t w = width_of(shown);
+        draw_text(canvas, start_x + w + 1, 22, "|");
+        draw_text(canvas, start_x + w + 2, 22, "|");
+        draw_text(canvas, start_x, 22, shown);
+    }
+
+    // Keyboard in profont11. Glyphs draw uppercase when the next keystroke
+    // would produce uppercase (empty text or the default-text state) — the
+    // preview is part of the firmware's sentence-case model.
+    canvas.font = 2;
+    const bool preview_upper = input.clear_default_text || input.text.empty();
     for(std::uint32_t row = 0; row < kKeyboardRows.size(); ++row) {
-        const char* keys = kKeyboardRows[row];
-        for(std::uint32_t col = 0; col < std::strlen(keys); ++col) {
-            const std::int32_t x = static_cast<std::int32_t>(col) * key_w + 2;
-            const std::int32_t y = origin_y + static_cast<std::int32_t>(row) * key_h;
-            char c = keyboard_key_at(col, row, input.uppercase);
-            const bool selected = input.cursor_x == col && input.cursor_y == row;
+        const auto& keys = kKeyboardRows[row];
+        for(std::uint32_t column = 0; column < keys.count; ++column) {
+            const auto& key = keys.keys[column];
+            const std::int32_t kx = kKeyboardOriginX + key.x;
+            const std::int32_t ky = kKeyboardOriginY + key.y;
+            const bool selected = input.cursor_y == row && input.cursor_x == column;
+            if(key.glyph == kEnterKey) {
+                auto icon = decode_builtin_icon(selected ? "I_KeySaveSelected_24x11" : "I_KeySave_24x11");
+                if(icon) paint_icon(canvas, kx, ky, *icon);
+                continue;
+            }
+            if(key.glyph == kBackspaceKey) {
+                auto icon = decode_builtin_icon(selected ? "I_KeyBackspaceSelected_16x9" : "I_KeyBackspace_16x9");
+                if(icon) paint_icon(canvas, kx, ky, *icon);
+                continue;
+            }
             if(selected) {
-                fill_rect(canvas, x, y, key_w - 1, key_h - 1, true);
+                canvas.color = 1;
+                fill_rect(canvas, kx - 1, ky - 8, 7, 10, true);
                 canvas.color = 0;
             }
-            draw_text(canvas, x + 3, y + 1, std::string(1, c));
+            const char glyph = preview_upper ? uppercase_of(key.glyph) : key.glyph;
+            draw_glyph(canvas, kx, ky, glyph);
             canvas.color = 1;
         }
+    }
+
+    if(input.validator_visible) {
+        // Firmware overlay: white-out box, double rounded frame, warning
+        // dolphin, secondary-font multiline reason. Drawn over the keyboard.
+        canvas.font = 1;
+        canvas.color = 0;
+        fill_rect(canvas, 8, 10, 110, 48, true);
+        canvas.color = 1;
+        auto dolphin = decode_builtin_icon("I_WarningDolphin_45x42");
+        if(dolphin) paint_icon(canvas, 10, 14, *dolphin);
+        rframe(canvas, 8, 8, 112, 50, 3);
+        rframe(canvas, 9, 9, 110, 48, 2);
+        std::int32_t line_y = 20;
+        std::string line;
+        for(char c : input.validator_error) {
+            if(c == '\n') {
+                draw_text(canvas, 62, line_y, line);
+                line.clear();
+                line_y += 9;
+            } else {
+                line += c;
+            }
+        }
+        if(!line.empty()) draw_text(canvas, 62, line_y, line);
     }
 }
 
 bool GuiService::handle_text_input_key(TextInputObject& input, InputKey key, InputType type, GuestMemory& memory) {
-    if(type != InputType::Short && type != InputType::Repeat && type != InputType::Long) return false;
+    const bool actionable =
+        type == InputType::Short || type == InputType::Long || type == InputType::Repeat;
+    if(!actionable) return false;
+
+    // Firmware dismissal semantics: while the validator overlay is up, the
+    // first real key event hides it and is consumed — it never reaches the
+    // keyboard underneath.
+    if(input.validator_visible) {
+        input.validator_visible = false;
+        return true;
+    }
 
     auto write_buffer = [&]() {
         if(input.buffer_ptr == 0 || input.buffer_size == 0) return;
@@ -1155,73 +1332,144 @@ bool GuiService::handle_text_input_key(TextInputObject& input, InputKey key, Inp
         (void)memory.write(GuestPtr{input.buffer_ptr}, std::span<const std::byte>(bytes.data(), bytes.size()));
     };
 
-    if(type == InputType::Long && key == InputKey::Back) {
-        // Host-side validation mirror: the corpus-wide usage pattern passes
-        // validator_is_file_callback with a ValidatorIsFileObject context, so
-        // validating that object host-side covers file-save flows without a
-        // round-trip through guest code. Custom guest validators are not
-        // invoked (rare); input completes unvalidated for them.
-        if(input.validator_context != 0) {
-            if(auto validator = handles_->get<ValidatorIsFileObject>(input.validator_context)) {
-                std::string error_text;
-                if(!validate_file_name(vfs_, validator->folder, validator->extension, validator->current_name, input.text, error_text)) {
-                    input.validator_error = error_text;
-                    return true;
-                }
-                input.validator_error.clear();
+    auto backspace = [&]() {
+        // Firmware: with the default text pending the buffer counts as one
+        // unit, so a single backspace drops it wholesale.
+        if(input.clear_default_text) {
+            input.text.clear();
+        } else if(!input.text.empty()) {
+            input.text.pop_back();
+        }
+        write_buffer();
+    };
+
+    auto complete = [&]() {
+        write_buffer();
+        GuestWorkItem work;
+        work.function = GuestPtr{input.result_callback};
+        work.args = {input.context, 0, 0, 0};
+        work.arg_count = 1;
+        work.debug_name = "text-input-result";
+        work_queue_->push(std::move(work));
+    };
+
+    // Navigation runs for short, long and repeat alike — the firmware makes
+    // no distinction, held keys scroll the cursor through the rows.
+    const std::uint32_t rows = static_cast<std::uint32_t>(kKeyboardRows.size());
+    if(key == InputKey::Up) {
+        if(input.cursor_y > 0) {
+            --input.cursor_y;
+            // Column correction toward the right-aligned digit keys,
+            // verbatim from firmware handle_up/down.
+            if(static_cast<std::int32_t>(input.cursor_x) >
+               static_cast<std::int32_t>(keyboard_row_size(input.cursor_y)) - 6) {
+                ++input.cursor_x;
             }
         }
-        if(input.result_callback != 0) {
-            write_buffer();
-            GuestWorkItem work;
-            work.function = GuestPtr{input.result_callback};
-            work.args = {input.context, 0, 0, 0};
-            work.arg_count = 1;
-            work.debug_name = "text-input-result";
-            work_queue_->push(std::move(work));
+        return true;
+    }
+    if(key == InputKey::Down) {
+        if(input.cursor_y + 1 < rows) {
+            ++input.cursor_y;
+            if(static_cast<std::int32_t>(input.cursor_x) >
+               static_cast<std::int32_t>(keyboard_row_size(input.cursor_y)) - 4) {
+                --input.cursor_x;
+            }
+        }
+        return true;
+    }
+    if(key == InputKey::Left) {
+        if(input.cursor_x > 0) {
+            --input.cursor_x;
+        } else {
+            input.cursor_x = keyboard_row_size(input.cursor_y) - 1;
+        }
+        return true;
+    }
+    if(key == InputKey::Right) {
+        if(input.cursor_x + 1 < keyboard_row_size(input.cursor_y)) {
+            ++input.cursor_x;
+        } else {
+            input.cursor_x = 0;
         }
         return true;
     }
 
     if(key == InputKey::Back) {
-        if(!input.text.empty()) {
-            input.text.pop_back();
-            write_buffer();
+        if(type == InputType::Short) {
+            // Short back is unconsumed: it bubbles to the dispatcher and
+            // leaves the input — deletion is the long/repeat press.
+            return false;
         }
+        backspace();
         return true;
     }
-    if(key == InputKey::Left && input.cursor_x > 0) {
-        --input.cursor_x;
-        return true;
-    }
-    if(key == InputKey::Right) {
-        const char* row = kKeyboardRows[input.cursor_y];
-        if(input.cursor_x + 1 < std::strlen(row)) ++input.cursor_x;
-        return true;
-    }
-    if(key == InputKey::Up && input.cursor_y > 0) {
-        --input.cursor_y;
-        const char* row = kKeyboardRows[input.cursor_y];
-        if(input.cursor_x >= std::strlen(row)) input.cursor_x = static_cast<std::uint32_t>(std::strlen(row)) - 1;
-        return true;
-    }
-    if(key == InputKey::Down && input.cursor_y + 1 < kKeyboardRows.size()) {
-        ++input.cursor_y;
-        const char* row = kKeyboardRows[input.cursor_y];
-        if(input.cursor_x >= std::strlen(row)) input.cursor_x = static_cast<std::uint32_t>(std::strlen(row)) - 1;
-        return true;
-    }
+
     if(key == InputKey::Ok) {
-        const char c = keyboard_key_at(input.cursor_x, input.cursor_y, input.uppercase);
-        if(c == '<') {
-            if(!input.text.empty()) input.text.pop_back();
-        } else if(c == '>') {
-            input.uppercase = !input.uppercase;
-        } else if(c == '_') {
-            input.text.push_back(' ');
-        } else if(c != '\0') {
-            input.text.push_back(c);
+        const TextInputKeyDef* key_def = keyboard_key(input.cursor_y, input.cursor_x);
+        if(key_def == nullptr) return true;
+        // Sentence-case model: the next letter is uppercase when the field
+        // is empty or the default text is still pending; a long ok press
+        // inverts whatever the default would be.
+        bool toggle_case = input.text.empty() || input.clear_default_text;
+        if(type == InputType::Long) toggle_case = !toggle_case;
+        char selected = key_def->glyph;
+        if(toggle_case) selected = uppercase_of(selected);
+
+        if(key_def->glyph == kEnterKey) {
+            bool valid = true;
+            if(input.validator_callback != 0) {
+                write_buffer();
+                if(input.validator_string_handle == 0) {
+                    input.validator_string_handle =
+                        handles_->insert(std::make_shared<FuriService::StringObject>());
+                }
+                if(invoker_ != nullptr) {
+                    auto verdict = invoker_->invoke_sync(
+                        input.validator_callback,
+                        {input.buffer_ptr, input.validator_string_handle, input.validator_context, 0},
+                        3);
+                    if(verdict) {
+                        valid = verdict.value() != 0;
+                    } else {
+                        // Infrastructure failure (recursion cap, budget) is
+                        // not a verdict — firmware has no such outcome, so
+                        // the input completes exactly like the pre-validator
+                        // flow rather than wedging the user in the keyboard.
+                        valid = true;
+                    }
+                }
+                if(!valid) {
+                    if(auto object = handles_->get<FuriService::StringObject>(input.validator_string_handle)) {
+                        if(object->size > 0 && object->data != 0) {
+                            auto bytes = memory.read(GuestPtr{object->data}, object->size);
+                            if(bytes) {
+                                input.validator_error.assign(
+                                    reinterpret_cast<const char*>(bytes.value().data()), bytes.value().size());
+                            }
+                        }
+                    }
+                    input.validator_visible = true;
+                    input.validator_shown_tick = current_tick_;
+                    return true;
+                }
+            }
+            if(valid && input.result_callback != 0 && input.text.size() >= input.minimum_length) {
+                complete();
+            }
+            input.clear_default_text = false;
+            return true;
         }
+
+        if(key_def->glyph == kBackspaceKey) {
+            backspace();
+        } else {
+            if(input.clear_default_text) input.text.clear();
+            if(input.text.size() + 1 < input.buffer_size) {
+                input.text.push_back(selected);
+            }
+        }
+        input.clear_default_text = false;
         write_buffer();
         return true;
     }
@@ -1236,6 +1484,9 @@ Result<void> GuiService::text_input_alloc(ApiInvocation& invocation) {
 Result<void> GuiService::text_input_free(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
+    if(auto input = handles_->get<TextInputObject>(handle.value())) {
+        if(input->validator_string_handle != 0) handles_->remove(input->validator_string_handle);
+    }
     handles_->remove(handle.value());
     invocation.set_result_u32(0);
     return Result<void>::success();
@@ -1251,6 +1502,11 @@ Result<void> GuiService::text_input_reset(ApiInvocation& invocation) {
     input->cursor_x = 0;
     input->cursor_y = 0;
     input->result_callback = 0;
+    input->validator_callback = 0;
+    input->validator_context = 0;
+    input->validator_error.clear();
+    input->validator_visible = false;
+    input->clear_default_text = false;
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -1297,16 +1553,36 @@ Result<void> GuiService::text_input_set_result_callback(ApiInvocation& invocatio
     input->context = context.value();
     input->buffer_ptr = buffer.value();
     input->buffer_size = size.value();
+    // clear_default_text is a bool in the sixth abi slot (first stack arg):
+    // the buffer content shows inverted until the first keystroke replaces
+    // it. Either way the buffer content is the initial text — firmware
+    // seeds the model from it unconditionally.
     auto clear_default = arg(invocation, 5);
-    if(clear_default && clear_default.value() == 0 && buffer.value() != 0) {
+    input->clear_default_text = clear_default && clear_default.value() != 0;
+    if(buffer.value() != 0) {
         auto existing = read_guest_cstring(invocation.memory(), GuestPtr{buffer.value()});
-        if(existing) input->text = existing.value();
+        if(existing) {
+            input->text = existing.value();
+            // Firmware: editing an already-filled buffer starts with the
+            // cursor parked on the save key — renames are one ok-press
+            // longer than the text, not a keyboard hike.
+            if(!input->text.empty()) {
+                input->cursor_y = 2;
+                input->cursor_x = 8;
+            }
+        }
     }
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
 
 Result<void> GuiService::text_input_set_minimum_length(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto length = arg(invocation, 1);
+    if(!handle || !length) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "minimum length args"));
+    auto input = handles_->get<TextInputObject>(handle.value());
+    if(!input) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid text input"));
+    input->minimum_length = length.value();
     invocation.set_result_u32(0);
     return Result<void>::success();
 }

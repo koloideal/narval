@@ -178,3 +178,210 @@ TEST(NumberInputTest, SaveKeyClampsToMax) {
     // editing state stays sane and digits render without crash.
     (void)gui.inject_input(narval::InputKey::Up, narval::InputType::Short, f.memory);
 }
+
+
+namespace {
+
+// Test double for synchronous guest callbacks: records the invocation and
+// returns a scripted verdict. Real guest execution is integration territory;
+// the validator contract only needs the boundary values.
+struct FakeInvoker : narval::GuestInvoker {
+    narval::Result<std::uint32_t> invoke_sync(
+        std::uint32_t function,
+        std::array<std::uint32_t, 4> args,
+        std::uint8_t arg_count) override {
+        ++calls;
+        last_function = function;
+        last_args = args;
+        last_arg_count = arg_count;
+        return narval::Result<std::uint32_t>::success(verdict);
+    }
+    int calls = 0;
+    std::uint32_t verdict = 1;
+    std::uint32_t last_function = 0;
+    std::array<std::uint32_t, 4> last_args{};
+    std::uint8_t last_arg_count = 0;
+};
+
+std::uint32_t make_text_input(Fixture& f, std::uint32_t buffer, std::uint32_t buffer_size) {
+    const std::uint32_t input = f.call_result("text_input_alloc", {});
+    EXPECT_NE(input, 0u);
+    // set_result_callback(input, cb, ctx, buffer, size, clear_default) —
+    // the sixth argument rides the first stack slot per abi ordering.
+    EXPECT_TRUE(f.call("text_input_set_result_callback",
+        {input, 0x1000f000, 0x42, buffer}, {buffer_size, 0}).has_value());
+    const std::uint32_t view = f.call_result("text_input_get_view", {input});
+    EXPECT_NE(view, 0u);
+    const std::uint32_t dispatcher = f.call_result("view_dispatcher_alloc", {});
+    EXPECT_TRUE(f.call("view_dispatcher_attach_to_gui", {dispatcher, 0, 0}).has_value());
+    // A navigation callback is what real applications register; without it
+    // dispatcher back-handling collapses to should_exit with no work item,
+    // which tests cannot observe through the queue.
+    EXPECT_TRUE(f.call("view_dispatcher_set_navigation_event_callback", {dispatcher, 0x1000bbbb}).has_value());
+    EXPECT_TRUE(f.call("view_dispatcher_add_view", {dispatcher, 1, view}).has_value());
+    EXPECT_TRUE(f.call("view_dispatcher_switch_to_view", {dispatcher, 1}).has_value());
+    return input;
+}
+
+bool key(Fixture& f, narval::InputKey k, narval::InputType t = narval::InputType::Short) {
+    auto result = f.gui->inject_input(k, t, f.memory);
+    return result.has_value() && result.value();
+}
+
+} // namespace
+
+TEST(TextInputTest, SaveCompletesThroughOnKeyboardEnterNotBack) {
+    Fixture f;
+    const std::uint32_t buffer = 0x20010000;
+    const std::uint32_t input = make_text_input(f, buffer, 32);
+
+    // Navigate onto the save key: row 3 (index 2), column 8 is ENTER.
+    // Start at (0,0): down,down then right x8 lands exactly on it.
+    key(f, narval::InputKey::Down);
+    key(f, narval::InputKey::Down);
+    for(int i = 0; i < 8; ++i) key(f, narval::InputKey::Right);
+    const std::size_t work_before = f.work_queue.size();
+    EXPECT_TRUE(key(f, narval::InputKey::Ok));
+    // The save key fired the result callback — a work item is queued.
+    EXPECT_GT(f.work_queue.size(), work_before);
+}
+
+TEST(TextInputTest, LongBackDoesNotSaveButBackspaces) {
+    Fixture f;
+    const std::uint32_t buffer = 0x20010000;
+    make_text_input(f, buffer, 32);
+    // Type one letter: cursor starts at (0,0) which is 'q'.
+    key(f, narval::InputKey::Ok);
+    auto written = f.read_byte(narval::GuestPtr{buffer});
+    ASSERT_TRUE(written.has_value());
+    EXPECT_EQ(written.value(), static_cast<std::uint8_t>('Q'));
+
+    const std::size_t work_before = f.work_queue.size();
+    EXPECT_TRUE(key(f, narval::InputKey::Back, narval::InputType::Long));
+    // No result callback fired — long back deleted the character instead.
+    EXPECT_EQ(f.work_queue.size(), work_before);
+    written = f.read_byte(narval::GuestPtr{buffer});
+    ASSERT_TRUE(written.has_value());
+    EXPECT_EQ(written.value(), 0);
+}
+
+TEST(TextInputTest, ShortBackBubblesIntoDispatcherNavigation) {
+    Fixture f;
+    make_text_input(f, 0x20010000, 32);
+    // Firmware: short back is not consumed by the keyboard — it bubbles to
+    // the dispatcher, whose default navigation produces the exit work item.
+    ASSERT_TRUE(key(f, narval::InputKey::Back, narval::InputType::Short));
+    bool navigation_seen = false;
+    while(auto item = f.work_queue.pop()) {
+        if(item->debug_name == "view-navigation") navigation_seen = true;
+    }
+    EXPECT_TRUE(navigation_seen);
+}
+
+TEST(TextInputTest, FirstLetterIsUppercaseRestLowercase) {
+    Fixture f;
+    const std::uint32_t buffer = 0x20010000;
+    make_text_input(f, buffer, 32);
+    key(f, narval::InputKey::Ok);  // 'Q' — sentence-case on empty field
+    key(f, narval::InputKey::Left);  // wrap to end of row 0, then back to 'q'
+    key(f, narval::InputKey::Right);
+    key(f, narval::InputKey::Ok);  // 'q' — lowercase once text non-empty
+    auto first = f.read_byte(narval::GuestPtr{buffer});
+    auto second = f.read_byte(narval::GuestPtr{buffer + 1});
+    ASSERT_TRUE(first.has_value());
+    ASSERT_TRUE(second.has_value());
+    EXPECT_EQ(first.value(), static_cast<std::uint8_t>('Q'));
+    EXPECT_EQ(second.value(), static_cast<std::uint8_t>('q'));
+}
+
+TEST(TextInputTest, MinimumLengthGatesCompletion) {
+    Fixture f;
+    const std::uint32_t buffer = 0x20010000;
+    const std::uint32_t input = make_text_input(f, buffer, 32);
+    ASSERT_TRUE(f.call("text_input_set_minimum_length", {input, 3}).has_value());
+
+    key(f, narval::InputKey::Ok);  // one letter, below minimum
+    key(f, narval::InputKey::Down);
+    key(f, narval::InputKey::Down);
+    for(int i = 0; i < 8; ++i) key(f, narval::InputKey::Right);
+    const std::size_t work_before = f.work_queue.size();
+    key(f, narval::InputKey::Ok);
+    EXPECT_EQ(f.work_queue.size(), work_before);  // blocked: 1 < 3
+}
+
+TEST(TextInputTest, ValidatorRejectionBlocksCompletionAndShows) {
+    Fixture f;
+    FakeInvoker invoker;
+    invoker.verdict = 0;  // reject everything
+    f.gui->set_guest_invoker(&invoker);
+    const std::uint32_t buffer = 0x20010000;
+    const std::uint32_t input = make_text_input(f, buffer, 32);
+    ASSERT_TRUE(f.call("text_input_set_validator", {input, 0x1000aaaa, 0x99}).has_value());
+
+    key(f, narval::InputKey::Ok);  // type one letter
+    key(f, narval::InputKey::Down);
+    key(f, narval::InputKey::Down);
+    for(int i = 0; i < 8; ++i) key(f, narval::InputKey::Right);
+    const std::size_t work_before = f.work_queue.size();
+    key(f, narval::InputKey::Ok);  // save attempt → validator invoked
+    EXPECT_EQ(invoker.calls, 1);
+    EXPECT_EQ(invoker.last_function, 0x1000aaaau);
+    EXPECT_EQ(invoker.last_arg_count, 3);
+    // Validator said no: no completion work item appeared.
+    EXPECT_EQ(f.work_queue.size(), work_before);
+    // Dismissal: the next real key event is consumed hiding the overlay.
+    EXPECT_TRUE(key(f, narval::InputKey::Left));
+}
+
+TEST(TextInputTest, ValidatorPassCompletes) {
+    Fixture f;
+    FakeInvoker invoker;
+    invoker.verdict = 1;
+    f.gui->set_guest_invoker(&invoker);
+    const std::uint32_t buffer = 0x20010000;
+    const std::uint32_t input = make_text_input(f, buffer, 32);
+    ASSERT_TRUE(f.call("text_input_set_validator", {input, 0x1000aaaa, 0x99}).has_value());
+
+    key(f, narval::InputKey::Ok);
+    key(f, narval::InputKey::Down);
+    key(f, narval::InputKey::Down);
+    for(int i = 0; i < 8; ++i) key(f, narval::InputKey::Right);
+    const std::size_t work_before = f.work_queue.size();
+    key(f, narval::InputKey::Ok);
+    EXPECT_EQ(invoker.calls, 1);
+    EXPECT_GT(f.work_queue.size(), work_before);
+}
+
+TEST(TextInputTest, ClearDefaultTextReplacesOnFirstKeystroke) {
+    Fixture f;
+    const std::uint32_t buffer = 0x20010000;
+    // Pre-seed the buffer with a default name.
+    const char* seed = "default";
+    for(const char* c = seed; ; ++c) {
+        ASSERT_TRUE(f.write_byte(narval::GuestPtr{buffer + (c - seed)}, static_cast<std::uint8_t>(*c)));
+        if(*c == 0) break;
+    }
+    const std::uint32_t input = f.call_result("text_input_alloc", {});
+    ASSERT_NE(input, 0u);
+    // clear_default = 1 in the first stack slot after size.
+    ASSERT_TRUE(f.call("text_input_set_result_callback",
+        {input, 0x1000f000, 0x42, buffer}, {32, 1}).has_value());
+    const std::uint32_t view = f.call_result("text_input_get_view", {input});
+    const std::uint32_t dispatcher = f.call_result("view_dispatcher_alloc", {});
+    ASSERT_TRUE(f.call("view_dispatcher_attach_to_gui", {dispatcher, 0, 0}).has_value());
+    ASSERT_TRUE(f.call("view_dispatcher_add_view", {dispatcher, 1, view}).has_value());
+    ASSERT_TRUE(f.call("view_dispatcher_switch_to_view", {dispatcher, 1}).has_value());
+
+    // Cursor starts on the save key (pre-filled buffer) — walk back to the
+    // top-left letter first: left x8 to row start, up up to row zero.
+    for(int i = 0; i < 8; ++i) key(f, narval::InputKey::Left);
+    key(f, narval::InputKey::Up);
+    key(f, narval::InputKey::Up);
+    key(f, narval::InputKey::Ok);  // type 'q' — replaces the whole default
+    auto first = f.read_byte(narval::GuestPtr{buffer});
+    auto second = f.read_byte(narval::GuestPtr{buffer + 1});
+    ASSERT_TRUE(first.has_value());
+    ASSERT_TRUE(second.has_value());
+    EXPECT_EQ(first.value(), static_cast<std::uint8_t>('Q'));
+    EXPECT_EQ(second.value(), 0);
+}

@@ -310,6 +310,14 @@ Result<void> GuiService::view_dispatcher_set_event_callback_context(ApiInvocatio
     return Result<void>::success();
 }
 
+Result<void> GuiService::view_dispatcher_enable_queue(ApiInvocation& invocation) {
+    // Firmware: UNUSED(view_dispatcher) — a legacy no-op kept for abi
+    // compatibility. Registered so lenient resolution stops reporting it
+    // as a stub; the correct behavior is literally doing nothing.
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
 Result<void> GuiService::view_dispatcher_set_navigation_event_callback(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());

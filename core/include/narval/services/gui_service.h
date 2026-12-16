@@ -292,10 +292,20 @@ private:
         std::uint32_t buffer_size = 0;
         std::uint32_t cursor_x = 0;
         std::uint32_t cursor_y = 0;
-        bool uppercase = false;
+        // Firmware TextInputModel state: the default text is shown inverted
+        // and the first glyph typed replaces it wholesale; minimum_length
+        // gates completion through the on-keyboard save key.
+        bool clear_default_text = false;
+        std::uint32_t minimum_length = 0;
         std::uint32_t validator_callback = 0;
         std::uint32_t validator_context = 0;
+        // Firmware allocates one FuriString per text input as the validator's
+        // error out-param. Opaque to guest code, so a handle-table string is
+        // a faithful stand-in — every furi_string api resolves it back.
+        std::uint32_t validator_string_handle = 0;
         std::string validator_error;
+        bool validator_visible = false;
+        std::uint32_t validator_shown_tick = 0;
     };
     struct ValidatorIsFileObject {
         std::string folder;
@@ -384,6 +394,7 @@ private:
     Result<void> view_dispatcher_remove_view(ApiInvocation& invocation);
     Result<void> view_dispatcher_switch_to_view(ApiInvocation& invocation);
     Result<void> view_dispatcher_run(ApiInvocation& invocation);
+    Result<void> view_dispatcher_enable_queue(ApiInvocation& invocation);
     Result<void> view_dispatcher_stop(ApiInvocation& invocation);
     Result<void> view_dispatcher_set_event_callback_context(ApiInvocation& invocation);
     Result<void> view_dispatcher_set_navigation_event_callback(ApiInvocation& invocation);
@@ -720,8 +731,16 @@ private:
     void draw_submenu_host(SubmenuObject& submenu);
     void fill_rect_rounded(CanvasObject& canvas, std::int32_t x, std::int32_t y, std::uint32_t w, std::uint32_t h, std::uint32_t radius);
     void draw_scrollbar(CanvasObject& canvas, std::uint32_t position, std::uint32_t count);
+    // Decodes frame zero of a builtin firmware icon (cached — the keyboard
+    // repaints the same icons every frame).
+    std::optional<DecodedIcon> decode_builtin_icon(const char* name);
     bool handle_submenu_input_host(SubmenuObject& submenu, InputKey key, InputType type);
     std::shared_ptr<ViewDispatcherObject> active_dispatcher();
+
+    // Virtual milliseconds of the latest pump tick — host widgets with
+    // firmware timer behavior (the validator overlay autohide) read it;
+    // pump_redraw refreshes it every slice.
+    std::uint32_t current_tick_ = 0;
 
     HandleTable* handles_;
     GuestWorkQueue* work_queue_;
