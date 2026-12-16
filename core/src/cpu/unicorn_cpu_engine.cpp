@@ -357,6 +357,12 @@ struct UnicornCpuEngine::Impl {
     // Debug flow trace (NARVAL_TRACE_FLOW): ring buffer of recent guest PCs,
     // dumped into the diagnostic on memory fault.
     bool trace_flow = std::getenv("NARVAL_TRACE_FLOW") != nullptr;
+    // Debug pc sampler (NARVAL_PC_SAMPLE=N): prints the guest pc every N
+    // instructions — localizes compute-bound spins without a full trace.
+    std::uint64_t pc_sample_every = []() {
+        const char* s = std::getenv("NARVAL_PC_SAMPLE");
+        return s != nullptr ? std::strtoull(s, nullptr, 10) : 0ull;
+    }();
     static constexpr std::size_t kFlowRingSize = 64;
     std::array<std::uint32_t, kFlowRingSize> flow_ring{};
     std::size_t flow_ring_pos = 0;
@@ -433,6 +439,9 @@ void UnicornCpuEngine::code_hook(uc_engine* uc, std::uint64_t address, std::uint
     auto* impl = static_cast<UnicornCpuEngine::Impl*>(user_data);
     ++impl->instructions_executed;
     impl->last_hook_pc = static_cast<std::uint32_t>(address);
+    if(impl->pc_sample_every != 0 && impl->instructions_executed % impl->pc_sample_every == 0) {
+        fprintf(stderr, "[pcsample] pc=0x%08x\n", impl->last_hook_pc);
+    }
     if(impl->trace_flow) {
         impl->flow_ring[impl->flow_ring_pos] = static_cast<std::uint32_t>(address);
         impl->flow_ring_pos = (impl->flow_ring_pos + 1) % Impl::kFlowRingSize;
