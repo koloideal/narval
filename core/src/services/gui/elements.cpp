@@ -98,24 +98,26 @@ Result<void> GuiService::elements_text_box(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
-namespace {
-
-Result<void> draw_button_element(ApiInvocation& invocation, int alignment) {
-    auto canvas_handle = invocation.arg32(0);
+Result<void> GuiService::draw_button_element(ApiInvocation& invocation, int alignment) {
+    // Exported firmware elements_button_left/center/right — guests drawing
+    // their own button bars (dialogs, custom views) depend on these; they
+    // used to silently render nothing at all.
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
     auto text_ptr = invocation.arg32(1);
-    if(!canvas_handle || !text_ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "button args"));
+    if(!text_ptr) return Result<void>::failure(text_ptr.error());
     std::string text;
     if(text_ptr.value() != 0) {
         auto read = read_guest_cstring(invocation.memory(), GuestPtr{text_ptr.value()});
         if(read) text = std::move(read.value());
     }
-    (void)canvas_handle;
-    (void)alignment;
+    // The call sites pass firmware ordering (left 0, center 2, right 1);
+    // the host helper reads 0=left, 1=right, anything-else=center, so the
+    // value passes through unchanged.
+    draw_elements_button_host(*canvas.value(), text, static_cast<std::uint32_t>(alignment));
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
-
-} // namespace
 
 Result<void> GuiService::elements_button_center(ApiInvocation& invocation) {
     return draw_button_element(invocation, 2);

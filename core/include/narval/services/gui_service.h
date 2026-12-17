@@ -625,6 +625,7 @@ private:
     void draw_aligned_multiline_host(CanvasObject& canvas, const std::string& content,
         std::int32_t x, std::int32_t y, std::uint32_t horizontal, std::uint32_t vertical);
     void draw_elements_button_host(CanvasObject& canvas, const std::string& label, std::uint32_t kind);
+    Result<void> draw_button_element(ApiInvocation& invocation, int alignment);
     static std::optional<std::uint32_t> dialog_key_result(
         const DialogExObject& dialog, InputKey key);
     bool handle_dialog_ex_key(DialogExObject& dialog, InputKey key);
