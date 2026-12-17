@@ -34,14 +34,16 @@ Result<void> GuiService::elements_string_fit_width(ApiInvocation& invocation) {
         return Result<void>::success();
     }
     std::string text = string_reader_(string_handle.value(), invocation.memory());
-    CanvasObject canvas;
-    canvas.color = 1;
-    constexpr std::uint32_t char_width = 6;
-    auto fits = [&](const std::string& s) {
-        return s.size() * char_width <= width.value();
-    };
-    if(!fits(text)) {
-        while(!text.empty() && !fits(text + "...")) text.pop_back();
+    // Firmware measures with the canvas's active font and reserves the
+    // ellipsis width up front; the fixed 6px cell guess under-measured
+    // every real font and clipped strings far earlier than hardware does.
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    const u8g2::Font font = active_font(*canvas.value());
+    const std::int32_t limit = static_cast<std::int32_t>(width.value());
+    if(font.utf8_width(text) > limit) {
+        const std::int32_t budget = limit - font.utf8_width("...");
+        while(!text.empty() && font.utf8_width(text) > budget) text.pop_back();
         text += "...";
         (void)string_writer_(string_handle.value(), text, invocation.memory());
     }
@@ -50,14 +52,21 @@ Result<void> GuiService::elements_string_fit_width(ApiInvocation& invocation) {
 }
 
 Result<void> GuiService::elements_text_box(ApiInvocation& invocation) {
-    // (canvas, x, y, w, h, halign, valign, text, strip_to_dots)
+    // Port of firmware elements_text_box: glyph-measured line filling with
+    // the font-parameter table from canvas.c, escape markers for bold/mono/
+    // inverse spans, the vertical distribution algorithm, and strip_to_dots
+    // ellipsis on the final line. The previous implementation invented a
+    // frame border firmware never draws and chopped lines at fixed cells.
     auto canvas = canvas_from(invocation);
     if(!canvas) return Result<void>::failure(canvas.error());
     auto x = arg(invocation, 1);
     auto y = arg(invocation, 2);
     auto w = arg(invocation, 3);
     auto h = arg(invocation, 4);
+    auto horizontal = arg(invocation, 5);
+    auto vertical = arg(invocation, 6);
     auto text_ptr = arg(invocation, 7);
+    auto strip = arg(invocation, 8);
     if(!x || !y || !w || !h || !text_ptr) {
         return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "text box args"));
     }
@@ -66,34 +75,204 @@ Result<void> GuiService::elements_text_box(ApiInvocation& invocation) {
         auto read = read_guest_cstring(invocation.memory(), GuestPtr{text_ptr.value()});
         if(read) text = std::move(read.value());
     }
-    // Frame border like the firmware text box element.
-    for(std::uint32_t xx = x.value(); xx < x.value() + w.value(); ++xx) {
-        set_canvas_pixel(*canvas.value(), static_cast<std::int32_t>(xx), static_cast<std::int32_t>(y.value()));
-        set_canvas_pixel(*canvas.value(), static_cast<std::int32_t>(xx),
-            static_cast<std::int32_t>(y.value() + h.value()) - 1);
-    }
-    for(std::uint32_t yy = y.value(); yy < y.value() + h.value(); ++yy) {
-        set_canvas_pixel(*canvas.value(), static_cast<std::int32_t>(x.value()), static_cast<std::int32_t>(yy));
-        set_canvas_pixel(*canvas.value(), static_cast<std::int32_t>(x.value() + w.value()) - 1,
-            static_cast<std::int32_t>(yy));
-    }
-    std::int32_t yy = static_cast<std::int32_t>(y.value()) + 10;
-    const std::int32_t bottom = static_cast<std::int32_t>(y.value() + h.value()) - 2;
-    const std::uint32_t max_chars = w.value() > 10 ? (w.value() - 8) / 6 : 1;
-    std::string line;
-    for(char c : text) {
-        if(c == '\n' || line.size() >= max_chars) {
-            if(yy > bottom) break;
-            draw_text(*canvas.value(), static_cast<std::int32_t>(x.value()) + 4, yy, line);
-            yy += 10;
-            line.clear();
-            if(c == '\n') continue;
+    const std::int32_t box_x = static_cast<std::int32_t>(x.value());
+    const std::int32_t box_y = static_cast<std::int32_t>(y.value());
+    const std::int32_t width = static_cast<std::int32_t>(w.value());
+    const std::int32_t height = static_cast<std::int32_t>(h.value());
+    const bool strip_to_dots = strip && strip.value() != 0;
+    const std::uint32_t h_align = horizontal ? horizontal.value() : 0;
+    const std::uint32_t v_align = vertical ? vertical.value() : 2;
+
+    // canvas_font_params from firmware canvas.c, indexed by Font enum.
+    struct FontParams { int leading_default, leading_min, height, descender; };
+    static constexpr FontParams font_params[4] = {
+        {12, 11, 8, 2},  // FontPrimary
+        {11, 9, 7, 2},   // FontSecondary
+        {11, 9, 7, 2},   // FontKeyboard
+        {18, 16, 15, 0}, // FontBigNumbers
+    };
+
+    constexpr std::size_t max_lines = 7;
+    struct Line {
+        std::size_t start = 0;
+        std::size_t len = 0;
+        int leading_min = 0, leading_default = 0, height = 0, descender = 0;
+        std::int32_t x = 0, y = 0;
+    };
+    Line lines[max_lines];
+
+    bool bold = false, mono = false, inverse_present = false;
+    std::uint32_t current_font = 1; // FontSecondary
+    std::uint32_t prev_font = 1;
+    canvas.value()->font = 1;
+
+    int leading_min = font_params[1].leading_min;
+    int leading_default = font_params[1].leading_default;
+    int line_height = font_params[1].height;
+    int line_descender = font_params[1].descender;
+    std::int32_t line_width = 0;
+    std::size_t line_len = 0;
+    std::size_t line_start = 0;
+    int total_height_min = 0, total_height_default = 0;
+    std::size_t line_num = 0;
+    const std::int32_t dots_width = active_font(*canvas.value()).utf8_width("...");
+
+    auto glyph_w = [&](char c) -> std::int32_t {
+        return active_font(*canvas.value()).glyph_width(static_cast<std::uint8_t>(c));
+    };
+
+    bool full_processed = false;
+    for(std::size_t i = 0; !full_processed && line_num < max_lines;) {
+        const char c = i < text.size() ? text[i] : '\0';
+        line_len++;
+        if(prev_font != current_font) {
+            const FontParams& fp = font_params[current_font];
+            leading_min = std::max(leading_min, fp.leading_min);
+            leading_default = std::max(leading_default, fp.leading_default);
+            line_height = std::max(line_height, fp.height);
+            line_descender = std::max(line_descender, fp.descender);
+            prev_font = current_font;
         }
-        if(c != '\n') line += c;
+        if(c == '\x1b' && i + 1 < text.size()) {
+            ++i;
+            line_len++;
+            const char marker = text[i];
+            if(marker == '#') {
+                current_font = bold ? 1u : 0u;
+                canvas.value()->font = current_font;
+                bold = !bold;
+            } else if(marker == '*') {
+                current_font = mono ? 1u : 2u;
+                canvas.value()->font = 2;
+                mono = !mono;
+            } else if(marker == '!') {
+                inverse_present = true;
+            }
+            ++i;
+            continue;
+        }
+        if(c != '\n' && c != '\0') {
+            line_width += glyph_w(c);
+        }
+        if(c == '\n' || c == '\0' || line_width > width) {
+            std::size_t advance = i + 1;
+            if(line_width > width) {
+                line_width -= glyph_w(c);
+                line_len--;
+                advance = i; // reprocess the overflowing glyph on the next line
+            }
+            if(c == '\0') full_processed = true;
+            if(inverse_present) {
+                leading_min += 1;
+                leading_default += 1;
+                inverse_present = false;
+            }
+            if(total_height_min + leading_min > height) break;
+            Line& line = lines[line_num];
+            line.start = line_start;
+            // firmware counts the break character itself in len — the
+            // trailing newline/nul draws as a zero-width glyph, harmless.
+            line.len = line_len;
+            line.leading_min = leading_min;
+            line.leading_default = leading_default;
+            line.height = line_height;
+            line.descender = line_descender;
+            total_height_min += leading_min;
+            total_height_default += leading_default;
+            if(h_align == 4) line.x = box_x + (width - line_width) / 2;
+            else if(h_align == 1) line.x = box_x + (width - line_width);
+            else line.x = box_x;
+            line.y = total_height_min;
+            line_num++;
+            line_start = advance;
+            leading_min = font_params[current_font].leading_min;
+            leading_default = font_params[current_font].leading_default;
+            line_height = font_params[current_font].height;
+            line_descender = font_params[current_font].descender;
+            line_width = 0;
+            line_len = 0;
+            i = advance;
+            continue;
+        }
+        ++i;
     }
-    if(!line.empty() && yy <= bottom) {
-        draw_text(*canvas.value(), static_cast<std::int32_t>(x.value()) + 4, yy, line);
+
+    // Vertical distribution, firmware-exact.
+    if(line_num > 0) {
+        if(total_height_default < height) {
+            if(v_align == 2) lines[0].y = box_y + lines[0].height;
+            else if(v_align == 4) lines[0].y = box_y + lines[0].height + (height - total_height_default) / 2;
+            else if(v_align == 3) lines[0].y = box_y + lines[0].height + (height - total_height_default);
+            else lines[0].y = box_y + lines[0].height;
+            for(std::size_t i = 1; i < line_num; i++) {
+                lines[i].y = lines[i - 1].y + lines[i - 1].leading_default;
+            }
+        } else if(line_num > 1) {
+            // Tight fit: positions cascade from the measurement pass and the
+            // round-robin distributes the leftover pixels one at a time.
+            int free_pixels = height - total_height_min;
+            int filled = 0;
+            std::size_t j = 1;
+            lines[0].y = box_y + lines[0].height;
+            while(filled < free_pixels) {
+                lines[j].y = lines[j - 1].y + lines[j - 1].leading_min + 1;
+                filled++;
+                j = j % (line_num - 1) + 1;
+            }
+        }
     }
+
+    // Draw pass: per-glyph so inverse spans and font switches land exactly.
+    canvas.value()->font = 1;
+    bold = mono = false;
+    bool inverse = false;
+    current_font = 1;
+    for(std::size_t li = 0; li < line_num; li++) {
+        Line& line = lines[li];
+        std::int32_t pen_x = line.x;
+        for(std::size_t j = 0; j < line.len; j++) {
+            const char c = text[line.start + j];
+            if(c == '\x1b' && j + 1 < line.len) {
+                ++j;
+                const char marker = text[line.start + j];
+                if(marker == '#') {
+                    current_font = bold ? 1u : 0u;
+                    canvas.value()->font = current_font;
+                    bold = !bold;
+                    continue;
+                }
+                if(marker == '*') {
+                    current_font = mono ? 1u : 2u;
+                    canvas.value()->font = current_font;
+                    mono = !mono;
+                    continue;
+                }
+                if(marker == '!') {
+                    inverse = !inverse;
+                    continue;
+                }
+                continue;
+            }
+            canvas.value()->font = current_font;
+            const std::int32_t gw = glyph_w(c);
+            if(inverse) {
+                fill_rect(*canvas.value(), pen_x - 1, line.y - line.height - 1,
+                    gw + 1, line.height + line.descender + 2, true);
+                canvas.value()->color = 0;
+                draw_text(*canvas.value(), pen_x, line.y, std::string(1, c));
+                canvas.value()->color = 1;
+            } else {
+                if(li == line_num - 1 && strip_to_dots &&
+                   pen_x + gw + dots_width > box_x + width) {
+                    draw_text(*canvas.value(), pen_x, line.y, "...");
+                    break;
+                }
+                draw_text(*canvas.value(), pen_x, line.y, std::string(1, c));
+            }
+            pen_x += gw;
+        }
+    }
+    canvas.value()->font = 1;
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
