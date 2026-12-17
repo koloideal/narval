@@ -24,34 +24,52 @@ constexpr std::int32_t elements_char_width = 6;
 constexpr std::int32_t elements_canvas_width = 128;
 constexpr std::int32_t elements_canvas_height = 64;
 
-inline std::vector<std::string> elements_wrap_lines(
+// Width-aware port of firmware elements_get_max_chars_to_fit +
+// elements_multiline_text_aligned: lines fill the pixels the horizontal
+// alignment leaves available, and a line broken mid-segment carries the
+// firmware hyphen. Measuring with the real font is the whole point — the
+// fixed 6px guess under-measured primary-font text by half and pushed
+// centered lines off the right edge.
+template<typename WidthFn>
+inline std::vector<std::string> elements_wrap_lines_measured(
     const std::string& text,
     std::int32_t x,
-    std::uint32_t horizontal) {
+    std::uint32_t horizontal,
+    WidthFn&& width_of) {
     std::int32_t available = elements_canvas_width - x;
-    if(horizontal == 4) {
+    if(horizontal == 4) { // AlignCenter
         available = std::min(x, elements_canvas_width - x) * 2;
-    } else if(horizontal == 1) {
+    } else if(horizontal == 1) { // AlignRight
         available = x;
     }
     if(available < elements_char_width) available = elements_canvas_width;
-    const std::size_t max_chars = static_cast<std::size_t>(available / elements_char_width);
 
     std::vector<std::string> lines;
-    std::string current;
-    for(char c : text) {
-        if(c == '\n') {
-            lines.push_back(current);
-            current.clear();
+    std::string remaining = text;
+    while(!remaining.empty()) {
+        const std::size_t newline = remaining.find('\n');
+        const std::string segment = remaining.substr(0, newline);
+        std::size_t fit = segment.size();
+        while(fit > 0 && width_of(segment.substr(0, fit)) > available) --fit;
+        if(fit == 0 && !segment.empty()) fit = 1;
+
+        if(fit >= segment.size()) {
+            // Whole segment fits; consume it and the newline if present.
+            lines.push_back(segment);
+            remaining = newline != std::string::npos ? remaining.substr(newline + 1) : "";
             continue;
         }
-        current += c;
-        if(current.size() >= max_chars) {
-            lines.push_back(current);
-            current.clear();
-        }
+        // Mid-segment break: make room for the trailing dash, firmware style.
+        // cut must stay above one or the tail equals the segment and the
+        // loop makes no progress on pathologically narrow widths.
+        std::size_t cut = fit < 2 ? 2 : fit;
+        while(cut > 2 && width_of(segment.substr(0, cut - 1) + "-") > available) --cut;
+        lines.push_back(segment.substr(0, cut - 1) + "-");
+        const std::string tail = segment.substr(cut - 1);
+        remaining = newline != std::string::npos
+            ? tail + remaining.substr(newline)
+            : tail;
     }
-    if(!current.empty()) lines.push_back(current);
     return lines;
 }
 

@@ -837,13 +837,17 @@ void GuiService::draw_aligned_line(
     std::uint32_t horizontal,
     std::uint32_t vertical,
     const std::string& text) {
+    // canvas_draw_str_aligned semantics: horizontal shifts by the real ink
+    // width, vertical moves the baseline by the font ascent — AlignTop adds
+    // the full ascent, AlignCenter half of it, AlignBottom draws as-is.
+    const u8g2::Font font = active_font(canvas);
     std::int32_t xx = x;
     std::int32_t baseline = y;
-    const std::int32_t width = static_cast<std::int32_t>(text.size() * 6);
+    const std::int32_t width = font.utf8_width(text);
     if(horizontal == 1) xx -= width;
     else if(horizontal == 4) xx -= width / 2;
-    if(vertical == 2) baseline += 8;
-    else if(vertical == 4) baseline -= 4;
+    if(vertical == 2) baseline += font.ascent();
+    else if(vertical == 4) baseline += font.ascent() / 2;
     draw_text(canvas, xx, baseline, text);
 }
 

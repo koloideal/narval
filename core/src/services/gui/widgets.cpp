@@ -2000,10 +2000,20 @@ void GuiService::draw_popup_host(PopupObject& popup) {
     canvas.color = 1;
     canvas.orientation = 0;
 
+    // Firmware popup_view_draw_callback: the header renders in FontPrimary,
+    // the body text in FontSecondary — the body font is dramatically
+    // narrower, and several firmware layouts (the NFC hold-card screen
+    // among them) only fit their intended width because of it.
+    if(popup.icon) {
+        paint_icon(canvas, popup.icon_x, popup.icon_y, *popup.icon);
+    }
+    canvas.font = 0; // FontPrimary
     draw_aligned_multiline_host(canvas, popup.header, static_cast<std::int32_t>(popup.header_x),
         static_cast<std::int32_t>(popup.header_y), popup.header_h_align, popup.header_v_align);
+    canvas.font = 1; // FontSecondary
     draw_aligned_multiline_host(canvas, popup.text, static_cast<std::int32_t>(popup.text_x),
         static_cast<std::int32_t>(popup.text_y), popup.text_h_align, popup.text_v_align);
+    canvas.font = 0;
 }
 
 bool GuiService::handle_popup_key(PopupObject& popup) {
@@ -2129,7 +2139,10 @@ Result<void> GuiService::popup_set_icon(ApiInvocation& invocation) {
         auto icon = arg(invocation, 3);
         if(x) popup->icon_x = static_cast<std::int32_t>(x.value());
         if(y) popup->icon_y = static_cast<std::int32_t>(y.value());
-        if(icon) popup->icon_ptr = icon.value();
+        if(icon) {
+            popup->icon_ptr = icon.value();
+            popup->icon = decode_icon_frame(invocation.memory(), icon.value(), 0);
+        }
     }
     invocation.set_result_u32(0);
     return Result<void>::success();

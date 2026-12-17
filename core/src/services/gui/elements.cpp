@@ -149,13 +149,17 @@ Result<void> GuiService::elements_multiline_text_aligned(ApiInvocation& invocati
         return Result<void>::success();
     }
 
-    auto lines = elements_wrap_lines(text.value(), static_cast<std::int32_t>(x.value()), horizontal.value());
+    const u8g2::Font font = active_font(*canvas.value());
+    const std::int32_t font_height = font.ascent() - font.descent();
+    auto lines = elements_wrap_lines_measured(
+        text.value(), static_cast<std::int32_t>(x.value()), horizontal.value(),
+        [&](const std::string& s) { return font.utf8_width(s); });
     std::int32_t yy = static_cast<std::int32_t>(y.value());
     const std::int32_t count = static_cast<std::int32_t>(lines.size());
     if(vertical.value() == 3) {
-        yy -= elements_font_height * (count - 1);
+        yy -= font_height * (count - 1);
     } else if(vertical.value() == 4) {
-        yy -= (elements_font_height * (count - 1)) / 2;
+        yy -= (font_height * (count - 1)) / 2;
     }
 
     for(const auto& line : lines) {
@@ -166,7 +170,7 @@ Result<void> GuiService::elements_multiline_text_aligned(ApiInvocation& invocati
             horizontal.value(),
             vertical.value(),
             line);
-        yy += elements_font_height;
+        yy += font_height;
         if(yy > elements_canvas_height) break;
     }
     invocation.set_result_u32(0);

@@ -493,7 +493,7 @@ private fun CatalogTab(
     // never knows it, so the label is seeded here instead of degrading to
     // the raw-id fallback.
     var categoryFilter by remember { mutableStateOf<String?>(null) }
-    var categoryNames by remember { mutableStateOf(mapOf("system" to "System")) }
+    var categoryNames by remember { mutableStateOf(mapOf("system" to "system")) }
     // Retried whenever the listing changes and self-heals within the same
     // composition: the first attempt can fire while the network is still
     // down (offline disk cache fills the listing before connectivity comes
@@ -510,7 +510,7 @@ private fun CatalogTab(
                 emptyMap()
             }
             if (fetched.isNotEmpty()) {
-                categoryNames = fetched + mapOf("system" to "System")
+                categoryNames = fetched + mapOf("system" to "system")
                 return@LaunchedEffect
             }
             kotlinx.coroutines.delay(4000)
@@ -520,7 +520,9 @@ private fun CatalogTab(
         }
     }
     val presentIds = apps?.map { it.category }?.distinct() ?: emptyList()
-    val categories = presentIds.sortedBy { categoryNames[it] ?: it }
+    // The system group is pinned ahead of the generic row with a divider —
+    // firmware natives are a separate class of thing, not one more category.
+    val categories = presentIds.filter { it != "system" }.sortedBy { categoryNames[it] ?: it }
     val filtered = apps?.filter {
         (categoryFilter == null || it.category == categoryFilter) &&
             (query.isBlank() ||
@@ -570,7 +572,7 @@ private fun CatalogTab(
                 ),
             )
         }
-        if (categories.size > 1) {
+        if (presentIds.size > 1) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -580,7 +582,23 @@ private fun CatalogTab(
             ) {
                 androidx.compose.foundation.lazy.LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if ("system" in presentIds) {
+                        item {
+                            CategoryChip("system", categoryFilter == "system") {
+                                categoryFilter = if (categoryFilter == "system") null else "system"
+                            }
+                        }
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(16.dp)
+                                    .background(FlipperGray.copy(alpha = 0.4f)),
+                            )
+                        }
+                    }
                     item {
                         CategoryChip("all", categoryFilter == null) { categoryFilter = null }
                     }

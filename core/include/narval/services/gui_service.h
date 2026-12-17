@@ -307,6 +307,9 @@ private:
         std::uint32_t context = 0;
         std::uint32_t icon_ptr = 0;
         std::int32_t icon_x = 0, icon_y = 0;
+        // Frame zero decoded eagerly in popup_set_icon — guest memory is
+        // only reachable inside an invocation, not at draw time.
+        std::optional<DecodedIcon> icon;
     };
     struct TextInputObject {
         std::string header;
