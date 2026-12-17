@@ -1387,6 +1387,12 @@ void GuiService::merge_framebuffer_source(GuestMemory& memory) {
                     for(auto b : host) ones += __builtin_popcount(static_cast<unsigned char>(b));
                     fprintf(stderr, "[merge] fb-src=%08x ink=%zu\n", fb.value(), ones);
                 }
+                // The merge runs at draw-completion, so the copied bytes are
+                // a finished frame. Returning without publishing left raw-
+                // blitting apps reading the live buffer mid-clear on every
+                // consumer that samples between pumps.
+                published_frame_ = framebuffer_;
+                has_published_frame_ = true;
             }
             return;
         }
