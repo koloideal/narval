@@ -95,11 +95,18 @@ std::shared_ptr<RuntimeEntry> find(jlong handle) {
 void runtime_loop(std::shared_ptr<RuntimeEntry> entry) {
     using clock = std::chrono::steady_clock;
     auto last = clock::now();
+    // Sub-millisecond carry: advance_time ticks whole milliseconds only, and
+    // truncating each iteration's fraction would slow virtual time just as
+    // the previous flat +1ms raced it ahead (~1.5-2x at fast iterations).
+    // Input press synthesis and guest timers key off this clock, so it must
+    // track wall time, not loop cadence.
+    std::int64_t carry_ns = 0;
     while(!entry->stop_requested.load()) {
         if(entry->paused.load()) {
             // Frozen: virtual time must not advance, or input long-press
             // synthesis and guest timers would fire while the user is away.
             last = clock::now();
+            carry_ns = 0;
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             continue;
         }
@@ -114,9 +121,13 @@ void runtime_loop(std::shared_ptr<RuntimeEntry> entry) {
                 break;
             }
             const auto now = clock::now();
-            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - last);
+            carry_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count();
             last = now;
-            entry->host->advance_time(static_cast<std::uint32_t>(elapsed.count()) + 1);
+            const auto whole_ms = carry_ns / 1000000;
+            carry_ns -= whole_ms * 1000000;
+            if(whole_ms > 0) {
+                entry->host->advance_time(static_cast<std::uint32_t>(whole_ms));
+            }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
@@ -294,6 +305,17 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeInjectInput
     jint type) {
     auto entry = find(handle);
     if(!entry) return;
+    {
+        // Input diagnostics: one line per physical edge — the tap-vs-hold
+        // synthesis bugs reported against menu navigation need the exact
+        // event stream the shell produces, timestamped against the pump's
+        // virtual clock.
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        __android_log_print(
+            ANDROID_LOG_INFO, "narval-input", "inject key=%d type=%d at=%lld",
+            static_cast<int>(key), static_cast<int>(type), static_cast<long long>(ms % 100000));
+    }
     std::lock_guard lock(entry->mutex);
     (void)entry->host->inject_input(
         static_cast<narval::InputKey>(key),
