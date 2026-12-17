@@ -498,6 +498,13 @@ int command_run(const std::string& path, bool trace) {
             if(std::getenv("NARVAL_FB_HASH")) {
                 std::cout << "fbhash: slice " << slice << " hash=" << std::hex << fb_hash(host->framebuffer()) << std::dec << '\n';
             }
+            if(const char* stream_path = std::getenv("NARVAL_FB_STREAM")) {
+                // Per-slice raw frame capture for tear analysis: 1024 packed
+                // bytes per record, exactly what a concurrent consumer would
+                // sample between pumps.
+                std::ofstream stream(stream_path, std::ios::binary | std::ios::app);
+                stream.write(reinterpret_cast<const char*>(host->framebuffer().bytes().data()), 1024);
+            }
 
             while(auto effect = host->poll_notification_effect()) {
                 std::cout << "effect: slice " << slice

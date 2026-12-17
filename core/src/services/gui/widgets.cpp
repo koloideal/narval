@@ -1619,43 +1619,109 @@ void GuiService::refresh_file_browser_entries(FileBrowserObject& browser) {
 }
 
 void GuiService::draw_file_browser_host(FileBrowserObject& browser) {
+    // Layout ported from firmware modules/file_browser.c: rows of 12 px
+    // starting at y=3 (FRAME_HEIGHT/Y_OFFSET), selection as a black box with
+    // white corner dots and inverted ink, up to 5 rows visible (LIST_ITEMS),
+    // 10x10 type icons at x=2, names at x=15 on the row baseline, "<Empty>"
+    // centered both axes when the folder has nothing to show.
     framebuffer_.clear();
     CanvasObject canvas;
     canvas.framebuffer = &framebuffer_;
     canvas.color = 1;
     canvas.orientation = 0;
+    canvas.font = 1;
 
-    draw_text(canvas, 2, 0, browser.current_path);
-    const std::int32_t line_height = 10;
-    const std::int32_t visible = 5;
-    std::size_t first = 0;
-    if(browser.selected >= static_cast<std::uint32_t>(visible)) {
-        first = browser.selected - visible + 1;
-    }
-    std::int32_t y = 12;
-    for(std::size_t row = first; row < browser.entries.size() && row < first + visible; ++row) {
-        const auto& entry = browser.entries[row];
-        if(row == browser.selected) {
-            fill_rect(canvas, 0, y, 128, line_height, true);
-            canvas.color = 0;
+    constexpr std::int32_t frame_height = 12;
+    constexpr std::int32_t y_offset = 3;
+    constexpr std::uint32_t visible = 5;
+
+    // 10x10 type glyphs, one byte per row bit 0 = leftmost pixel. Folder is
+    // the firmware directory shape (tabbed outline), file the dog-eared
+    // sheet; both stay recognizable at this size without icon assets.
+    static constexpr std::uint8_t folder_icon[10] = {
+        0x00, 0x70, 0x88, 0xfc, 0x82, 0x82, 0x82, 0x82, 0xfc, 0x00,
+    };
+    static constexpr std::uint8_t file_icon[10] = {
+        0x00, 0x7c, 0x82, 0x8e, 0x82, 0x82, 0x82, 0x82, 0xfe, 0x00,
+    };
+    auto draw_icon = [&](const std::uint8_t* rows, std::int32_t ix, std::int32_t iy) {
+        for(std::int32_t yy = 0; yy < 10; ++yy) {
+            for(std::int32_t xx = 0; xx < 8; ++xx) {
+                if((rows[yy] >> xx) & 1u) set_canvas_pixel(canvas, ix + xx, iy + yy);
+            }
         }
-        std::string label = entry.is_directory ? "[" + entry.name + "]" : entry.name;
+    };
+
+    const std::uint32_t count = static_cast<std::uint32_t>(browser.entries.size());
+    const bool show_scrollbar = count > visible;
+    const std::int32_t row_width = show_scrollbar ? 122 : 127;
+    std::size_t first = 0;
+    if(browser.selected >= visible) first = browser.selected - visible + 1;
+
+    const u8g2::Font font = active_font(canvas);
+    for(std::uint32_t i = 0; i < visible && first + i < browser.entries.size(); ++i) {
+        const std::size_t row = first + i;
+        const auto& entry = browser.entries[row];
+        const std::int32_t frame_top = y_offset + static_cast<std::int32_t>(i) * frame_height;
+        const bool selected_row = row == browser.selected;
+        if(selected_row) {
+            // browser_draw_frame: solid box, then white dots nibble the
+            // corners back so the frame edge reads as a bracket.
+            canvas.color = 1;
+            fill_rect(canvas, 0, frame_top, static_cast<std::uint32_t>(row_width), frame_height, true);
+            canvas.color = 0;
+            set_canvas_pixel(canvas, 0, frame_top);
+            set_canvas_pixel(canvas, 1, frame_top);
+            set_canvas_pixel(canvas, 0, frame_top + 1);
+            set_canvas_pixel(canvas, 0, frame_top + frame_height - 1);
+            set_canvas_pixel(canvas, row_width - 1, frame_top);
+            set_canvas_pixel(canvas, row_width - 1, frame_top + frame_height - 1);
+        } else {
+            canvas.color = 1;
+        }
+        draw_icon(entry.is_directory ? folder_icon : file_icon, 2, frame_top + 1);
+
+        std::string label = entry.name;
         if(!entry.is_directory && browser.hide_ext) {
             const auto dot = label.rfind('.');
             if(dot != std::string::npos) label = label.substr(0, dot);
         }
-        if(label.size() > 20) label = label.substr(0, 20);
-        draw_text(canvas, 4, y + 1, label);
+        // elements_scrollable_text_line clips to the row width; scrolling
+        // animation is not modeled, so overlong names truncate with an
+        // ellipsis at the exact pixel boundary instead.
+        const std::int32_t max_width = (show_scrollbar ? 104 : 110);
+        while(!label.empty() && font.utf8_width(label) > max_width) {
+            label.pop_back();
+        }
+        draw_text(canvas, 15, y_offset + 9 + static_cast<std::int32_t>(i) * frame_height, label);
         canvas.color = 1;
-        y += line_height;
     }
+
+    if(show_scrollbar) {
+        draw_scrollbar(canvas, browser.selected, count);
+    }
+
     if(browser.entries.empty()) {
-        draw_text(canvas, 4, 24, "(empty)");
+        canvas.color = 1;
+        const std::string empty = "<Empty>";
+        const std::int32_t width = font.utf8_width(empty);
+        // canvas_draw_str_aligned center/center: the pen lands on the
+        // mid-x minus half the string width, baseline shifted up by half
+        // the reference ascent from the vertical center.
+        draw_text(canvas, 64 - width / 2, 32 + font.ascent() / 2, empty);
     }
 }
 
 bool GuiService::handle_file_browser_key(FileBrowserObject& browser, InputKey key, InputType type, GuestMemory& memory) {
-    if(type != InputType::Short && type != InputType::Press) return false;
+    // Firmware file_browser_view_input_callback types: up/down navigate on
+    // Short AND Repeat, everything else fires on Short only. Accepting Press
+    // here double-fired every tap — once on the press edge, once on the
+    // synthesized short.
+    if(key == InputKey::Up || key == InputKey::Down) {
+        if(type != InputType::Short && type != InputType::Repeat) return false;
+    } else if(type != InputType::Short) {
+        return false;
+    }
 
     if(key == InputKey::Up && !browser.entries.empty()) {
         browser.selected = browser.selected == 0
