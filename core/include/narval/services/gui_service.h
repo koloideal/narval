@@ -276,6 +276,7 @@ private:
         std::uint32_t icon_ptr = 0;
         std::int32_t icon_x = 0;
         std::int32_t icon_y = 0;
+        std::optional<DecodedIcon> icon; // decoded eagerly in set_icon
     };
     struct ViewHolderObject {
         std::uint32_t view_handle = 0;

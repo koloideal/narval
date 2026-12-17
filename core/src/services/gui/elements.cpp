@@ -613,7 +613,8 @@ Result<void> GuiService::elements_progress_bar_with_text(ApiInvocation& invocati
 }
 
 Result<void> GuiService::elements_bubble(ApiInvocation& invocation) {
-    // Rounded bubble frame; firmware draws a 3px-rounded box.
+    // Port of firmware elements_bubble: rounded frame offset x+4 with the
+    // speech-tail lines on the left edge.
     auto canvas = canvas_from(invocation);
     if(!canvas) return Result<void>::failure(canvas.error());
     auto x = arg(invocation, 1);
@@ -621,15 +622,23 @@ Result<void> GuiService::elements_bubble(ApiInvocation& invocation) {
     auto w = arg(invocation, 3);
     auto h = arg(invocation, 4);
     if(!x || !y || !w || !h) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "bubble args"));
-    // Frame outline (hollow rounded rect).
-    for(std::uint32_t xx = 0; xx < w.value(); ++xx) {
-        set_canvas_pixel(*canvas.value(), static_cast<std::int32_t>(x.value() + xx), static_cast<std::int32_t>(y.value()));
-        set_canvas_pixel(*canvas.value(), static_cast<std::int32_t>(x.value() + xx), static_cast<std::int32_t>(y.value() + h.value()) - 1);
+    const std::int32_t bx = static_cast<std::int32_t>(x.value());
+    const std::int32_t by = static_cast<std::int32_t>(y.value());
+    const std::int32_t height = static_cast<std::int32_t>(h.value());
+    draw_rframe_host(*canvas.value(), bx + 4, by, w.value(), h.value(), 3);
+    const std::int32_t y_corner = by + height * 2 / 3;
+    const std::uint32_t saved_color = canvas.value()->color;
+    canvas.value()->color = 1;
+    for(std::int32_t i = 0; i <= 4; ++i) {
+        // x,y_corner -> x+4,y_corner-4 and x,y_corner -> x+4,y_corner+4
+        set_canvas_pixel(*canvas.value(), bx + i, y_corner - i);
+        set_canvas_pixel(*canvas.value(), bx + i, y_corner + i);
     }
-    for(std::uint32_t yy = 0; yy < h.value(); ++yy) {
-        set_canvas_pixel(*canvas.value(), static_cast<std::int32_t>(x.value()), static_cast<std::int32_t>(y.value() + yy));
-        set_canvas_pixel(*canvas.value(), static_cast<std::int32_t>(x.value() + w.value()) - 1, static_cast<std::int32_t>(y.value() + yy));
+    canvas.value()->color = 0; // whiteout inside the tail
+    for(std::int32_t i = -3; i <= 3; ++i) {
+        set_canvas_pixel(*canvas.value(), bx + 4, y_corner + i);
     }
+    canvas.value()->color = saved_color;
     invocation.set_result_u32(0);
     return Result<void>::success();
 }

@@ -2320,10 +2320,18 @@ void GuiService::draw_dialog_ex_host(DialogExObject& dialog) {
     canvas.color = 1;
     canvas.orientation = 0;
 
+    if(dialog.icon) {
+        paint_icon(canvas, dialog.icon_x, dialog.icon_y, *dialog.icon);
+    }
+    // Firmware dialog_ex: header in FontPrimary, body text FontSecondary —
+    // same split as the popup.
+    canvas.font = 0;
     draw_aligned_multiline_host(canvas, dialog.header_layout.content, dialog.header_layout.x,
         dialog.header_layout.y, dialog.header_layout.horizontal, dialog.header_layout.vertical);
+    canvas.font = 1;
     draw_aligned_multiline_host(canvas, dialog.text_layout.content, dialog.text_layout.x,
         dialog.text_layout.y, dialog.text_layout.horizontal, dialog.text_layout.vertical);
+    canvas.font = 0;
 
     if(!dialog.left_button.empty()) {
         draw_elements_button_host(canvas, dialog.left_button, 0);
@@ -2449,7 +2457,10 @@ Result<void> GuiService::dialog_ex_set_icon(ApiInvocation& invocation) {
     auto dialog = handles_->get<DialogExObject>(handle.value());
     if(dialog) {
         auto icon = arg(invocation, 3);
-        if(icon) dialog->icon_ptr = icon.value();
+        if(icon) {
+            dialog->icon_ptr = icon.value();
+            dialog->icon = decode_icon_frame(invocation.memory(), icon.value(), 0);
+        }
         auto x = arg(invocation, 1);
         auto y = arg(invocation, 2);
         if(x) dialog->icon_x = static_cast<std::int32_t>(x.value());
