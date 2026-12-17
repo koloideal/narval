@@ -74,6 +74,9 @@ public:
 
     Result<bool> pump_guest_work(std::uint64_t max_instructions);
     void set_guest_work_queue(GuestWorkQueue& queue);
+    // Enqueues externally-constructed resumable work (e.g. a nested
+    // invocation that hit a blocking wait and must outlive its caller).
+    void enqueue_guest_work(GuestWorkItem item);
     Result<void> wake_blocked(std::uint32_t result_override);
     const std::optional<WaitDescriptor>& blocked_wait() const;
     const CpuContext& main_context() const;

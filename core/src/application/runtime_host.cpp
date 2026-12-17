@@ -103,12 +103,20 @@ struct HostSyncInvoker : GuestInvoker {
         // Nested contexts are resumable for pure budget exhaustion: the slice
         // loop continues the captured cpu state exactly like the scheduler
         // time-slices the main context. A hard total cap still protects
-        // against guest infinite loops; genuine blocking inside a nested
-        // callback remains unsupported and surfaces as budget exhaustion.
+        // against guest infinite loops. A blocking wait inside the nested
+        // invocation cannot suspend the outer caller — the host stack frame
+        // of invoke_sync itself is in the way — so the captured guest context
+        // is converted into a resumable work item and the invocation reports
+        // success early. The detached continuation completes the callback when
+        // the wait satisfies; void scene enter/exit handlers (the dominant
+        // blocking case — modal file browser flows) are unaffected by the
+        // early return because nothing consumes their completion.
         constexpr std::uint64_t slice_budget = 200000;
         constexpr std::uint64_t total_budget_cap = 2000000;
         std::uint64_t total_executed = 0;
         RuntimeSliceStatus status = RuntimeSliceStatus::Suspended;
+        std::optional<WaitDescriptor> blocked_wait;
+        std::uint32_t blocked_result = 0;
         while(status == RuntimeSliceStatus::Suspended && total_executed < total_budget_cap) {
             auto result = session->run_context_slice(context, slice_budget);
             if(!result) {
@@ -117,6 +125,27 @@ struct HostSyncInvoker : GuestInvoker {
             }
             total_executed += result.value().instructions_executed;
             status = result.value().status;
+            if(status == RuntimeSliceStatus::Blocked && result.value().wait) {
+                blocked_wait = *result.value().wait;
+                blocked_result = result.value().result_when_woken.value_or(0);
+            }
+        }
+        if(status == RuntimeSliceStatus::Blocked && blocked_wait) {
+            // The private stack frame this context is suspended inside must
+            // outlive the slot: hand the slot a fresh buffer so later nested
+            // invocations cannot clobber the frames the continuation needs.
+            auto replacement = session->heap().allocate(2048, 8);
+            if(replacement) {
+                stacks[depth] = replacement.value().value;
+            }
+            GuestWorkItem item;
+            item.suspended_context = context;
+            item.blocked_wait = *blocked_wait;
+            item.blocked_result = blocked_result;
+            item.debug_name = "nested-blocking-callback";
+            session->enqueue_guest_work(std::move(item));
+            --depth;
+            return Result<std::uint32_t>::success(0);
         }
         --depth;
         if(status != RuntimeSliceStatus::Finished) {

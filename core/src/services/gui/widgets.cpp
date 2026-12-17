@@ -1684,6 +1684,12 @@ void GuiService::refresh_file_browser_entries(FileBrowserObject& browser) {
     if(directory_lister_) {
         browser.entries = directory_lister_(browser.current_path);
     }
+    if(std::getenv("NARVAL_TRACE_FILEBROWSER") != nullptr) {
+        fprintf(stderr, "[filebrowser] refresh '%s' entries=%zu:",
+            browser.current_path.c_str(), browser.entries.size());
+        for(const auto& e : browser.entries) fprintf(stderr, " %s%s", e.name.c_str(), e.is_directory ? "/" : "");
+        fprintf(stderr, "\n");
+    }
     if(!browser.extension_filter.empty()) {
         std::vector<FileBrowserEntry> filtered;
         for(const auto& entry : browser.entries) {
@@ -1845,6 +1851,10 @@ bool GuiService::handle_file_browser_key(FileBrowserObject& browser, InputKey ke
             return true;
         }
         const std::string full_path = browser.current_path + "/" + entry.name;
+        if(std::getenv("NARVAL_TRACE_FILEBROWSER") != nullptr) {
+            fprintf(stderr, "[filebrowser] pick '%s' writer=%d result_handle=%x\n",
+                full_path.c_str(), string_writer_ ? 1 : 0, browser.result_string_handle);
+        }
         if(string_writer_ && browser.result_string_handle != 0) {
             (void)string_writer_(browser.result_string_handle, full_path, memory);
         }
@@ -1874,6 +1884,10 @@ bool GuiService::handle_file_browser_key(FileBrowserObject& browser, InputKey ke
 std::optional<std::uint32_t> GuiService::try_satisfy_file_browser(const WaitDescriptor& wait) {
     if(wait.reason != WaitReason::FileBrowserPick) return std::nullopt;
     auto browser = handles_->get<FileBrowserObject>(wait.object_handle);
+    if(std::getenv("NARVAL_TRACE_WAIT") != nullptr) {
+        fprintf(stderr, "[wait] filebrowser eval handle=%u found=%d completed=%d\n",
+            wait.object_handle, browser ? 1 : 0, browser ? (browser->completed ? 1 : 0) : -1);
+    }
     if(browser == nullptr) return 0;
     if(!browser->completed) return std::nullopt;
     if(modal_file_browser_ == browser) modal_file_browser_.reset();
@@ -1919,9 +1933,18 @@ Result<void> GuiService::dialog_file_browser_show(ApiInvocation& invocation) {
                     browser->current_path = base.value();
                 }
             }
+            if(std::getenv("NARVAL_TRACE_FILEBROWSER") != nullptr) {
+                fprintf(stderr, "[filebrowser] options ext_ptr=%x base_ptr=%x base='%s' ext='%s'\n",
+                    ext_ptr, base_ptr, browser->base_path.c_str(), browser->extension_filter.c_str());
+            }
         }
     }
 
+    if(std::getenv("NARVAL_TRACE_FILEBROWSER") != nullptr) {
+        auto path_str = read_guest_cstring(invocation.memory(), GuestPtr{path_string.value()});
+        fprintf(stderr, "[filebrowser] show path_arg='%s' current='%s'\n",
+            path_str ? path_str.value().c_str() : "?", browser->current_path.c_str());
+    }
     const std::uint32_t browser_handle = handles_->insert(browser);
 
     auto view = std::make_shared<ViewObject>();

@@ -314,6 +314,10 @@ Result<RuntimeSliceResult> RuntimeSession::run_slice(std::uint64_t max_instructi
         blocked_ = true;
         blocked_wait_ = *result.wait;
         blocked_result_ = result.result_when_woken.value_or(0);
+        if(std::getenv("NARVAL_TRACE_WAIT") != nullptr) {
+            fprintf(stderr, "[wait] MAIN blocked reason=%u handle=%u sp=%x\n",
+                static_cast<unsigned>(blocked_wait_->reason), blocked_wait_->object_handle, context_.sp);
+        }
     }
     return Result<RuntimeSliceResult>::success(result);
 }
@@ -337,12 +341,24 @@ Result<bool> RuntimeSession::pump_guest_work(std::uint64_t max_instructions) {
                 return Result<bool>::success(true);
             }
             auto satisfied = wait_satisfier(*item->blocked_wait, callback_context);
+            if(std::getenv("NARVAL_TRACE_WAIT") != nullptr) {
+                fprintf(stderr, "[wait] nested eval '%s' reason=%u handle=%u satisfied=%d\n",
+                    item->debug_name.c_str(), static_cast<unsigned>(item->blocked_wait->reason),
+                    item->blocked_wait->object_handle, satisfied ? 1 : 0);
+            }
             if(!satisfied) {
                 work_queue_->push(std::move(*item));
                 return Result<bool>::success(true);
             }
             item->blocked_wait.reset();
             callback_context.r[0] = *satisfied;
+            // The satisfier chain completes the blocked operation fully
+            // (message written out, mutex acquired, dialog result produced),
+            // so resumption must continue past the call exactly like the
+            // main-context wake_blocked path — re-entering the thunk would
+            // re-execute the api and, for non-idempotent calls like
+            // dialog_file_browser_show, spawn the object graph a second time.
+            callback_context.pc = callback_context.lr;
         }
         if(!item->saved_stack.empty()) {
             // The shared callback stack belongs to whatever ran while this
@@ -406,12 +422,19 @@ Result<bool> RuntimeSession::pump_guest_work(std::uint64_t max_instructions) {
                 item->blocked_result = executed.value().result_when_woken.value_or(0);
             }
         }
+        if(std::getenv("NARVAL_TRACE_WAIT") != nullptr) {
+            fprintf(stderr, "[wait] work '%s' suspended status=%d reason=%u sp=%x\n",
+                item->debug_name.c_str(), static_cast<int>(executed.value().status),
+                item->blocked_wait ? static_cast<unsigned>(item->blocked_wait->reason) : 999u,
+                callback_context.sp);
+        }
         // Preserve the live stack window: the callback stack is shared, and
         // anything running before resumption would otherwise overwrite the
         // frames this invocation still needs.
         const std::uint32_t stack_end = memory_options_.callback_stack_base.value +
             static_cast<std::uint32_t>(memory_options_.callback_stack_size);
-        if(callback_context.sp < stack_end) {
+        if(callback_context.sp >= memory_options_.callback_stack_base.value &&
+           callback_context.sp < stack_end) {
             const std::uint32_t window = stack_end - callback_context.sp;
             auto bytes = memory_->read(GuestPtr{callback_context.sp}, window);
             if(bytes) {
@@ -440,6 +463,12 @@ std::uint32_t RuntimeSession::magic_return_pc() const {
 
 void RuntimeSession::set_guest_work_queue(GuestWorkQueue& queue) {
     work_queue_ = &queue;
+}
+
+void RuntimeSession::enqueue_guest_work(GuestWorkItem item) {
+    if(work_queue_ != nullptr) {
+        work_queue_->push(std::move(item));
+    }
 }
 
 Result<void> RuntimeSession::wake_blocked(std::uint32_t result_override) {
