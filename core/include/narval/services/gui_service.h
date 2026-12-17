@@ -770,6 +770,8 @@ private:
     void push_active_view_draw();
     void draw_submenu_host(SubmenuObject& submenu);
     void fill_rect_rounded(CanvasObject& canvas, std::int32_t x, std::int32_t y, std::uint32_t w, std::uint32_t h, std::uint32_t radius);
+    void draw_rframe_host(CanvasObject& canvas, std::int32_t x, std::int32_t y,
+        std::uint32_t w, std::uint32_t h, std::uint32_t radius);
     void draw_scrollbar(CanvasObject& canvas, std::uint32_t position, std::uint32_t count);
     // Decodes frame zero of a builtin firmware icon (cached — the keyboard
     // repaints the same icons every frame).

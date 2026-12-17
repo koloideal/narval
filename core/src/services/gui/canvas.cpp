@@ -179,8 +179,47 @@ Result<void> GuiService::canvas_draw_frame(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+void GuiService::draw_rframe_host(CanvasObject& canvas, std::int32_t x, std::int32_t y,
+    std::uint32_t w, std::uint32_t h, std::uint32_t radius) {
+    // Rounded rectangle outline: pixels inside the outer rounded region but
+    // outside the one-pixel-inset inner region. Matches u8g2_DrawRFrame.
+    for(std::uint32_t yy = 0; yy < h; ++yy) {
+        for(std::uint32_t xx = 0; xx < w; ++xx) {
+            auto inside_rounded = [&](std::uint32_t px, std::uint32_t py,
+                                      std::uint32_t rw, std::uint32_t rh, std::uint32_t rr) {
+                if(rr == 0) return true;
+                const bool left = px < rr, right = px >= rw - rr;
+                const bool top = py < rr, bottom = py >= rh - rr;
+                if(!(left || right) || !(top || bottom)) return true;
+                const std::uint32_t cx = left ? rr - 1 : rw - rr;
+                const std::uint32_t cy = top ? rr - 1 : rh - rr;
+                const std::int32_t dx = static_cast<std::int32_t>(px) - static_cast<std::int32_t>(cx);
+                const std::int32_t dy = static_cast<std::int32_t>(py) - static_cast<std::int32_t>(cy);
+                return dx * dx + dy * dy <= static_cast<std::int32_t>(rr * rr) - 1;
+            };
+            if(!inside_rounded(xx, yy, w, h, radius)) continue;
+            const bool inner = xx >= 1 && xx + 1 < w && yy >= 1 && yy + 1 < h &&
+                inside_rounded(xx - 1, yy - 1, w - 2, h - 2, radius > 0 ? radius - 1 : 0);
+            if(!inner) {
+                set_canvas_pixel(canvas, x + static_cast<std::int32_t>(xx), y + static_cast<std::int32_t>(yy));
+            }
+        }
+    }
+}
+
 Result<void> GuiService::canvas_draw_rframe(ApiInvocation& invocation) {
-    return canvas_draw_frame(invocation);
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto x=arg(invocation,1); if(!x) return Result<void>::failure(x.error());
+    auto y=arg(invocation,2); if(!y) return Result<void>::failure(y.error());
+    auto w=arg(invocation,3); if(!w) return Result<void>::failure(w.error());
+    auto h=arg(invocation,4); if(!h) return Result<void>::failure(h.error());
+    auto radius=arg(invocation,5);
+    draw_rframe_host(*canvas.value(), static_cast<std::int32_t>(x.value()),
+        static_cast<std::int32_t>(y.value()), w.value(), h.value(),
+        radius ? radius.value() : 0);
+    invocation.set_result_u32(0);
+    return Result<void>::success();
 }
 
 Result<void> GuiService::canvas_draw_line(ApiInvocation& invocation) {

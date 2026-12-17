@@ -440,6 +440,43 @@ Result<void> GuiService::elements_slightly_rounded_frame(ApiInvocation& invocati
 }
 
 Result<void> GuiService::elements_scrollbar_pos(ApiInvocation& invocation) {
+    // Port of firmware elements_scrollbar_pos: white-out the strip, dotted
+    // line down the height, black block at the proportional position.
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto x = arg(invocation, 1);
+    auto y = arg(invocation, 2);
+    auto height = arg(invocation, 3);
+    auto pos = arg(invocation, 4);
+    auto total = arg(invocation, 5);
+    if(!x || !y || !height) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "scrollbar pos args"));
+    }
+    const std::int32_t xx = static_cast<std::int32_t>(x.value());
+    const std::int32_t yy = static_cast<std::int32_t>(y.value());
+    const std::int32_t h = static_cast<std::int32_t>(height.value());
+    const std::uint32_t saved_color = canvas.value()->color;
+    canvas.value()->color = 0; // ColorWhite
+    for(std::int32_t bx = 0; bx < 3; ++bx) {
+        for(std::int32_t by = 0; by < h; ++by) {
+            set_canvas_pixel(*canvas.value(), xx - 3 + bx, yy + by);
+        }
+    }
+    canvas.value()->color = 1; // ColorBlack
+    for(std::int32_t dot = yy; dot < yy + h; dot += 2) {
+        set_canvas_pixel(*canvas.value(), xx - 2, dot);
+    }
+    if(total && total.value() != 0) {
+        const float block_h = static_cast<float>(h) / static_cast<float>(total.value());
+        const std::int32_t block_y = yy + static_cast<std::int32_t>(block_h * static_cast<float>(pos ? pos.value() : 0));
+        const std::int32_t block_h_i = std::max(static_cast<std::int32_t>(block_h), 1);
+        for(std::int32_t bx = 0; bx < 3; ++bx) {
+            for(std::int32_t by = 0; by < block_h_i; ++by) {
+                set_canvas_pixel(*canvas.value(), xx - 3 + bx, block_y + by);
+            }
+        }
+    }
+    canvas.value()->color = saved_color;
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -488,73 +525,89 @@ Result<void> GuiService::elements_frame(ApiInvocation& invocation) {
 }
 
 Result<void> GuiService::elements_progress_bar(ApiInvocation& invocation) {
+    // Port of firmware elements_progress_bar: progress is a 0..1 float in
+    // s0, the fill width rounds progress*(width-2) — the previous version
+    // divided by 100, so bars never filled past the first pixel.
     auto canvas = canvas_from(invocation);
     if(!canvas) return Result<void>::failure(canvas.error());
     auto x = arg(invocation, 1);
     auto y = arg(invocation, 2);
     auto width = arg(invocation, 3);
-    auto progress_bits = arg(invocation, 4);
     if(!x || !y || !width) {
         return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "progress args"));
     }
     const float progress = std::bit_cast<float>(invocation.cpu().s[0]);
-    (void)progress_bits;
+    const std::int32_t bx = static_cast<std::int32_t>(x.value());
+    const std::int32_t by = static_cast<std::int32_t>(y.value());
     const std::uint32_t w = width.value();
+    constexpr std::uint32_t h = 9;
     const std::uint32_t fill = static_cast<std::uint32_t>(
-        progress * static_cast<float>(w) / 100.f + 0.5f);
-    // Firmware look: rounded track with inner progress fill.
-    for(std::uint32_t xx = 0; xx < w; ++xx) {
-        set_canvas_pixel(*canvas.value(), static_cast<std::int32_t>(x.value() + xx), static_cast<std::int32_t>(y.value()));
-        set_canvas_pixel(*canvas.value(), static_cast<std::int32_t>(x.value() + xx), static_cast<std::int32_t>(y.value() + 8));
-    }
-    for(std::uint32_t yy = 0; yy < 9; ++yy) {
-        set_canvas_pixel(*canvas.value(), static_cast<std::int32_t>(x.value()), static_cast<std::int32_t>(y.value() + yy));
-        set_canvas_pixel(*canvas.value(), static_cast<std::int32_t>(x.value() + w) - 1, static_cast<std::int32_t>(y.value() + yy));
-    }
-    for(std::uint32_t xx = 1; xx + 1 < w && xx <= fill; ++xx) {
-        for(std::uint32_t yy = 1; yy < 8; ++yy) {
-            set_canvas_pixel(*canvas.value(), static_cast<std::int32_t>(x.value() + xx), static_cast<std::int32_t>(y.value() + yy));
+        progress * static_cast<float>(w - 2) + 0.5f);
+    const std::uint32_t saved_color = canvas.value()->color;
+    canvas.value()->color = 0;
+    for(std::uint32_t xx = 1; xx + 1 < w; ++xx) {
+        for(std::uint32_t yy = 1; yy + 1 < h; ++yy) {
+            set_canvas_pixel(*canvas.value(), bx + static_cast<std::int32_t>(xx), by + static_cast<std::int32_t>(yy));
         }
     }
+    canvas.value()->color = 1;
+    draw_rframe_host(*canvas.value(), bx, by, w, h, 3);
+    for(std::uint32_t xx = 0; xx < fill; ++xx) {
+        for(std::uint32_t yy = 1; yy + 1 < h; ++yy) {
+            set_canvas_pixel(*canvas.value(),
+                bx + 1 + static_cast<std::int32_t>(xx), by + static_cast<std::int32_t>(yy));
+        }
+    }
+    canvas.value()->color = saved_color;
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
 
 Result<void> GuiService::elements_progress_bar_with_text(ApiInvocation& invocation) {
+    // Port of firmware elements_progress_bar_with_text: the bar is 11px
+    // tall and the label draws XORed over its center — not above it.
     auto canvas = canvas_from(invocation);
     if(!canvas) return Result<void>::failure(canvas.error());
     auto x = arg(invocation, 1);
     auto y = arg(invocation, 2);
     auto width = arg(invocation, 3);
-    // progress arrives in s0 (hard-float); text is the first stack argument.
     auto text_ptr = arg(invocation, 4);
     if(!x || !y || !width || !text_ptr) {
         return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "progress+text args"));
     }
-    const std::uint32_t label_h = 9;
+    const float progress = std::bit_cast<float>(invocation.cpu().s[0]);
+    const std::int32_t bx = static_cast<std::int32_t>(x.value());
+    const std::int32_t by = static_cast<std::int32_t>(y.value());
+    const std::uint32_t w = width.value();
+    constexpr std::uint32_t h = 11;
+    const std::uint32_t fill = static_cast<std::uint32_t>(
+        progress * static_cast<float>(w - 2) + 0.5f);
+    const std::uint32_t saved_color = canvas.value()->color;
+    canvas.value()->color = 0;
+    for(std::uint32_t xx = 1; xx + 1 < w; ++xx) {
+        for(std::uint32_t yy = 1; yy + 1 < h; ++yy) {
+            set_canvas_pixel(*canvas.value(), bx + static_cast<std::int32_t>(xx), by + static_cast<std::int32_t>(yy));
+        }
+    }
+    canvas.value()->color = 1;
+    draw_rframe_host(*canvas.value(), bx, by, w, h, 3);
+    for(std::uint32_t xx = 0; xx < fill; ++xx) {
+        for(std::uint32_t yy = 1; yy + 1 < h; ++yy) {
+            set_canvas_pixel(*canvas.value(),
+                bx + 1 + static_cast<std::int32_t>(xx), by + static_cast<std::int32_t>(yy));
+        }
+    }
     if(text_ptr.value() != 0) {
         auto text = read_guest_cstring(invocation.memory(), GuestPtr{text_ptr.value()});
         if(text) {
-            canvas.value()->font = 1;
+            canvas.value()->color = 2; // ColorXOR
+            canvas.value()->font = 1;  // FontSecondary
             draw_aligned_line(*canvas.value(),
-                static_cast<std::int32_t>(x.value()) + static_cast<std::int32_t>(width.value()) / 2,
-                static_cast<std::int32_t>(y.value()) + 8, 4 /*AlignCenter*/, 3 /*AlignBottom*/, text.value());
+                bx + static_cast<std::int32_t>(w) / 2, by + 2, 4 /*AlignCenter*/, 2 /*AlignTop*/,
+                text.value());
         }
     }
-    // Draw the bar below the label.
-    auto local = *canvas.value();
-    const float progress = std::bit_cast<float>(invocation.cpu().s[0]);
-    const std::uint32_t w = width.value();
-    const std::uint32_t fill = static_cast<std::uint32_t>(progress * static_cast<float>(w) / 100.f + 0.5f);
-    for(std::uint32_t xx = 0; xx < w; ++xx) {
-        set_canvas_pixel(local, static_cast<std::int32_t>(x.value() + xx), static_cast<std::int32_t>(y.value()) + static_cast<std::int32_t>(label_h));
-        set_canvas_pixel(local, static_cast<std::int32_t>(x.value() + xx), static_cast<std::int32_t>(y.value() + label_h + 8));
-    }
-    for(std::uint32_t xx = 1; xx + 1 < w && xx <= fill; ++xx) {
-        for(std::uint32_t yy = 1; yy < 8; ++yy) {
-            set_canvas_pixel(local, static_cast<std::int32_t>(x.value() + xx), static_cast<std::int32_t>(y.value() + label_h + yy));
-        }
-    }
+    canvas.value()->color = saved_color;
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
