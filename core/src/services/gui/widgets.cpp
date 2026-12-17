@@ -662,7 +662,11 @@ void GuiService::draw_widget_host(WidgetObject& widget) {
             canvas.font = saved_font;
             break;
         }
-        case 4: // text box
+        case 4: { // text box — firmware routes through elements_text_box
+            draw_elements_text_box_host(canvas, element.x, element.y, element.w, element.h,
+                element.h_align, element.v_align, element.text, element.aux2 != 0);
+            break;
+        }
         case 6: { // text scroll
             const std::uint32_t saved_font = canvas.font;
             canvas.font = 1;
@@ -835,6 +839,12 @@ Result<void> GuiService::widget_add_text_box_element(ApiInvocation& invocation) 
     if(y) element.y = static_cast<std::int32_t>(y.value());
     if(w) element.w = static_cast<std::int32_t>(w.value());
     if(h) element.h = static_cast<std::int32_t>(h.value());
+    auto h_align = arg(invocation, 5);
+    auto v_align = arg(invocation, 6);
+    if(h_align) element.h_align = h_align.value();
+    if(v_align) element.v_align = v_align.value();
+    auto strip = arg(invocation, 8);
+    element.aux2 = (strip && strip.value() != 0) ? 1 : 0;
     auto text_ptr = arg(invocation, 7);
     if(text_ptr && text_ptr.value() != 0) {
         auto text = read_guest_cstring(invocation.memory(), GuestPtr{text_ptr.value()});

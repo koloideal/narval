@@ -51,39 +51,14 @@ Result<void> GuiService::elements_string_fit_width(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
-Result<void> GuiService::elements_text_box(ApiInvocation& invocation) {
-    // Port of firmware elements_text_box: glyph-measured line filling with
-    // the font-parameter table from canvas.c, escape markers for bold/mono/
-    // inverse spans, the vertical distribution algorithm, and strip_to_dots
-    // ellipsis on the final line. The previous implementation invented a
-    // frame border firmware never draws and chopped lines at fixed cells.
-    auto canvas = canvas_from(invocation);
-    if(!canvas) return Result<void>::failure(canvas.error());
-    auto x = arg(invocation, 1);
-    auto y = arg(invocation, 2);
-    auto w = arg(invocation, 3);
-    auto h = arg(invocation, 4);
-    auto horizontal = arg(invocation, 5);
-    auto vertical = arg(invocation, 6);
-    auto text_ptr = arg(invocation, 7);
-    auto strip = arg(invocation, 8);
-    if(!x || !y || !w || !h || !text_ptr) {
-        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "text box args"));
-    }
-    std::string text;
-    if(text_ptr.value() != 0) {
-        auto read = read_guest_cstring(invocation.memory(), GuestPtr{text_ptr.value()});
-        if(read) text = std::move(read.value());
-    }
-    const std::int32_t box_x = static_cast<std::int32_t>(x.value());
-    const std::int32_t box_y = static_cast<std::int32_t>(y.value());
-    const std::int32_t width = static_cast<std::int32_t>(w.value());
-    const std::int32_t height = static_cast<std::int32_t>(h.value());
-    const bool strip_to_dots = strip && strip.value() != 0;
-    const std::uint32_t h_align = horizontal ? horizontal.value() : 0;
-    const std::uint32_t v_align = vertical ? vertical.value() : 2;
-
-    // canvas_font_params from firmware canvas.c, indexed by Font enum.
+void GuiService::draw_elements_text_box_host(CanvasObject& canvas, std::int32_t box_x,
+    std::int32_t box_y, std::int32_t width, std::int32_t height, std::uint32_t h_align,
+    std::uint32_t v_align, const std::string& text, bool strip_to_dots) {
+    // Shared port of firmware elements_text_box, used by both the exported
+    // API and the widget composer's text box element: glyph-measured line
+    // filling with the font-parameter table from canvas.c, escape markers
+    // for bold/mono/inverse spans, the vertical distribution algorithm, and
+    // strip_to_dots ellipsis on the final line.
     struct FontParams { int leading_default, leading_min, height, descender; };
     static constexpr FontParams font_params[4] = {
         {12, 11, 8, 2},  // FontPrimary
@@ -104,7 +79,8 @@ Result<void> GuiService::elements_text_box(ApiInvocation& invocation) {
     bool bold = false, mono = false, inverse_present = false;
     std::uint32_t current_font = 1; // FontSecondary
     std::uint32_t prev_font = 1;
-    canvas.value()->font = 1;
+    const std::uint32_t entry_font = canvas.font;
+    canvas.font = 1;
 
     int leading_min = font_params[1].leading_min;
     int leading_default = font_params[1].leading_default;
@@ -115,10 +91,10 @@ Result<void> GuiService::elements_text_box(ApiInvocation& invocation) {
     std::size_t line_start = 0;
     int total_height_min = 0, total_height_default = 0;
     std::size_t line_num = 0;
-    const std::int32_t dots_width = active_font(*canvas.value()).utf8_width("...");
+    const std::int32_t dots_width = active_font(canvas).utf8_width("...");
 
     auto glyph_w = [&](char c) -> std::int32_t {
-        return active_font(*canvas.value()).glyph_width(static_cast<std::uint8_t>(c));
+        return active_font(canvas).glyph_width(static_cast<std::uint8_t>(c));
     };
 
     bool full_processed = false;
@@ -139,11 +115,11 @@ Result<void> GuiService::elements_text_box(ApiInvocation& invocation) {
             const char marker = text[i];
             if(marker == '#') {
                 current_font = bold ? 1u : 0u;
-                canvas.value()->font = current_font;
+                canvas.font = current_font;
                 bold = !bold;
             } else if(marker == '*') {
                 current_font = mono ? 1u : 2u;
-                canvas.value()->font = 2;
+                canvas.font = 2;
                 mono = !mono;
             } else if(marker == '!') {
                 inverse_present = true;
@@ -200,8 +176,7 @@ Result<void> GuiService::elements_text_box(ApiInvocation& invocation) {
     // Vertical distribution, firmware-exact.
     if(line_num > 0) {
         if(total_height_default < height) {
-            if(v_align == 2) lines[0].y = box_y + lines[0].height;
-            else if(v_align == 4) lines[0].y = box_y + lines[0].height + (height - total_height_default) / 2;
+            if(v_align == 4) lines[0].y = box_y + lines[0].height + (height - total_height_default) / 2;
             else if(v_align == 3) lines[0].y = box_y + lines[0].height + (height - total_height_default);
             else lines[0].y = box_y + lines[0].height;
             for(std::size_t i = 1; i < line_num; i++) {
@@ -223,7 +198,7 @@ Result<void> GuiService::elements_text_box(ApiInvocation& invocation) {
     }
 
     // Draw pass: per-glyph so inverse spans and font switches land exactly.
-    canvas.value()->font = 1;
+    canvas.font = 1;
     bold = mono = false;
     bool inverse = false;
     current_font = 1;
@@ -237,13 +212,13 @@ Result<void> GuiService::elements_text_box(ApiInvocation& invocation) {
                 const char marker = text[line.start + j];
                 if(marker == '#') {
                     current_font = bold ? 1u : 0u;
-                    canvas.value()->font = current_font;
+                    canvas.font = current_font;
                     bold = !bold;
                     continue;
                 }
                 if(marker == '*') {
                     current_font = mono ? 1u : 2u;
-                    canvas.value()->font = current_font;
+                    canvas.font = current_font;
                     mono = !mono;
                     continue;
                 }
@@ -253,26 +228,52 @@ Result<void> GuiService::elements_text_box(ApiInvocation& invocation) {
                 }
                 continue;
             }
-            canvas.value()->font = current_font;
+            canvas.font = current_font;
             const std::int32_t gw = glyph_w(c);
             if(inverse) {
-                fill_rect(*canvas.value(), pen_x - 1, line.y - line.height - 1,
+                fill_rect(canvas, pen_x - 1, line.y - line.height - 1,
                     gw + 1, line.height + line.descender + 2, true);
-                canvas.value()->color = 0;
-                draw_text(*canvas.value(), pen_x, line.y, std::string(1, c));
-                canvas.value()->color = 1;
+                canvas.color = 0;
+                draw_text(canvas, pen_x, line.y, std::string(1, c));
+                canvas.color = 1;
             } else {
                 if(li == line_num - 1 && strip_to_dots &&
                    pen_x + gw + dots_width > box_x + width) {
-                    draw_text(*canvas.value(), pen_x, line.y, "...");
+                    draw_text(canvas, pen_x, line.y, "...");
                     break;
                 }
-                draw_text(*canvas.value(), pen_x, line.y, std::string(1, c));
+                draw_text(canvas, pen_x, line.y, std::string(1, c));
             }
             pen_x += gw;
         }
     }
-    canvas.value()->font = 1;
+    canvas.font = entry_font;
+}
+
+Result<void> GuiService::elements_text_box(ApiInvocation& invocation) {
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto x = arg(invocation, 1);
+    auto y = arg(invocation, 2);
+    auto w = arg(invocation, 3);
+    auto h = arg(invocation, 4);
+    auto horizontal = arg(invocation, 5);
+    auto vertical = arg(invocation, 6);
+    auto text_ptr = arg(invocation, 7);
+    auto strip = arg(invocation, 8);
+    if(!x || !y || !w || !h || !text_ptr) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "text box args"));
+    }
+    std::string text;
+    if(text_ptr.value() != 0) {
+        auto read = read_guest_cstring(invocation.memory(), GuestPtr{text_ptr.value()});
+        if(read) text = std::move(read.value());
+    }
+    draw_elements_text_box_host(*canvas.value(),
+        static_cast<std::int32_t>(x.value()), static_cast<std::int32_t>(y.value()),
+        static_cast<std::int32_t>(w.value()), static_cast<std::int32_t>(h.value()),
+        horizontal ? horizontal.value() : 0, vertical ? vertical.value() : 2,
+        text, strip && strip.value() != 0);
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
