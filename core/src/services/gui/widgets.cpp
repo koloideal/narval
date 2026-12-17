@@ -698,11 +698,10 @@ void GuiService::draw_widget_host(WidgetObject& widget) {
             canvas.font = saved_font;
             break;
         }
-        case 7: // icon — placeholder box until compressed icons decode
-            fill_rect(canvas, element.x, element.y, 8, 1, true);
-            fill_rect(canvas, element.x, element.y + 7, 8, 1, true);
-            fill_rect(canvas, element.x, element.y, 1, 8, true);
-            fill_rect(canvas, element.x + 7, element.y, 1, 8, true);
+        case 7: // icon — decoded eagerly when the element was added
+            if(element.icon) {
+                paint_icon(canvas, element.x, element.y, *element.icon);
+            }
             break;
         default:
             break;
@@ -912,7 +911,10 @@ Result<void> GuiService::widget_add_icon_element(ApiInvocation& invocation) {
     auto icon = arg(invocation, 3);
     if(x) element.x = static_cast<std::int32_t>(x.value());
     if(y) element.y = static_cast<std::int32_t>(y.value());
-    if(icon) element.icon_ptr = icon.value();
+    if(icon) {
+        element.icon_ptr = icon.value();
+        element.icon = decode_icon_frame(invocation.memory(), icon.value(), 0);
+    }
     widget->elements.push_back(std::move(element));
     invocation.set_result_u32(0);
     return Result<void>::success();

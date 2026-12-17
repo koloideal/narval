@@ -143,6 +143,11 @@ private:
         std::uint32_t selected = 0;
         std::uint32_t window_position = 0;
     };
+    struct DecodedIcon {
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::vector<std::uint8_t> bits;
+    };
     struct WidgetElement {
         std::uint32_t kind = 0; // 1 rect, 2 frame, 3 string, 4 text_box, 5 button, 6 text_scroll, 7 icon, 8 string_multiline
         std::int32_t x = 0, y = 0, w = 0, h = 0;
@@ -155,6 +160,9 @@ private:
         std::uint32_t callback = 0;
         std::uint32_t context = 0;
         std::uint32_t icon_ptr = 0;
+        // Frame zero decoded eagerly at element creation — guest memory is
+        // only reachable inside the invocation, not at draw time.
+        std::optional<DecodedIcon> icon;
     };
     struct WidgetObject {
         std::vector<WidgetElement> elements;
@@ -218,11 +226,6 @@ private:
         // Firmware model: two-dimensional keyboard cursor.
         std::size_t selected_row = 0;
         std::size_t selected_column = 0;
-    };
-    struct DecodedIcon {
-        std::uint32_t width = 0;
-        std::uint32_t height = 0;
-        std::vector<std::uint8_t> bits;
     };
     struct MenuItem {
         std::string label;
