@@ -1932,18 +1932,10 @@ void GuiService::draw_popup_host(PopupObject& popup) {
     canvas.color = 1;
     canvas.orientation = 0;
 
-    if(!popup.header.empty()) {
-        std::int32_t x = static_cast<std::int32_t>(popup.header_x) -
-            static_cast<std::int32_t>(popup.header.size()) * 6 / 2;
-        if(x < 0) x = 0;
-        draw_text(canvas, x, static_cast<std::int32_t>(popup.header_y), popup.header);
-    }
-    if(!popup.text.empty()) {
-        std::int32_t x = static_cast<std::int32_t>(popup.text_x) -
-            static_cast<std::int32_t>(popup.text.size()) * 6 / 2;
-        if(x < 0) x = 0;
-        draw_text(canvas, x, static_cast<std::int32_t>(popup.text_y), popup.text);
-    }
+    draw_aligned_multiline_host(canvas, popup.header, static_cast<std::int32_t>(popup.header_x),
+        static_cast<std::int32_t>(popup.header_y), popup.header_h_align, popup.header_v_align);
+    draw_aligned_multiline_host(canvas, popup.text, static_cast<std::int32_t>(popup.text_x),
+        static_cast<std::int32_t>(popup.text_y), popup.text_h_align, popup.text_v_align);
 }
 
 bool GuiService::handle_popup_key(PopupObject& popup) {
@@ -2032,6 +2024,8 @@ Result<void> GuiService::popup_set_header(ApiInvocation& invocation) {
     }
     if(x) popup->header_x = x.value();
     if(y) popup->header_y = y.value();
+    if(auto h = arg(invocation, 4)) popup->header_h_align = h.value();
+    if(auto v = arg(invocation, 5)) popup->header_v_align = v.value();
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -2051,6 +2045,8 @@ Result<void> GuiService::popup_set_text(ApiInvocation& invocation) {
     }
     if(x) popup->text_x = x.value();
     if(y) popup->text_y = y.value();
+    if(auto h = arg(invocation, 4)) popup->text_h_align = h.value();
+    if(auto v = arg(invocation, 5)) popup->text_v_align = v.value();
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -2098,6 +2094,70 @@ Result<void> GuiService::variable_item_list_set_selected_item(ApiInvocation& inv
     return Result<void>::success();
 }
 
+void GuiService::draw_aligned_multiline_host(CanvasObject& canvas, const std::string& content,
+    std::int32_t x, std::int32_t y, std::uint32_t horizontal, std::uint32_t vertical) {
+    // Port of elements_multiline_text_aligned: lines wrap at the width the
+    // horizontal alignment leaves available, vertical alignment shifts the
+    // first baseline, and each line is positioned per canvas_draw_str_aligned.
+    if(content.empty()) return;
+    const u8g2::Font font = active_font(canvas);
+    const std::int32_t font_height = font.ascent() - font.descent();
+    std::int32_t px_left = 0;
+    if(horizontal == 4) { // AlignCenter
+        px_left = x > 64 ? (128 - x) * 2 : x * 2;
+    } else if(horizontal == 1) { // AlignRight
+        px_left = x;
+    } else {
+        px_left = 128 - x;
+    }
+    if(px_left < 8) px_left = 8;
+
+    std::vector<std::string> lines;
+    std::string remaining = content;
+    while(!remaining.empty()) {
+        const std::size_t newline = remaining.find('\n');
+        const std::string segment = remaining.substr(0, newline);
+        std::int32_t width = font.utf8_width(segment);
+        std::size_t fit = segment.size();
+        while(fit > 0 && width > px_left) {
+            --fit;
+            width = font.utf8_width(segment.substr(0, fit));
+        }
+        if(fit == 0 && !segment.empty()) fit = 1;
+        lines.push_back(segment.substr(0, fit));
+        if(newline != std::string::npos && newline <= fit) {
+            remaining = remaining.substr(newline + 1);
+        } else {
+            remaining = remaining.size() > fit ? remaining.substr(fit) : "";
+        }
+    }
+
+    std::int32_t line_y = y;
+    if(vertical == 3) { // AlignBottom
+        line_y -= font_height * static_cast<std::int32_t>(lines.size() - 1);
+    } else if(vertical == 4) { // AlignCenter
+        line_y -= font_height * static_cast<std::int32_t>(lines.size() - 1) / 2;
+    }
+    for(const std::string& line : lines) {
+        std::int32_t line_x = x;
+        const std::int32_t width = font.utf8_width(line);
+        if(horizontal == 1) {
+            line_x -= width;
+        } else if(horizontal == 4) {
+            line_x -= width / 2;
+        }
+        std::int32_t baseline = line_y;
+        if(vertical == 2) { // AlignTop
+            baseline += font.ascent();
+        } else if(vertical == 4) {
+            baseline += font.ascent() / 2;
+        }
+        draw_text(canvas, line_x, baseline, line);
+        line_y += font_height;
+        if(line_y > 64) break;
+    }
+}
+
 void GuiService::draw_dialog_ex_host(DialogExObject& dialog) {
     framebuffer_.clear();
     CanvasObject canvas;
@@ -2105,70 +2165,10 @@ void GuiService::draw_dialog_ex_host(DialogExObject& dialog) {
     canvas.color = 1;
     canvas.orientation = 0;
 
-    // Port of elements_multiline_text_aligned: lines wrap at the width the
-    // horizontal alignment leaves available, vertical alignment shifts the
-    // first baseline, and each line is positioned per canvas_draw_str_aligned.
-    const u8g2::Font body_font = active_font(canvas);
-    auto draw_aligned_multiline = [&](const DialogTextBlock& block) {
-        if(block.content.empty()) return;
-        const std::int32_t font_height = body_font.ascent() - body_font.descent();
-        std::int32_t px_left = 0;
-        if(block.horizontal == 4) { // AlignCenter
-            px_left = block.x > 64 ? (128 - block.x) * 2 : block.x * 2;
-        } else if(block.horizontal == 1) { // AlignRight
-            px_left = block.x;
-        } else {
-            px_left = 128 - block.x;
-        }
-        if(px_left < 8) px_left = 8;
-
-        std::vector<std::string> lines;
-        std::string remaining = block.content;
-        while(!remaining.empty()) {
-            const std::size_t newline = remaining.find('\n');
-            const std::string segment = remaining.substr(0, newline);
-            std::int32_t width = body_font.utf8_width(segment);
-            std::size_t fit = segment.size();
-            while(fit > 0 && width > px_left) {
-                --fit;
-                width = body_font.utf8_width(segment.substr(0, fit));
-            }
-            if(fit == 0 && !segment.empty()) fit = 1;
-            lines.push_back(segment.substr(0, fit));
-            if(newline != std::string::npos && newline <= fit) {
-                remaining = remaining.substr(newline + 1);
-            } else {
-                remaining = remaining.size() > fit ? remaining.substr(fit) : "";
-            }
-        }
-
-        std::int32_t y = block.y;
-        if(block.vertical == 3) { // AlignBottom
-            y -= font_height * static_cast<std::int32_t>(lines.size() - 1);
-        } else if(block.vertical == 4) { // AlignCenter
-            y -= font_height * static_cast<std::int32_t>(lines.size() - 1) / 2;
-        }
-        for(const std::string& line : lines) {
-            std::int32_t x = block.x;
-            const std::int32_t width = body_font.utf8_width(line);
-            if(block.horizontal == 1) {
-                x -= width;
-            } else if(block.horizontal == 4) {
-                x -= width / 2;
-            }
-            std::int32_t baseline = y;
-            if(block.vertical == 2) { // AlignTop
-                baseline += body_font.ascent();
-            } else if(block.vertical == 4) {
-                baseline += body_font.ascent() / 2;
-            }
-            draw_text(canvas, x, baseline, line);
-            y += font_height;
-            if(y > 64) break;
-        }
-    };
-    draw_aligned_multiline(dialog.header_layout);
-    draw_aligned_multiline(dialog.text_layout);
+    draw_aligned_multiline_host(canvas, dialog.header_layout.content, dialog.header_layout.x,
+        dialog.header_layout.y, dialog.header_layout.horizontal, dialog.header_layout.vertical);
+    draw_aligned_multiline_host(canvas, dialog.text_layout.content, dialog.text_layout.x,
+        dialog.text_layout.y, dialog.text_layout.horizontal, dialog.text_layout.vertical);
 
     // Buttons ported from firmware elements_button_left/center/right: 12px
     // black boxes bottom-anchored at row 52, inverted text on baseline y-3

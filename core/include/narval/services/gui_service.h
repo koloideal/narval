@@ -298,6 +298,8 @@ private:
         std::string text;
         std::uint32_t header_x = 64, header_y = 8;
         std::uint32_t text_x = 64, text_y = 32;
+        std::uint32_t header_h_align = 4, header_v_align = 2; // Center / Top
+        std::uint32_t text_h_align = 4, text_v_align = 2;
         std::uint32_t callback = 0;
         std::uint32_t context = 0;
         std::uint32_t icon_ptr = 0;
@@ -614,6 +616,8 @@ private:
         std::uint32_t unused = 0;
     };
     void draw_dialog_ex_host(DialogExObject& dialog);
+    void draw_aligned_multiline_host(CanvasObject& canvas, const std::string& content,
+        std::int32_t x, std::int32_t y, std::uint32_t horizontal, std::uint32_t vertical);
     static std::optional<std::uint32_t> dialog_key_result(
         const DialogExObject& dialog, InputKey key);
     bool handle_dialog_ex_key(DialogExObject& dialog, InputKey key);
