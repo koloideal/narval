@@ -251,9 +251,17 @@ private:
         // back stays unconsumed so the dispatcher navigation layer owns it.
         std::int32_t scroll_lines = 0;
     };
+    struct DialogTextBlock {
+        std::string content;
+        std::int32_t x = 0;
+        std::int32_t y = 0;
+        std::uint32_t horizontal = 0; // firmware Align: Left=0 Right=1 Center=4
+        std::uint32_t vertical = 2;   // firmware Align: Top=2 Bottom=3 Center=4
+    };
+
     struct DialogExObject {
-        std::string header;
-        std::string text;
+        DialogTextBlock header_layout;
+        DialogTextBlock text_layout;
         std::string left_button;
         std::string center_button;
         std::string right_button;

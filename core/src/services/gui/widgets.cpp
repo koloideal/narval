@@ -2105,51 +2105,126 @@ void GuiService::draw_dialog_ex_host(DialogExObject& dialog) {
     canvas.color = 1;
     canvas.orientation = 0;
 
-    if(!dialog.header.empty()) {
-        std::int32_t x = 64 - static_cast<std::int32_t>(dialog.header.size()) * 6 / 2;
-        if(x < 0) x = 2;
-        draw_text(canvas, x, 4, dialog.header);
-    }
-    if(!dialog.text.empty()) {
-        std::string remaining = dialog.text;
-        std::int32_t y = 18;
-        while(!remaining.empty() && y < 48) {
-            std::string line = remaining.substr(0, 21);
-            remaining = remaining.size() > 21 ? remaining.substr(21) : "";
-            std::int32_t x = 64 - static_cast<std::int32_t>(line.size()) * 6 / 2;
-            if(x < 0) x = 2;
-            draw_text(canvas, x, y, line);
-            y += 10;
+    // Port of elements_multiline_text_aligned: lines wrap at the width the
+    // horizontal alignment leaves available, vertical alignment shifts the
+    // first baseline, and each line is positioned per canvas_draw_str_aligned.
+    const u8g2::Font body_font = active_font(canvas);
+    auto draw_aligned_multiline = [&](const DialogTextBlock& block) {
+        if(block.content.empty()) return;
+        const std::int32_t font_height = body_font.ascent() - body_font.descent();
+        std::int32_t px_left = 0;
+        if(block.horizontal == 4) { // AlignCenter
+            px_left = block.x > 64 ? (128 - block.x) * 2 : block.x * 2;
+        } else if(block.horizontal == 1) { // AlignRight
+            px_left = block.x;
+        } else {
+            px_left = 128 - block.x;
         }
-    }
+        if(px_left < 8) px_left = 8;
 
-    struct ButtonRow {
-        const std::string* label;
-        std::int32_t x;
+        std::vector<std::string> lines;
+        std::string remaining = block.content;
+        while(!remaining.empty()) {
+            const std::size_t newline = remaining.find('\n');
+            const std::string segment = remaining.substr(0, newline);
+            std::int32_t width = body_font.utf8_width(segment);
+            std::size_t fit = segment.size();
+            while(fit > 0 && width > px_left) {
+                --fit;
+                width = body_font.utf8_width(segment.substr(0, fit));
+            }
+            if(fit == 0 && !segment.empty()) fit = 1;
+            lines.push_back(segment.substr(0, fit));
+            if(newline != std::string::npos && newline <= fit) {
+                remaining = remaining.substr(newline + 1);
+            } else {
+                remaining = remaining.size() > fit ? remaining.substr(fit) : "";
+            }
+        }
+
+        std::int32_t y = block.y;
+        if(block.vertical == 3) { // AlignBottom
+            y -= font_height * static_cast<std::int32_t>(lines.size() - 1);
+        } else if(block.vertical == 4) { // AlignCenter
+            y -= font_height * static_cast<std::int32_t>(lines.size() - 1) / 2;
+        }
+        for(const std::string& line : lines) {
+            std::int32_t x = block.x;
+            const std::int32_t width = body_font.utf8_width(line);
+            if(block.horizontal == 1) {
+                x -= width;
+            } else if(block.horizontal == 4) {
+                x -= width / 2;
+            }
+            std::int32_t baseline = y;
+            if(block.vertical == 2) { // AlignTop
+                baseline += body_font.ascent();
+            } else if(block.vertical == 4) {
+                baseline += body_font.ascent() / 2;
+            }
+            draw_text(canvas, x, baseline, line);
+            y += font_height;
+            if(y > 64) break;
+        }
     };
-    const std::int32_t y = 54;
-    if(!dialog.left_button.empty()) {
-        const std::int32_t width = static_cast<std::int32_t>(dialog.left_button.size()) * 6 + 6;
-        fill_rect(canvas, 2, y, width, 10, true);
+    draw_aligned_multiline(dialog.header_layout);
+    draw_aligned_multiline(dialog.text_layout);
+
+    // Buttons ported from firmware elements_button_left/center/right: 12px
+    // black boxes bottom-anchored at row 52, inverted text on baseline y-3
+    // with a small arrow/confirm icon inside, width measured from the real
+    // font instead of a fixed 6px guess.
+    static constexpr std::uint8_t button_left_icon[4] = {0x08, 0x1c, 0x3e, 0x7f};
+    static constexpr std::uint8_t button_center_icon[7] = {0x1c, 0x22, 0x5d, 0x5d, 0x5d, 0x22, 0x1c};
+    static constexpr std::uint8_t button_right_icon[4] = {0x7f, 0x3e, 0x1c, 0x08};
+    auto draw_icon_cols = [&](const std::uint8_t* cols, std::int32_t cols_count,
+                              std::int32_t ix, std::int32_t iy) {
+        for(std::int32_t xx = 0; xx < cols_count; ++xx) {
+            for(std::int32_t yy = 0; yy < 7; ++yy) {
+                if((cols[xx] >> yy) & 1u) {
+                    set_canvas_pixel(canvas, ix + xx, iy + yy);
+                }
+            }
+        }
+    };
+
+    const u8g2::Font font = active_font(canvas);
+    constexpr std::int32_t button_height = 12;
+    constexpr std::int32_t vertical_offset = 3;
+    constexpr std::int32_t y_bottom = 64;
+
+    // Left/center buttons lead with the icon, the right button trails it
+    // (firmware elements_button_right draws the glyph at the box's right edge).
+    auto draw_button = [&](const std::string& label, const std::uint8_t* icon,
+                           std::int32_t icon_width, std::int32_t box_x, bool icon_first) {
+        const std::int32_t horizontal_offset = (icon == button_center_icon) ? 1 : 3;
+        const std::int32_t icon_width_with_offset = icon_width + 3;
+        const std::int32_t string_width = font.utf8_width(label);
+        const std::int32_t button_width = string_width + horizontal_offset * 2 + icon_width_with_offset;
+        fill_rect(canvas, box_x, y_bottom - button_height, button_width, button_height, true);
         canvas.color = 0;
-        draw_text(canvas, 5, y + 2, dialog.left_button);
+        if(icon_first) {
+            draw_icon_cols(icon, icon_width, box_x + horizontal_offset, y_bottom - 7 - vertical_offset);
+            draw_text(canvas, box_x + horizontal_offset + icon_width_with_offset,
+                      y_bottom - vertical_offset, label);
+        } else {
+            draw_text(canvas, box_x + horizontal_offset, y_bottom - vertical_offset, label);
+            draw_icon_cols(icon, icon_width, box_x + button_width - horizontal_offset - icon_width,
+                           y_bottom - 7 - vertical_offset);
+        }
         canvas.color = 1;
+    };
+
+    if(!dialog.left_button.empty()) {
+        draw_button(dialog.left_button, button_left_icon, 4, 0, true);
     }
     if(!dialog.center_button.empty()) {
-        const std::int32_t width = static_cast<std::int32_t>(dialog.center_button.size()) * 6 + 6;
-        const std::int32_t x = (128 - width) / 2;
-        fill_rect(canvas, x, y, width, 10, true);
-        canvas.color = 0;
-        draw_text(canvas, x + 3, y + 2, dialog.center_button);
-        canvas.color = 1;
+        const std::int32_t width = font.utf8_width(dialog.center_button) + 1 * 2 + 7 + 3;
+        draw_button(dialog.center_button, button_center_icon, 7, (128 - width) / 2, true);
     }
     if(!dialog.right_button.empty()) {
-        const std::int32_t width = static_cast<std::int32_t>(dialog.right_button.size()) * 6 + 6;
-        const std::int32_t x = 128 - width - 2;
-        fill_rect(canvas, x, y, width, 10, true);
-        canvas.color = 0;
-        draw_text(canvas, x + 3, y + 2, dialog.right_button);
-        canvas.color = 1;
+        const std::int32_t width = font.utf8_width(dialog.right_button) + 3 * 2 + 4 + 3;
+        draw_button(dialog.right_button, button_right_icon, 4, 128 - width, false);
     }
 }
 
@@ -2227,11 +2302,16 @@ Result<void> GuiService::dialog_ex_set_header(ApiInvocation& invocation) {
     if(!handle || !ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "header args"));
     auto dialog = handles_->get<DialogExObject>(handle.value());
     if(!dialog) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid dialog"));
-    dialog->header.clear();
+    dialog->header_layout.content.clear();
     if(ptr.value() != 0) {
         auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
-        if(text) dialog->header = std::move(text.value());
+        if(text) dialog->header_layout.content = std::move(text.value());
     }
+    // Firmware signature: (dialog, text, x, y, horizontal, vertical).
+    if(auto x = arg(invocation, 2)) dialog->header_layout.x = static_cast<std::int32_t>(x.value());
+    if(auto y = arg(invocation, 3)) dialog->header_layout.y = static_cast<std::int32_t>(y.value());
+    if(auto h = arg(invocation, 4)) dialog->header_layout.horizontal = h.value();
+    if(auto v = arg(invocation, 5)) dialog->header_layout.vertical = v.value();
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -2242,11 +2322,15 @@ Result<void> GuiService::dialog_ex_set_text(ApiInvocation& invocation) {
     if(!handle || !ptr) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "text args"));
     auto dialog = handles_->get<DialogExObject>(handle.value());
     if(!dialog) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid dialog"));
-    dialog->text.clear();
+    dialog->text_layout.content.clear();
     if(ptr.value() != 0) {
         auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
-        if(text) dialog->text = std::move(text.value());
+        if(text) dialog->text_layout.content = std::move(text.value());
     }
+    if(auto x = arg(invocation, 2)) dialog->text_layout.x = static_cast<std::int32_t>(x.value());
+    if(auto y = arg(invocation, 3)) dialog->text_layout.y = static_cast<std::int32_t>(y.value());
+    if(auto h = arg(invocation, 4)) dialog->text_layout.horizontal = h.value();
+    if(auto v = arg(invocation, 5)) dialog->text_layout.vertical = v.value();
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -3405,8 +3489,16 @@ Result<void> GuiService::dialog_message_show_storage_error(ApiInvocation& invoca
         if(read) error_text = std::move(read.value());
     }
     auto message = std::make_shared<DialogExObject>();
-    message->header = "Storage error";
-    message->text = error_text;
+    message->header_layout.content = "Storage error";
+    message->header_layout.x = 64;
+    message->header_layout.y = 4;
+    message->header_layout.horizontal = 4; // AlignCenter
+    message->header_layout.vertical = 2;   // AlignTop
+    message->text_layout.content = error_text;
+    message->text_layout.x = 64;
+    message->text_layout.y = 20;
+    message->text_layout.horizontal = 4;
+    message->text_layout.vertical = 2;
     message->right_button = "Back";
     modal_dialog_message_ = message;
     dialog_message_result_.reset();
