@@ -823,6 +823,19 @@ memory-fault'ами на unmapped peripheral window. Текущая модель
 
 ### 4.8 Host-виджеты GUI (module API)
 
+**Дисциплина измерения текста (подтверждено аудитом 2025-12-18)**: любая геометрия,
+зависящая от ширины/высоты текста — выравнивание, переносы, обрезка с ellipsis, ширина
+кнопок — обязана измеряться реальными метриками активного u8g2-шрифта
+(`active_font(canvas).utf8_width()/glyph_width()/ascent()`), а не константами вроде
+«6px на символ». Фиксированные 6px были системным классом багов: центрированный текст
+уезжал вполовину ширины, wrap резал не там, `elements_string_fit_width` обрезал строки
+вдвое раньше железа. Вертикальное выравнивание — baseline-семантика u8g2: AlignTop
+добавляет ascent, AlignCenter — половину, AlignBottom — baseline as-is. Popup/dialog_ex
+переключают шрифты как прошивка: header=FontPrimary, text=FontSecondary — ряд layout'ов
+(NFC hold-card) помещается в отведённую ширину только из-за узкого secondary.
+Guest-структуры, нужные при отрисовке (icon bitmaps), декодируются eager в момент
+конфигурирования (set_icon/add_element), потому что в draw-pass нет guest memory.
+
 Виджеты gui modules (submenu, menu, widget, variable_item_list, text_input, file_browser,
 popup, dialog_ex, text_box, loading, byte_input, number_input, view_stack) — host-rendered:
 `*_get_view` возвращает `ViewObject` с `host_widget_handle`/`host_widget_kind`, отрисовка и
