@@ -633,33 +633,65 @@ void GuiService::draw_widget_host(WidgetObject& widget) {
                 fill_rect(canvas, element.x + element.w - 1, element.y, 1, element.h, true);
             }
             break;
-        case 3: // string / string multiline
-        case 4: // text box
-        case 6: { // text scroll
-            std::string remaining = element.text;
-            std::int32_t line_y = element.y;
-            const std::int32_t max_width = element.w > 0 ? element.w : 128 - element.x;
-            while(!remaining.empty()) {
-                std::size_t chars_per_line = static_cast<std::size_t>(std::max<std::int32_t>(max_width / 6, 1));
-                std::string line = remaining.substr(0, chars_per_line);
-                remaining = remaining.size() > chars_per_line ? remaining.substr(chars_per_line) : "";
-                draw_text(canvas, element.x, line_y, line);
-                line_y += 9;
-                if(element.kind == 3 && remaining.empty()) break;
-                if(element.h > 0 && line_y >= element.y + element.h) break;
+        case 3: { // string — single line, canvas_draw_str_aligned semantics
+            const std::uint32_t saved_font = canvas.font;
+            canvas.font = element.font_kind;
+            const u8g2::Font font = active_font(canvas);
+            std::int32_t x = element.x;
+            const std::int32_t width = font.utf8_width(element.text);
+            if(element.h_align == 1) {
+                x -= width;
+            } else if(element.h_align == 4) {
+                x -= width / 2;
             }
+            std::int32_t baseline = element.y;
+            if(element.v_align == 2) {
+                baseline += font.ascent();
+            } else if(element.v_align == 4) {
+                baseline += font.ascent() / 2;
+            }
+            draw_text(canvas, x, baseline, element.text);
+            canvas.font = saved_font;
             break;
         }
-        case 5: { // button
-            const std::int32_t width = static_cast<std::int32_t>(element.text.size()) * 6 + 8;
-            std::int32_t x = 0;
-            if(element.aux == 0) x = 4;                     // left
-            else if(element.aux == 1) x = 128 - width - 4;  // right
-            else x = (128 - width) / 2;                     // center
-            fill_rect(canvas, x, 54, width, 10, true);
-            canvas.color = 0;
-            draw_text(canvas, x + 4, 56, element.text);
-            canvas.color = 1;
+        case 8: { // string multiline — elements_multiline_text_aligned
+            const std::uint32_t saved_font = canvas.font;
+            canvas.font = element.font_kind;
+            draw_aligned_multiline_host(canvas, element.text, element.x, element.y,
+                element.h_align, element.v_align);
+            canvas.font = saved_font;
+            break;
+        }
+        case 4: // text box
+        case 6: { // text scroll
+            const std::uint32_t saved_font = canvas.font;
+            canvas.font = 1;
+            const u8g2::Font font = active_font(canvas);
+            std::string remaining = element.text;
+            std::int32_t line_y = element.y + font.ascent();
+            const std::int32_t max_width = element.w > 0 ? element.w : 128 - element.x;
+            const std::int32_t font_height = font.ascent() - font.descent();
+            while(!remaining.empty()) {
+                std::size_t fit = remaining.size();
+                while(fit > 0 && font.utf8_width(remaining.substr(0, fit)) > max_width) --fit;
+                if(fit == 0) fit = 1;
+                draw_text(canvas, element.x, line_y, remaining.substr(0, fit));
+                remaining = remaining.size() > fit ? remaining.substr(fit) : "";
+                line_y += font_height;
+                if(remaining.empty()) break;
+                if(element.h > 0 && line_y >= element.y + element.h) break;
+            }
+            canvas.font = saved_font;
+            break;
+        }
+        case 5: { // button — firmware routes these through elements_button_*
+            // Guest passes firmware GuiButtonType (Left=0, Center=1, Right=2);
+            // the helper takes 0=left, 1=right, 2=center.
+            const std::uint32_t kind = element.aux == 0 ? 0 : element.aux == 1 ? 2 : 1;
+            const std::uint32_t saved_font = canvas.font;
+            canvas.font = 1;
+            draw_elements_button_host(canvas, element.text, kind);
+            canvas.font = saved_font;
             break;
         }
         case 7: // icon — placeholder box until compressed icons decode
@@ -762,7 +794,10 @@ Result<void> GuiService::widget_add_string_element(ApiInvocation& invocation) {
     auto x = arg(invocation, 1); auto y = arg(invocation, 2);
     if(x) element.x = static_cast<std::int32_t>(x.value());
     if(y) element.y = static_cast<std::int32_t>(y.value());
-    // args 3,4 alignment; arg 5 font; text at arg 6
+    // Firmware: (widget, x, y, horizontal, vertical, font, text).
+    if(auto h = arg(invocation, 3)) element.h_align = h.value();
+    if(auto v = arg(invocation, 4)) element.v_align = v.value();
+    if(auto f = arg(invocation, 5)) element.font_kind = f.value();
     auto text_ptr = arg(invocation, 6);
     if(text_ptr && text_ptr.value() != 0) {
         auto text = read_guest_cstring(invocation.memory(), GuestPtr{text_ptr.value()});
@@ -774,7 +809,17 @@ Result<void> GuiService::widget_add_string_element(ApiInvocation& invocation) {
 }
 
 Result<void> GuiService::widget_add_string_multiline_element(ApiInvocation& invocation) {
-    return widget_add_string_element(invocation);
+    // Same parameter layout as the single-line variant; kind 8 marks the
+    // wrapped multiline draw path (firmware elements_multiline_text_aligned).
+    auto result = widget_add_string_element(invocation);
+    auto handle = arg(invocation, 0);
+    if(result && handle) {
+        auto widget = handles_->get<WidgetObject>(handle.value());
+        if(widget && !widget->elements.empty()) {
+            widget->elements.back().kind = 8;
+        }
+    }
+    return result;
 }
 
 Result<void> GuiService::widget_add_text_box_element(ApiInvocation& invocation) {
@@ -2158,6 +2203,68 @@ void GuiService::draw_aligned_multiline_host(CanvasObject& canvas, const std::st
     }
 }
 
+void GuiService::draw_elements_button_host(CanvasObject& canvas, const std::string& label, std::uint32_t kind) {
+    // Port of firmware elements_button_left/center/right: 12px black boxes
+    // bottom-anchored at row 52, inverted text on baseline y-3, arrow icons
+    // extracted byte-exact from firmware assets; the right button trails its
+    // icon. kind: 0=left, 1=right, other=center (GuiButtonType ordering).
+    static constexpr std::uint8_t button_left_icon[4] = {0x08, 0x1c, 0x3e, 0x7f};
+    static constexpr std::uint8_t button_center_icon[7] = {0x1c, 0x22, 0x5d, 0x5d, 0x5d, 0x22, 0x1c};
+    static constexpr std::uint8_t button_right_icon[4] = {0x7f, 0x3e, 0x1c, 0x08};
+
+    const std::uint8_t* icon = button_center_icon;
+    std::int32_t icon_width = 7;
+    bool icon_first = true;
+    if(kind == 0) {
+        icon = button_left_icon;
+        icon_width = 4;
+    } else if(kind == 1) {
+        icon = button_right_icon;
+        icon_width = 4;
+        icon_first = false;
+    }
+
+    const u8g2::Font font = active_font(canvas);
+    constexpr std::int32_t button_height = 12;
+    constexpr std::int32_t vertical_offset = 3;
+    constexpr std::int32_t y_bottom = 64;
+    const std::int32_t horizontal_offset = (kind != 0 && kind != 1) ? 1 : 3;
+    const std::int32_t icon_width_with_offset = icon_width + 3;
+    const std::int32_t string_width = font.utf8_width(label);
+    const std::int32_t button_width = string_width + horizontal_offset * 2 + icon_width_with_offset;
+
+    std::int32_t box_x = 0;
+    if(kind == 0) {
+        box_x = 0;
+    } else if(kind == 1) {
+        box_x = 128 - button_width;
+    } else {
+        box_x = (128 - button_width) / 2;
+    }
+
+    fill_rect(canvas, box_x, y_bottom - button_height, button_width, button_height, true);
+    canvas.color = 0;
+    const std::int32_t icon_y = y_bottom - 7 - vertical_offset;
+    if(icon_first) {
+        for(std::int32_t xx = 0; xx < icon_width; ++xx) {
+            for(std::int32_t yy = 0; yy < 7; ++yy) {
+                if((icon[xx] >> yy) & 1u) set_canvas_pixel(canvas, box_x + horizontal_offset + xx, icon_y + yy);
+            }
+        }
+        draw_text(canvas, box_x + horizontal_offset + icon_width_with_offset,
+                  y_bottom - vertical_offset, label);
+    } else {
+        draw_text(canvas, box_x + horizontal_offset, y_bottom - vertical_offset, label);
+        const std::int32_t ix = box_x + button_width - horizontal_offset - icon_width;
+        for(std::int32_t xx = 0; xx < icon_width; ++xx) {
+            for(std::int32_t yy = 0; yy < 7; ++yy) {
+                if((icon[xx] >> yy) & 1u) set_canvas_pixel(canvas, ix + xx, icon_y + yy);
+            }
+        }
+    }
+    canvas.color = 1;
+}
+
 void GuiService::draw_dialog_ex_host(DialogExObject& dialog) {
     framebuffer_.clear();
     CanvasObject canvas;
@@ -2170,61 +2277,14 @@ void GuiService::draw_dialog_ex_host(DialogExObject& dialog) {
     draw_aligned_multiline_host(canvas, dialog.text_layout.content, dialog.text_layout.x,
         dialog.text_layout.y, dialog.text_layout.horizontal, dialog.text_layout.vertical);
 
-    // Buttons ported from firmware elements_button_left/center/right: 12px
-    // black boxes bottom-anchored at row 52, inverted text on baseline y-3
-    // with a small arrow/confirm icon inside, width measured from the real
-    // font instead of a fixed 6px guess.
-    static constexpr std::uint8_t button_left_icon[4] = {0x08, 0x1c, 0x3e, 0x7f};
-    static constexpr std::uint8_t button_center_icon[7] = {0x1c, 0x22, 0x5d, 0x5d, 0x5d, 0x22, 0x1c};
-    static constexpr std::uint8_t button_right_icon[4] = {0x7f, 0x3e, 0x1c, 0x08};
-    auto draw_icon_cols = [&](const std::uint8_t* cols, std::int32_t cols_count,
-                              std::int32_t ix, std::int32_t iy) {
-        for(std::int32_t xx = 0; xx < cols_count; ++xx) {
-            for(std::int32_t yy = 0; yy < 7; ++yy) {
-                if((cols[xx] >> yy) & 1u) {
-                    set_canvas_pixel(canvas, ix + xx, iy + yy);
-                }
-            }
-        }
-    };
-
-    const u8g2::Font font = active_font(canvas);
-    constexpr std::int32_t button_height = 12;
-    constexpr std::int32_t vertical_offset = 3;
-    constexpr std::int32_t y_bottom = 64;
-
-    // Left/center buttons lead with the icon, the right button trails it
-    // (firmware elements_button_right draws the glyph at the box's right edge).
-    auto draw_button = [&](const std::string& label, const std::uint8_t* icon,
-                           std::int32_t icon_width, std::int32_t box_x, bool icon_first) {
-        const std::int32_t horizontal_offset = (icon == button_center_icon) ? 1 : 3;
-        const std::int32_t icon_width_with_offset = icon_width + 3;
-        const std::int32_t string_width = font.utf8_width(label);
-        const std::int32_t button_width = string_width + horizontal_offset * 2 + icon_width_with_offset;
-        fill_rect(canvas, box_x, y_bottom - button_height, button_width, button_height, true);
-        canvas.color = 0;
-        if(icon_first) {
-            draw_icon_cols(icon, icon_width, box_x + horizontal_offset, y_bottom - 7 - vertical_offset);
-            draw_text(canvas, box_x + horizontal_offset + icon_width_with_offset,
-                      y_bottom - vertical_offset, label);
-        } else {
-            draw_text(canvas, box_x + horizontal_offset, y_bottom - vertical_offset, label);
-            draw_icon_cols(icon, icon_width, box_x + button_width - horizontal_offset - icon_width,
-                           y_bottom - 7 - vertical_offset);
-        }
-        canvas.color = 1;
-    };
-
     if(!dialog.left_button.empty()) {
-        draw_button(dialog.left_button, button_left_icon, 4, 0, true);
+        draw_elements_button_host(canvas, dialog.left_button, 0);
     }
     if(!dialog.center_button.empty()) {
-        const std::int32_t width = font.utf8_width(dialog.center_button) + 1 * 2 + 7 + 3;
-        draw_button(dialog.center_button, button_center_icon, 7, (128 - width) / 2, true);
+        draw_elements_button_host(canvas, dialog.center_button, 2);
     }
     if(!dialog.right_button.empty()) {
-        const std::int32_t width = font.utf8_width(dialog.right_button) + 3 * 2 + 4 + 3;
-        draw_button(dialog.right_button, button_right_icon, 4, 128 - width, false);
+        draw_elements_button_host(canvas, dialog.right_button, 1);
     }
 }
 

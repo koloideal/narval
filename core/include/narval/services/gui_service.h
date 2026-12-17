@@ -144,10 +144,13 @@ private:
         std::uint32_t window_position = 0;
     };
     struct WidgetElement {
-        std::uint32_t kind = 0; // 1 rect, 2 frame, 3 string, 4 text_box, 5 button, 6 text_scroll, 7 icon
+        std::uint32_t kind = 0; // 1 rect, 2 frame, 3 string, 4 text_box, 5 button, 6 text_scroll, 7 icon, 8 string_multiline
         std::int32_t x = 0, y = 0, w = 0, h = 0;
         std::uint32_t aux = 0; // radius/fill/button_type/alignment
         std::uint32_t aux2 = 0;
+        std::uint32_t h_align = 0; // firmware Align for string elements
+        std::uint32_t v_align = 2; // AlignTop default
+        std::uint32_t font_kind = 1; // FontSecondary default
         std::string text;
         std::uint32_t callback = 0;
         std::uint32_t context = 0;
@@ -618,6 +621,7 @@ private:
     void draw_dialog_ex_host(DialogExObject& dialog);
     void draw_aligned_multiline_host(CanvasObject& canvas, const std::string& content,
         std::int32_t x, std::int32_t y, std::uint32_t horizontal, std::uint32_t vertical);
+    void draw_elements_button_host(CanvasObject& canvas, const std::string& label, std::uint32_t kind);
     static std::optional<std::uint32_t> dialog_key_result(
         const DialogExObject& dialog, InputKey key);
     bool handle_dialog_ex_key(DialogExObject& dialog, InputKey key);
