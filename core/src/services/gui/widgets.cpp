@@ -864,47 +864,94 @@ Result<void> GuiService::widget_add_icon_element(ApiInvocation& invocation) {
 }
 
 void GuiService::draw_variable_item_list_host(VariableItemListObject& list) {
+    // Layout ported from firmware modules/variable_item_list.c: 16px rows,
+    // four on screen trailing a window, slightly-rounded selection box with
+    // inverted ink, label at x=6, the value centered in the 73..115 column
+    // with < and > affordances at the column edges.
     framebuffer_.clear();
     CanvasObject canvas;
     canvas.framebuffer = &framebuffer_;
     canvas.color = 1;
     canvas.orientation = 0;
+    canvas.font = 1;
 
-    const std::int32_t line_height = 12;
-    std::int32_t y = 2;
-    for(std::size_t row = 0; row < list.items.size() && y + line_height <= 64; ++row) {
-        auto item = handles_->get<VariableItemObject>(list.items[row]);
+    constexpr std::int32_t item_height = 16;
+    constexpr std::int32_t item_width = 123;
+    constexpr std::uint32_t items_on_screen = 4;
+    const u8g2::Font font = active_font(canvas);
+
+    for(std::uint32_t position = 0; position < list.items.size(); ++position) {
+        if(position < list.window_position) continue;
+        const std::uint32_t item_position = position - list.window_position;
+        if(item_position >= items_on_screen) break;
+        auto item = handles_->get<VariableItemObject>(list.items[position]);
         if(!item) continue;
-        if(row == list.selected) {
-            fill_rect(canvas, 0, y, 128, line_height, true);
+
+        const std::int32_t item_y = static_cast<std::int32_t>(item_position) * item_height;
+        const std::int32_t item_text_y = item_y + item_height - 4;
+        if(position == list.selected) {
+            canvas.color = 1;
+            fill_rect_rounded(canvas, 0, item_y + 1, item_width, item_height - 2, 1);
             canvas.color = 0;
+        } else {
+            canvas.color = 1;
         }
-        draw_text(canvas, 3, y + 2, item->label);
+
+        draw_text(canvas, 6, item_text_y, item->label);
+
         std::string value = item->value_text;
         if(value.empty() && item->values_count > 0) {
             value = std::to_string(item->current_index);
         }
+        if(item->current_index > 0) {
+            draw_text(canvas, 73, item_text_y, "<");
+        }
         if(!value.empty()) {
-            const std::int32_t vx = 128 - static_cast<std::int32_t>(value.size()) * 6 - 10;
-            draw_text(canvas, vx, y + 2, value);
+            // canvas_draw_str_aligned centered on (115+73)/2+1 = 94.
+            const std::int32_t width = font.utf8_width(value);
+            draw_text(canvas, 94 - width / 2, item_text_y, value);
+        }
+        if(item->values_count > 0 && item->current_index < item->values_count - 1) {
+            draw_text(canvas, 115, item_text_y, ">");
         }
         canvas.color = 1;
-        y += line_height;
     }
+
+    draw_scrollbar(canvas, list.selected, static_cast<std::uint32_t>(list.items.size()));
 }
 
 bool GuiService::handle_variable_item_list_input_host(VariableItemListObject& list, InputKey key, InputType type) {
     if(type != InputType::Short && type != InputType::Repeat) return false;
     if(list.items.empty()) return false;
 
+    // Firmware variable_item_list_process_up/down: the window trails the
+    // selection by the visible row count instead of jumping per step.
+    constexpr std::uint32_t items_on_screen = 4;
+    const std::uint32_t count = static_cast<std::uint32_t>(list.items.size());
     if(key == InputKey::Up) {
-        list.selected = list.selected == 0
-            ? static_cast<std::uint32_t>(list.items.size()) - 1
-            : list.selected - 1;
+        if(list.selected > 0) {
+            --list.selected;
+            if(list.selected == list.window_position && list.window_position > 0) {
+                --list.window_position;
+            }
+        } else {
+            list.selected = count - 1;
+            list.window_position = list.selected > items_on_screen - 1
+                ? list.selected - (items_on_screen - 1) : 0;
+        }
         return true;
     }
     if(key == InputKey::Down) {
-        list.selected = (list.selected + 1) % static_cast<std::uint32_t>(list.items.size());
+        if(list.selected < count - 1) {
+            ++list.selected;
+            if(list.selected - list.window_position > items_on_screen - 2 &&
+               list.window_position < count - items_on_screen) {
+                ++list.window_position;
+            }
+        } else {
+            list.selected = 0;
+            list.window_position = 0;
+        }
         return true;
     }
     auto item = handles_->get<VariableItemObject>(list.items[list.selected]);

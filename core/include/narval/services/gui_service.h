@@ -168,6 +168,7 @@ private:
     struct VariableItemListObject {
         std::vector<std::uint32_t> items; // handles of VariableItemObject
         std::uint32_t selected = 0;
+        std::uint32_t window_position = 0;
         std::uint32_t enter_callback = 0;
         std::uint32_t context = 0;
     };
