@@ -370,21 +370,28 @@ Result<void> GuiService::elements_multiline_text(ApiInvocation& invocation) {
     auto text = read_guest_cstring(invocation.memory(), GuestPtr{ptr.value()});
     if(!text) return Result<void>::failure(text.error());
 
+    // Firmware steps lines by canvas_current_font_height — the u8g2 max
+    // char height of the active font, plus one for haxrcorp4089 — and
+    // stops once the baseline runs off the canvas bottom.
+    const u8g2::Font font = active_font(*canvas.value());
+    std::int32_t font_height = font.max_char_height();
+    if(canvas.value()->font == 1) font_height += 1;
     std::int32_t yy = static_cast<std::int32_t>(y.value());
     std::string current;
     auto flush = [&]() {
         draw_text(*canvas.value(), static_cast<std::int32_t>(x.value()), yy, current);
-        yy += elements_font_height;
+        yy += font_height;
         current.clear();
     };
     for(char c : text.value()) {
+        if(yy >= 64) break;
         if(c == '\n') {
             flush();
         } else {
             current += c;
         }
     }
-    if(!current.empty()) flush();
+    if(!current.empty() && yy < 64) flush();
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -608,21 +615,40 @@ Result<void> GuiService::elements_scrollable_text_line(ApiInvocation& invocation
     }
     if(string_reader_ && string_handle.value() != 0) {
         const std::string full = string_reader_(string_handle.value(), invocation.memory());
-        // Firmware clips to width and rotates by scroll when the line overflows.
-        const std::uint32_t max_chars = width.value() / 6;
-        std::string shown = full;
-        if(shown.size() > max_chars && scroll.value() < shown.size()) {
-            shown = shown.substr(scroll.value());
-        }
-        if(shown.size() > max_chars) shown.resize(max_chars);
+        // Port of firmware elements_scrollable_text_line: when the string
+        // overflows the width, the scroll offset rotates modulo the count
+        // of hidden characters plus three, then the tail trims glyph by
+        // glyph; the ellipsis variant reserves its width up front.
         canvas.value()->font = 1;
+        const u8g2::Font font = active_font(*canvas.value());
+        std::string line = full;
+        std::int32_t budget = static_cast<std::int32_t>(width.value());
+        const bool use_ellipsis = invocation.arg32(6) && invocation.arg32(6).value() != 0;
+        if(font.utf8_width(line) > budget) {
+            if(use_ellipsis) budget -= font.utf8_width("...");
+            std::size_t scroll_size = line.size();
+            std::int32_t right_width = 0;
+            for(std::size_t i = line.size(); i > 0; i--) {
+                right_width += font.glyph_width(static_cast<std::uint8_t>(line[i - 1]));
+                if(right_width > budget) break;
+                scroll_size--;
+                if(!scroll_size) break;
+            }
+            if(scroll_size) {
+                scroll_size += 3;
+                const std::size_t effective = scroll.value() % scroll_size;
+                line = effective < line.size() ? line.substr(effective) : "";
+            }
+            while(!line.empty() && font.utf8_width(line) > budget) line.pop_back();
+            if(use_ellipsis) line += "...";
+        }
         const bool centered =
             std::string(invocation.placement().name) == "elements_scrollable_text_line_centered";
         draw_aligned_line(*canvas.value(),
             centered ? static_cast<std::int32_t>(x.value() + width.value() / 2)
                      : static_cast<std::int32_t>(x.value()),
             static_cast<std::int32_t>(y.value()),
-            centered ? 4u : 0u, 0u, shown);
+            centered ? 4u : 0u, 0u, line);
     }
     invocation.set_result_u32(0);
     return Result<void>::success();
