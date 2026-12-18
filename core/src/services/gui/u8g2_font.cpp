@@ -1,4 +1,4 @@
-#include <narval/services/u8g2_font.h>
+#include <narval/services/gui/u8g2_font.h>
 
 // Faithful port of the u8g2 font decoding pipeline (u8g2_font.c, BSD 2-clause,
 // (c) 2016 olikraus@gmail.com). Bit order, RLE structure, signedness encoding

@@ -4,8 +4,8 @@
 #include <narval/memory/segmented_guest_memory.h>
 #include <narval/memory/guest_heap.h>
 #include <narval/runtime/guest_work_queue.h>
-#include <narval/services/furi_service.h>
-#include <narval/services/gui_service.h>
+#include <narval/services/kernel/furi_service.h>
+#include <narval/services/gui/gui_service.h>
 
 namespace {
 

@@ -1,4 +1,4 @@
-#include <narval/services/plugin_service.h>
+#include <narval/services/system/plugin_service.h>
 
 #include <cstring>
 #include <cstdio>

@@ -6,7 +6,7 @@
 #include <narval/memory/handle_table.h>
 #include <narval/runtime/guest_invoker.h>
 #include <narval/runtime/guest_work_queue.h>
-#include <narval/services/infrared_service.h>
+#include <narval/services/hardware/infrared_service.h>
 
 namespace {
 

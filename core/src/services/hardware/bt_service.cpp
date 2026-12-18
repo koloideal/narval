@@ -1,4 +1,4 @@
-#include <narval/services/bt_service.h>
+#include <narval/services/hardware/bt_service.h>
 #include <narval/application/fap_image_loader.h>
 
 #include <cstring>

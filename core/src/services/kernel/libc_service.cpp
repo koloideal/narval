@@ -1,11 +1,11 @@
-#include <narval/services/libc_service.h>
+#include <narval/services/kernel/libc_service.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <narval/memory/guest_string.h>
-#include <narval/services/guest_printf.h>
+#include <narval/services/kernel/guest_printf.h>
 #include <sstream>
 #include <vector>
 

@@ -1,4 +1,4 @@
-#include <narval/services/firmware_assets.h>
+#include <narval/services/system/firmware_assets.h>
 
 #include <cstring>
 

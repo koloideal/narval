@@ -5,18 +5,18 @@
 #include <narval/memory/handle_table.h>
 #include <narval/memory/segmented_guest_memory.h>
 #include <narval/runtime/guest_work_queue.h>
-#include <narval/services/furi_service.h>
-#include <narval/services/gui_service.h>
-#include <narval/services/infrared_service.h>
-#include <narval/services/bt_service.h>
-#include <narval/services/subghz_service.h>
-#include <narval/services/lfrfid_service.h>
-#include <narval/services/nfc_service.h>
-#include <narval/services/libc_service.h>
-#include <narval/services/notification_service.h>
-#include <narval/services/peripheral_service.h>
-#include <narval/services/storage_service.h>
-#include <narval/services/firmware_assets.h>
+#include <narval/services/kernel/furi_service.h>
+#include <narval/services/gui/gui_service.h>
+#include <narval/services/hardware/infrared_service.h>
+#include <narval/services/hardware/bt_service.h>
+#include <narval/services/hardware/subghz_service.h>
+#include <narval/services/hardware/lfrfid_service.h>
+#include <narval/services/hardware/nfc_service.h>
+#include <narval/services/kernel/libc_service.h>
+#include <narval/services/system/notification_service.h>
+#include <narval/services/hardware/peripheral_service.h>
+#include <narval/services/system/storage_service.h>
+#include <narval/services/system/firmware_assets.h>
 #include <narval/storage/virtual_filesystem.h>
 
 namespace narval {

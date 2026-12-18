@@ -1,4 +1,4 @@
-#include <narval/services/peripheral_service.h>
+#include <narval/services/hardware/peripheral_service.h>
 
 #include <array>
 #include <cstring>

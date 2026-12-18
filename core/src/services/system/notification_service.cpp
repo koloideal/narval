@@ -1,4 +1,4 @@
-#include <narval/services/notification_service.h>
+#include <narval/services/system/notification_service.h>
 
 #include <algorithm>
 #include <bit>
@@ -6,7 +6,7 @@
 #include <map>
 #include <narval/application/fap_image_loader.h>
 #include <narval/memory/guest_heap.h>
-#include <narval/services/firmware_assets.h>
+#include <narval/services/system/firmware_assets.h>
 
 namespace narval {
 

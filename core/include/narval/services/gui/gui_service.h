@@ -8,7 +8,7 @@
 #include <narval/domain/input_types.h>
 #include <narval/memory/guest_heap.h>
 #include <narval/memory/handle_table.h>
-#include <narval/services/u8g2_font.h>
+#include <narval/services/gui/u8g2_font.h>
 #include <narval/runtime/execution_context.h>
 #include <narval/runtime/guest_invoker.h>
 #include <narval/memory/guest_memory.h>

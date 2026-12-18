@@ -1,4 +1,4 @@
-#include <narval/services/lfrfid_service.h>
+#include <narval/services/hardware/lfrfid_service.h>
 
 #include <fstream>
 #include <narval/application/fap_image_loader.h>

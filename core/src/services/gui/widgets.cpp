@@ -2,19 +2,19 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <narval/services/gui_service.h>
+#include <narval/services/gui/gui_service.h>
 
-#include <narval/services/furi_service.h>
+#include <narval/services/kernel/furi_service.h>
 #include <narval/storage/virtual_filesystem.h>
 
 #include <narval/application/fap_image_loader.h>
-#include <narval/services/firmware_assets.h>
+#include <narval/services/system/firmware_assets.h>
 
 #include <algorithm>
 #include <map>
 #include <cstdlib>
 #include <narval/memory/guest_string.h>
-#include <narval/services/u8g2_font.h>
+#include <narval/services/gui/u8g2_font.h>
 #include <utility>
 
 

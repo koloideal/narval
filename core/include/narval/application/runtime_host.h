@@ -4,10 +4,10 @@
 #include <filesystem>
 #include <memory>
 #include <narval/api/api_catalog.h>
-#include <narval/services/bt_service.h>
-#include <narval/services/infrared_service.h>
-#include <narval/services/nfc_service.h>
-#include <narval/services/notification_service.h>
+#include <narval/services/hardware/bt_service.h>
+#include <narval/services/hardware/infrared_service.h>
+#include <narval/services/hardware/nfc_service.h>
+#include <narval/services/system/notification_service.h>
 #include <narval/api/api_dispatcher.h>
 #include <narval/application/fap_image_loader.h>
 #include <narval/domain/error.h>

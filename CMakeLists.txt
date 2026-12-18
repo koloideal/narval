@@ -52,36 +52,36 @@ add_library(narval_core
     core/src/runtime/guest_work_queue.cpp
     core/src/runtime/runtime_session.cpp
     core/src/runtime/scheduler.cpp
-    core/src/services/firmware_assets.cpp
-    core/src/services/furi_service.cpp
-    core/src/services/furi/hal.cpp
-    core/src/services/furi/path.cpp
-    core/src/services/furi/pubsub.cpp
-    core/src/services/furi/string.cpp
-    core/src/services/furi/sync.cpp
-    core/src/services/furi/threads.cpp
-    core/src/services/furi/timers.cpp
-    core/src/services/gui_service.cpp
+    core/src/services/system/firmware_assets.cpp
+    core/src/services/kernel/furi_service.cpp
+    core/src/services/kernel/furi/hal.cpp
+    core/src/services/kernel/furi/path.cpp
+    core/src/services/kernel/furi/pubsub.cpp
+    core/src/services/kernel/furi/string.cpp
+    core/src/services/kernel/furi/sync.cpp
+    core/src/services/kernel/furi/threads.cpp
+    core/src/services/kernel/furi/timers.cpp
+    core/src/services/gui/gui_service.cpp
     core/src/services/gui/canvas.cpp
     core/src/services/gui/elements.cpp
     core/src/services/gui/scene_manager.cpp
     core/src/services/gui/view_dispatcher.cpp
     core/src/services/gui/view_port.cpp
     core/src/services/gui/widgets.cpp
-    core/src/services/input_hardware_service.cpp
-    core/src/services/peripheral_service.cpp
-        core/src/services/plugin_service.cpp
-    core/src/services/libc_service.cpp
-    core/src/services/guest_printf.cpp
-    core/src/services/storage_service.cpp
-    core/src/services/u8g2_font.cpp
+    core/src/services/hardware/input_hardware_service.cpp
+    core/src/services/hardware/peripheral_service.cpp
+        core/src/services/system/plugin_service.cpp
+    core/src/services/kernel/libc_service.cpp
+    core/src/services/kernel/guest_printf.cpp
+    core/src/services/system/storage_service.cpp
+    core/src/services/gui/u8g2_font.cpp
     core/src/storage/virtual_filesystem.cpp
-    core/src/services/notification_service.cpp
-    core/src/services/infrared_service.cpp
-    core/src/services/bt_service.cpp
-    core/src/services/subghz_service.cpp
-    core/src/services/lfrfid_service.cpp
-    core/src/services/nfc_service.cpp
+    core/src/services/system/notification_service.cpp
+    core/src/services/hardware/infrared_service.cpp
+    core/src/services/hardware/bt_service.cpp
+    core/src/services/hardware/subghz_service.cpp
+    core/src/services/hardware/lfrfid_service.cpp
+    core/src/services/hardware/nfc_service.cpp
     core/src/services/service_registry.cpp
 )
 

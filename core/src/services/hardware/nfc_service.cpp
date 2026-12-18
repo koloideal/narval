@@ -1,5 +1,5 @@
-#include <narval/services/nfc_service.h>
-#include <narval/services/furi_service.h>
+#include <narval/services/hardware/nfc_service.h>
+#include <narval/services/kernel/furi_service.h>
 
 #include <algorithm>
 #include <bit>

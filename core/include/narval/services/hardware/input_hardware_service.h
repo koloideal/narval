@@ -6,7 +6,7 @@
 #include <narval/domain/error.h>
 #include <narval/memory/guest_memory.h>
 #include <narval/domain/input_types.h>
-#include <narval/services/peripheral_service.h>
+#include <narval/services/hardware/peripheral_service.h>
 
 namespace narval {
 

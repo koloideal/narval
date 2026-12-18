@@ -12,7 +12,7 @@
 #include <narval/domain/input_types.h>
 #include <narval/runtime/guest_work_queue.h>
 #include <narval/runtime/execution_context.h>
-#include <narval/services/peripheral_service.h>
+#include <narval/services/hardware/peripheral_service.h>
 #include <optional>
 #include <string>
 #include <vector>

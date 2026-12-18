@@ -2,23 +2,23 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <narval/services/gui_service.h>
+#include <narval/services/gui/gui_service.h>
 
-#include <narval/services/furi_service.h>
+#include <narval/services/kernel/furi_service.h>
 #include <narval/storage/virtual_filesystem.h>
 
 #include <narval/application/fap_image_loader.h>
-#include <narval/services/firmware_assets.h>
+#include <narval/services/system/firmware_assets.h>
 
 #include <algorithm>
 #include <cstdlib>
 #include <narval/memory/guest_string.h>
-#include <narval/services/u8g2_font.h>
+#include <narval/services/gui/u8g2_font.h>
 #include <utility>
 
 
 /** Root orchestration: construction, handler registration, input pump, wait satisfaction, framebuffer plumbing. The per-firmware-module implementations live in gui/*.cpp — same class, split along the firmware's own module seams (canvas.c, view_port.c, view_dispatcher_i.c, scene_manager.c, widgets/*, elements.c); each file maps to an upstream reference. */
-#include "gui/gui_internal.h"
+#include "gui_internal.h"
 
 namespace narval {
 MonoFramebuffer::MonoFramebuffer() = default;

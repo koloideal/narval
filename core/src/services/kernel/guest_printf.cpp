@@ -1,4 +1,4 @@
-#include <narval/services/guest_printf.h>
+#include <narval/services/kernel/guest_printf.h>
 
 #include <bit>
 #include <cmath>

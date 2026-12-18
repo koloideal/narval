@@ -1,4 +1,4 @@
-#include <narval/services/input_hardware_service.h>
+#include <narval/services/hardware/input_hardware_service.h>
 
 #include <array>
 #include <cstdlib>

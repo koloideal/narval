@@ -3,7 +3,7 @@
 #include <bit>
 #include <cstring>
 #include <narval/memory/segmented_guest_memory.h>
-#include <narval/services/guest_printf.h>
+#include <narval/services/kernel/guest_printf.h>
 
 namespace {
 

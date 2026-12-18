@@ -2,7 +2,7 @@
 
 #include <narval/api/api_dispatcher.h>
 #include <narval/memory/segmented_guest_memory.h>
-#include <narval/services/notification_service.h>
+#include <narval/services/system/notification_service.h>
 
 namespace {
 

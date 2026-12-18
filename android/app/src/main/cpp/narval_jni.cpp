@@ -7,7 +7,7 @@
 #include <memory>
 #include <mutex>
 #include <narval/application/runtime_host.h>
-#include <narval/services/gui_service.h>
+#include <narval/services/gui/gui_service.h>
 #include <thread>
 #include <unordered_map>
 #include <vector>

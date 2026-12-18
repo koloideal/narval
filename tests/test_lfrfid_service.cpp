@@ -6,7 +6,7 @@
 #include <narval/memory/guest_heap.h>
 #include <narval/memory/handle_table.h>
 #include <narval/memory/segmented_guest_memory.h>
-#include <narval/services/lfrfid_service.h>
+#include <narval/services/hardware/lfrfid_service.h>
 
 namespace {
 

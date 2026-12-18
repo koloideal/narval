@@ -1,5 +1,5 @@
 #include <cstring>
-#include <narval/services/subghz_service.h>
+#include <narval/services/hardware/subghz_service.h>
 
 namespace narval {
 

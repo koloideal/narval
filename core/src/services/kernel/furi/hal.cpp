@@ -4,10 +4,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <narval/services/furi_service.h>
+#include <narval/services/kernel/furi_service.h>
 
 #include <narval/memory/guest_string.h>
-#include <narval/services/guest_printf.h>
+#include <narval/services/kernel/guest_printf.h>
 #include <utility>
 #include <vector>
 

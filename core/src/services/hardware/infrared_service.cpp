@@ -1,4 +1,4 @@
-#include <narval/services/infrared_service.h>
+#include <narval/services/hardware/infrared_service.h>
 
 #include <bit>
 
