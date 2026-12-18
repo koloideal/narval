@@ -657,22 +657,29 @@ std::uint32_t m_state_to_furi(std::uint32_t m_state) {
 Result<void> FuriService::string_utf8_decode(ApiInvocation& invocation) {
     // furi/core/string.h: void furi_string_utf8_decode(
     //     char c, FuriStringUTF8State* state, FuriStringUnicodeValue* unicode)
-    // — state and unicode are in-out u32 words in guest memory.
+    // ABI trap (4.2.11 class): under -fshort-enums FuriStringUTF8State is a
+    // ONE-BYTE object — empirically confirmed in hangman.fap, whose frame
+    // places state at an unaligned address one byte below the 4-aligned
+    // u32 unicode. Reading/writing u32 here pulls the unicode bytes into the
+    // state value (decode instantly enters ERROR) and clobbers the caller's
+    // unicode on writeback. unicode stays a full u32.
     auto ch = arg(invocation, 0);
     auto state_ptr = arg(invocation, 1);
     auto unicode_ptr = arg(invocation, 2);
     if(!ch || !state_ptr || !unicode_ptr) {
         return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "utf8_decode args"));
     }
-    auto state = invocation.memory().read_u32(GuestPtr{state_ptr.value()});
-    if(!state) return Result<void>::failure(state.error());
+    auto state_bytes = invocation.memory().read(GuestPtr{state_ptr.value()}, 1);
+    if(!state_bytes) return Result<void>::failure(state_bytes.error());
     auto unicode = invocation.memory().read_u32(GuestPtr{unicode_ptr.value()});
     if(!unicode) return Result<void>::failure(unicode.error());
-    std::uint32_t m_state = furi_state_to_m(state.value());
+    std::uint32_t m_state = furi_state_to_m(static_cast<std::uint32_t>(state_bytes.value()[0]));
     std::uint32_t u = unicode.value();
     utf8_decode_step(static_cast<char>(ch.value() & 0xffu), m_state, u);
-    auto state_written = invocation.memory().write_u32(
-        GuestPtr{state_ptr.value()}, m_state_to_furi(m_state));
+    const std::array<std::byte, 1> state_out{
+        static_cast<std::byte>(m_state_to_furi(m_state) & 0xffu)};
+    auto state_written = invocation.memory().write(
+        GuestPtr{state_ptr.value()}, std::span<const std::byte>(state_out.data(), state_out.size()));
     if(!state_written) return state_written;
     auto unicode_written = invocation.memory().write_u32(GuestPtr{unicode_ptr.value()}, u);
     if(!unicode_written) return unicode_written;
