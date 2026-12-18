@@ -74,11 +74,13 @@ public:
         std::uint8_t sak = 0,
         const std::vector<std::uint8_t>& memory = {},
         const std::vector<std::uint8_t>& version = {},
-        const std::vector<std::uint8_t>& signature = {});
+        const std::vector<std::uint8_t>& signature = {},
+        const std::vector<std::uint8_t>& historical_bytes = {});
     void notify_nfc_card_removed();
     // Live frame forwarding for interactive card commands; see
     // NfcService::set_transceive_bridge for the contract.
     void set_nfc_transceive_bridge(NfcService::TransceiveBridge bridge);
+    void set_nfc_iso_dep_bridge(NfcService::TransceiveBridge bridge);
 
     bool loaded() const;
     bool finished() const;

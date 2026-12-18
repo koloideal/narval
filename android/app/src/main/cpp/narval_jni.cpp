@@ -51,10 +51,11 @@ JavaVM* g_vm = nullptr;
 std::mutex nfc_bridge_mutex;
 jobject g_nfc_bridge = nullptr;
 jmethodID g_nfc_transceive_method = nullptr;
+jmethodID g_nfc_isodep_method = nullptr;
 
-std::vector<std::uint8_t> kotlin_nfc_transceive(const std::vector<std::uint8_t>& tx) {
+std::vector<std::uint8_t> kotlin_nfc_call(jmethodID method, const std::vector<std::uint8_t>& tx) {
     std::lock_guard bridge_lock(nfc_bridge_mutex);
-    if(g_vm == nullptr || g_nfc_bridge == nullptr || g_nfc_transceive_method == nullptr) return {};
+    if(g_vm == nullptr || g_nfc_bridge == nullptr || method == nullptr) return {};
     JNIEnv* env = nullptr;
     const jint state = g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
     bool detach = false;
@@ -70,7 +71,7 @@ std::vector<std::uint8_t> kotlin_nfc_transceive(const std::vector<std::uint8_t>&
         std::vector<jbyte> raw(tx.size());
         for(std::size_t i = 0; i < tx.size(); ++i) raw[i] = static_cast<jbyte>(tx[i]);
         env->SetByteArrayRegion(tx_array, 0, static_cast<jsize>(raw.size()), raw.data());
-        jobject result = env->CallObjectMethod(g_nfc_bridge, g_nfc_transceive_method, tx_array);
+        jobject result = env->CallObjectMethod(g_nfc_bridge, method, tx_array);
         if(env->ExceptionCheck()) {
             env->ExceptionClear();
         } else if(result != nullptr) {
@@ -84,6 +85,14 @@ std::vector<std::uint8_t> kotlin_nfc_transceive(const std::vector<std::uint8_t>&
     }
     if(detach) g_vm->DetachCurrentThread();
     return out;
+}
+
+std::vector<std::uint8_t> kotlin_nfc_transceive(const std::vector<std::uint8_t>& tx) {
+    return kotlin_nfc_call(g_nfc_transceive_method, tx);
+}
+
+std::vector<std::uint8_t> kotlin_nfc_isodep_transceive(const std::vector<std::uint8_t>& tx) {
+    return kotlin_nfc_call(g_nfc_isodep_method, tx);
 }
 
 std::shared_ptr<RuntimeEntry> find(jlong handle) {
@@ -258,6 +267,7 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeDestroy(JNI
             env->DeleteGlobalRef(g_nfc_bridge);
             g_nfc_bridge = nullptr;
             g_nfc_transceive_method = nullptr;
+            g_nfc_isodep_method = nullptr;
         }
     }
 }
@@ -403,9 +413,11 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeRegisterNfc
         if(g_nfc_bridge != nullptr) env->DeleteGlobalRef(g_nfc_bridge);
         g_nfc_bridge = bridge != nullptr ? env->NewGlobalRef(bridge) : nullptr;
         g_nfc_transceive_method = nullptr;
+        g_nfc_isodep_method = nullptr;
         if(g_nfc_bridge != nullptr) {
             jclass cls = env->GetObjectClass(g_nfc_bridge);
             g_nfc_transceive_method = env->GetMethodID(cls, "transceive", "([B)[B");
+            g_nfc_isodep_method = env->GetMethodID(cls, "transceiveIsoDep", "([B)[B");
             // A pending NoSuchMethodError would propagate into the caller's
             // Java frame on return — the bridge simply stays disabled instead.
             if(env->ExceptionCheck()) env->ExceptionClear();
@@ -422,6 +434,13 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeRegisterNfc
     } else {
         entry->host->set_nfc_transceive_bridge(nullptr);
     }
+    if(bridge != nullptr && g_nfc_isodep_method != nullptr) {
+        entry->host->set_nfc_iso_dep_bridge([](const std::vector<std::uint8_t>& tx) {
+            return kotlin_nfc_isodep_transceive(tx);
+        });
+    } else {
+        entry->host->set_nfc_iso_dep_bridge(nullptr);
+    }
 }
 
 JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeInjectNfcTag(
@@ -434,7 +453,8 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeInjectNfcTa
     jint sak,
     jbyteArray memory,
     jbyteArray version,
-    jbyteArray signature) {
+    jbyteArray signature,
+    jbyteArray historical) {
     auto entry = find(handle);
     if(!entry || protocols == nullptr) return;
     const jsize count = env->GetArrayLength(protocols);
@@ -464,11 +484,12 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeInjectNfcTa
     std::vector<std::uint8_t> memory_bytes = to_bytes(memory);
     std::vector<std::uint8_t> version_bytes = to_bytes(version);
     std::vector<std::uint8_t> signature_bytes = to_bytes(signature);
+    std::vector<std::uint8_t> historical_bytes = to_bytes(historical);
     std::lock_guard lock(entry->mutex);
     entry->host->notify_nfc_card(
         proto_list, uid_bytes,
         static_cast<std::uint16_t>(atqa), static_cast<std::uint8_t>(sak),
-        memory_bytes, version_bytes, signature_bytes);
+        memory_bytes, version_bytes, signature_bytes, historical_bytes);
 }
 
 JNIEXPORT jlongArray JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativePollIr(

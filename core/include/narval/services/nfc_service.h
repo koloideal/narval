@@ -56,7 +56,8 @@ public:
         std::uint8_t sak = 0,
         const std::vector<std::uint8_t>& memory = {},
         const std::vector<std::uint8_t>& version = {},
-        const std::vector<std::uint8_t>& signature = {});
+        const std::vector<std::uint8_t>& signature = {},
+        const std::vector<std::uint8_t>& historical_bytes = {});
     void notify_card_removed();
 
     // Live transceive bridge: when the host platform can talk to the real
@@ -68,6 +69,12 @@ public:
     // response payload, empty on timeout/tag-loss.
     using TransceiveBridge = std::function<std::vector<std::uint8_t>(const std::vector<std::uint8_t>&)>;
     void set_transceive_bridge(TransceiveBridge bridge);
+    // IsoDep transceive bridge: iso14443-4 block exchange is semantically
+    // APDU-level payload passthrough — the firmware send_block encodes
+    // blocks internally and android's IsoDep does the same in the nfc
+    // controller — so a single payload-in/payload-out channel covers it.
+    // Empty response means timeout/tag-loss, exactly like the raw bridge.
+    void set_iso_dep_bridge(TransceiveBridge bridge);
 
 private:
     struct NfcObject {
@@ -137,9 +144,13 @@ private:
         // itself did not answer, which is also the truth.
         std::vector<std::uint8_t> version;
         std::vector<std::uint8_t> signature;
+        // ATS historical bytes (T1..TK) as the card answered them, when
+        // the host bridge exposes them (android IsoDep.historicalBytes).
+        std::vector<std::uint8_t> historical_bytes;
     };
 
     TransceiveBridge transceive_bridge_;
+    TransceiveBridge iso_dep_bridge_;
 
     Result<void> nop(ApiInvocation& invocation);
     Result<void> return_false(ApiInvocation& invocation);
@@ -178,6 +189,28 @@ private:
     Result<void> device_save_impl(ApiInvocation& invocation);
     Result<void> protocol_data_alloc(ApiInvocation& invocation);
     Result<void> protocol_data_free(ApiInvocation& invocation);
+    // Mifare Classic pure-data surface: geometry helpers and data-model
+    // accessors over the MfClassicData struct materialized in guest memory.
+    // Nothing here touches hardware — these are the data-object operations
+    // applications use to interpret already-loaded card images.
+    Result<void> mf_classic_data_alloc(ApiInvocation& invocation);
+    Result<void> mf_classic_data_free(ApiInvocation& invocation);
+    Result<void> mfc_get_total_sectors_num(ApiInvocation& invocation);
+    Result<void> mfc_get_total_block_num(ApiInvocation& invocation);
+    Result<void> mfc_get_first_block_num_of_sector(ApiInvocation& invocation);
+    Result<void> mfc_get_blocks_num_in_sector(ApiInvocation& invocation);
+    Result<void> mfc_get_sector_trailer_num_by_sector(ApiInvocation& invocation);
+    Result<void> mfc_get_sector_trailer_num_by_block(ApiInvocation& invocation);
+    Result<void> mfc_is_sector_trailer(ApiInvocation& invocation);
+    Result<void> mfc_get_sector_by_block(ApiInvocation& invocation);
+    Result<void> mfc_is_key_found(ApiInvocation& invocation);
+    Result<void> mfc_is_block_read(ApiInvocation& invocation);
+    Result<void> mfc_set_block_read(ApiInvocation& invocation);
+    Result<void> mfc_set_sector_trailer_read(ApiInvocation& invocation);
+    Result<void> mfc_get_uid(ApiInvocation& invocation);
+    Result<void> mfc_get_base_data(ApiInvocation& invocation);
+    Result<void> mfc_get_sector_trailer_by_sector(ApiInvocation& invocation);
+    Result<void> mfc_copy(ApiInvocation& invocation);
     // iso14443-3a live slice: data is a real struct in guest memory because
     // applications read its fields directly, so these accessors implement the
     // exact firmware semantics over that memory.
@@ -197,6 +230,13 @@ private:
     Result<void> iso3a_poller_check_presence(ApiInvocation& invocation);
     Result<void> iso3a_poller_halt(ApiInvocation& invocation);
     Result<void> iso4x_send_block_error(ApiInvocation& invocation);
+    // iso14443-4a live slice: activation materializes the 4a data chain
+    // (3a struct + 4a struct + ats) and send_block bridges to IsoDep.
+    Result<void> iso4a_send_block(ApiInvocation& invocation);
+    Result<void> iso4a_get_uid(ApiInvocation& invocation);
+    Result<void> iso4a_set_uid(ApiInvocation& invocation);
+    Result<void> iso4a_get_base_data(ApiInvocation& invocation);
+    Result<void> iso4a_get_historical_bytes(ApiInvocation& invocation);
 
     void emit_scanner_detection(GuestMemory& memory);
     void maybe_emit_activation(

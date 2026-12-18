@@ -12,6 +12,13 @@ namespace {
 
 constexpr std::uint32_t nfc_protocol_invalid = 0xffffffffu;
 
+// Iso14443_3aData field offsets inside the base-data block, shared by the
+// iso3a and iso4a slices: uid[10] @0, uid_len @10, atqa[2] @11, sak @13.
+constexpr std::uint32_t iso3a_uid_len_offset = 10;
+constexpr std::uint32_t iso3a_atqa_offset = 11;
+constexpr std::uint32_t iso3a_sak_offset = 13;
+constexpr std::uint32_t iso3a_struct_size = 16; // 14 used, aligned allocation
+
 template<typename T>
 std::shared_ptr<T> object_from(HandleTable& handles, ApiInvocation& invocation) {
     return handles.get<T>(invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0);
@@ -68,8 +75,27 @@ Result<void> NfcService::register_handlers(ApiDispatcher& dispatcher) {
         {"nfc_device_set_uid", &NfcService::device_set_uid},
         {"mf_ultralight_alloc", &NfcService::protocol_data_alloc},
         {"mf_ultralight_free", &NfcService::protocol_data_free},
-        {"mf_classic_alloc", &NfcService::protocol_data_alloc},
-        {"mf_classic_free", &NfcService::protocol_data_free},
+        {"mf_classic_alloc", &NfcService::mf_classic_data_alloc},
+        {"mf_classic_free", &NfcService::mf_classic_data_free},
+        // Mifare Classic pure-data surface: geometry and data-model helpers
+        // over the guest-memory MfClassicData struct. No hardware involved —
+        // poller sync operations stay honest-error elsewhere by design.
+        {"mf_classic_get_total_sectors_num", &NfcService::mfc_get_total_sectors_num},
+        {"mf_classic_get_total_block_num", &NfcService::mfc_get_total_block_num},
+        {"mf_classic_get_first_block_num_of_sector", &NfcService::mfc_get_first_block_num_of_sector},
+        {"mf_classic_get_blocks_num_in_sector", &NfcService::mfc_get_blocks_num_in_sector},
+        {"mf_classic_get_sector_trailer_num_by_sector", &NfcService::mfc_get_sector_trailer_num_by_sector},
+        {"mf_classic_get_sector_trailer_num_by_block", &NfcService::mfc_get_sector_trailer_num_by_block},
+        {"mf_classic_is_sector_trailer", &NfcService::mfc_is_sector_trailer},
+        {"mf_classic_get_sector_by_block", &NfcService::mfc_get_sector_by_block},
+        {"mf_classic_is_key_found", &NfcService::mfc_is_key_found},
+        {"mf_classic_is_block_read", &NfcService::mfc_is_block_read},
+        {"mf_classic_set_block_read", &NfcService::mfc_set_block_read},
+        {"mf_classic_set_sector_trailer_read", &NfcService::mfc_set_sector_trailer_read},
+        {"mf_classic_get_uid", &NfcService::mfc_get_uid},
+        {"mf_classic_get_base_data", &NfcService::mfc_get_base_data},
+        {"mf_classic_get_sector_trailer_by_sector", &NfcService::mfc_get_sector_trailer_by_sector},
+        {"mf_classic_copy", &NfcService::mfc_copy},
         // iso14443-3a data lives in guest memory with the exact firmware
         // layout because applications read struct fields directly.
         {"iso14443_3a_alloc", &NfcService::iso3a_alloc},
@@ -90,13 +116,18 @@ Result<void> NfcService::register_handlers(ApiDispatcher& dispatcher) {
         {"iso14443_3a_poller_txrx", &NfcService::iso3a_poller_txrx},
         {"iso14443_3a_poller_send_standard_frame", &NfcService::iso3a_poller_txrx},
         {"iso14443_3a_poller_txrx_custom_parity", &NfcService::iso3a_poller_txrx},
-        {"iso14443_4a_poller_send_block", &NfcService::iso4x_send_block_error},
-        {"iso14443_4b_poller_send_block", &NfcService::iso4x_send_block_error},
+        {"iso14443_4a_poller_send_block", &NfcService::iso4a_send_block},
+        {"iso14443_4a_poller_send_chain_block", &NfcService::iso4a_send_block},
+        {"iso14443_4b_poller_send_block", &NfcService::iso4a_send_block},
+        {"iso14443_4a_get_uid", &NfcService::iso4a_get_uid},
+        {"iso14443_4a_set_uid", &NfcService::iso4a_set_uid},
+        {"iso14443_4a_get_base_data", &NfcService::iso4a_get_base_data},
+        {"iso14443_4a_get_historical_bytes", &NfcService::iso4a_get_historical_bytes},
+        {"iso14443_4a_poller_get_data", &NfcService::poller_get_data},
         // Idle-field truth for the rest of the surface: detection never
         // succeeds without a card, tx is an error, low-level hal accepts.
         {"nfc_poller_check_presence", &NfcService::return_false},
         {"mf_classic_poller_sync_write_block", &NfcService::iso4x_send_block_error},
-        {"mf_classic_get_total_sectors_num", &NfcService::return_zero},
         {"nfc_listener_tx", &NfcService::return_false},
         {"nfc_device_load", &NfcService::device_load},
         {"nfc_device_save", &NfcService::device_save_impl},
@@ -191,7 +222,8 @@ void NfcService::notify_card_detected(
     std::uint8_t sak,
     const std::vector<std::uint8_t>& memory,
     const std::vector<std::uint8_t>& version,
-    const std::vector<std::uint8_t>& signature) {
+    const std::vector<std::uint8_t>& signature,
+    const std::vector<std::uint8_t>& historical_bytes) {
     // Only the field state is recorded here. Everything that touches guest
     // memory or the work queue happens on the runtime thread in pump(), so
     // the injecting thread never races guest execution internals.
@@ -227,6 +259,16 @@ void NfcService::notify_card_detected(
        std::find(card_.protocols.begin(), card_.protocols.end(), protocol_mf_classic) == card_.protocols.end()) {
         card_.protocols.push_back(protocol_mf_classic);
     }
+    // iso14443-4a: sak bit 0x20 is the rf-layer truth that the card speaks
+    // T=CL, and the poller chain is genuinely backed — activation is
+    // synthesized host-side and send_block exchanges real APDU payloads
+    // through the IsoDep bridge. Classic/ultralight saks never carry the
+    // bit, so the enrichment is mutually exclusive with them in practice.
+    constexpr std::uint32_t protocol_iso14443_4a = 2;
+    if((sak & 0x20u) != 0 && has_3a &&
+       std::find(card_.protocols.begin(), card_.protocols.end(), protocol_iso14443_4a) == card_.protocols.end()) {
+        card_.protocols.push_back(protocol_iso14443_4a);
+    }
     card_.uid = uid;
     if(card_.uid.size() > 10) card_.uid.resize(10);
     card_.atqa = atqa;
@@ -234,6 +276,7 @@ void NfcService::notify_card_detected(
     card_.memory = memory;
     card_.version = version;
     card_.signature = signature;
+    card_.historical_bytes = historical_bytes;
 }
 
 void NfcService::notify_card_removed() {
@@ -277,6 +320,148 @@ void NfcService::pump(GuestMemory& memory, std::uint32_t time_ms) {
         auto poller = handles_->get<PollerObject>(handle);
         if(poller) maybe_emit_activation(*poller, memory, time_ms);
     }
+}
+
+Result<void> NfcService::iso4a_send_block(ApiInvocation& invocation) {
+    // iso14443-4 block exchange is payload-level: firmware encodes the block
+    // protocol (pcb chaining, wtx handshakes) inside send_block, exactly like
+    // android's IsoDep does inside the nfc controller — so the semantics are
+    // payload-in/payload-out on both sides and the bridge is a direct map.
+    // Errors: Iso14443_4aErrorNone=0 NotPresent=1 Protocol=2 Timeout=3.
+    constexpr std::uint32_t error_timeout = 3;
+    auto tx_handle = invocation.arg32(1);
+    auto rx_handle = invocation.arg32(2);
+    if(!tx_handle || !rx_handle) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "send_block args"));
+    }
+    auto tx = handles_->get<FuriService::BitBufferObject>(tx_handle.value());
+    auto rx = handles_->get<FuriService::BitBufferObject>(rx_handle.value());
+    if(!tx || !rx) {
+        invocation.set_result_u32(error_timeout);
+        return Result<void>::success();
+    }
+    const bool trace_nfc = std::getenv("NARVAL_TRACE_NFC") != nullptr;
+    if(!card_.present || !iso_dep_bridge_) {
+        // No card in the field or no live transport: the honest answer is
+        // the timeout a real poller would observe — never a fabricated ack.
+        invocation.set_result_u32(error_timeout);
+        return Result<void>::success();
+    }
+    std::vector<std::uint8_t> live = iso_dep_bridge_(tx->bytes);
+    if(live.empty()) {
+        if(trace_nfc) {
+            std::fprintf(stderr, "[nfc] send_block txlen=%zu -> timeout (live)\n", tx->bytes.size());
+        }
+        invocation.set_result_u32(error_timeout);
+        return Result<void>::success();
+    }
+    rx->bytes = live;
+    if(trace_nfc) {
+        std::fprintf(stderr, "[nfc] send_block txlen=%zu -> rxlen=%zu (live)\n", tx->bytes.size(), live.size());
+    }
+    invocation.set_result_u32(0); // Iso14443_4aErrorNone
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso4a_get_base_data(ApiInvocation& invocation) {
+    // Iso14443_4aData.iso14443_3a_data is a pointer at struct offset zero —
+    // read it out of guest memory rather than assuming interior layout.
+    const std::uint32_t data = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    if(data == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto ptr_bytes = invocation.memory().read(GuestPtr{data}, 4);
+    if(!ptr_bytes) return Result<void>::failure(ptr_bytes.error());
+    const std::uint32_t base = static_cast<std::uint32_t>(ptr_bytes.value()[0]) |
+        (static_cast<std::uint32_t>(ptr_bytes.value()[1]) << 8) |
+        (static_cast<std::uint32_t>(ptr_bytes.value()[2]) << 16) |
+        (static_cast<std::uint32_t>(ptr_bytes.value()[3]) << 24);
+    invocation.set_result_u32(base);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso4a_get_uid(ApiInvocation& invocation) {
+    // Firmware semantics: follow the base-data pointer and answer with the
+    // 3a struct's embedded uid array — the struct address itself is the uid
+    // pointer, exactly like iso14443_3a_get_uid.
+    const std::uint32_t data = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    const std::uint32_t len_out = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    if(data == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto ptr_bytes = invocation.memory().read(GuestPtr{data}, 4);
+    if(!ptr_bytes) return Result<void>::failure(ptr_bytes.error());
+    const std::uint32_t base = static_cast<std::uint32_t>(ptr_bytes.value()[0]) |
+        (static_cast<std::uint32_t>(ptr_bytes.value()[1]) << 8) |
+        (static_cast<std::uint32_t>(ptr_bytes.value()[2]) << 16) |
+        (static_cast<std::uint32_t>(ptr_bytes.value()[3]) << 24);
+    if(base == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto len_bytes = invocation.memory().read(GuestPtr{base + iso3a_uid_len_offset}, 1);
+    if(!len_bytes) return Result<void>::failure(len_bytes.error());
+    if(len_out != 0) {
+        auto written = invocation.memory().write_u32(
+            GuestPtr{len_out}, static_cast<std::uint32_t>(len_bytes.value()[0]));
+        if(!written) return Result<void>::failure(written.error());
+    }
+    invocation.set_result_u32(base);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso4a_set_uid(ApiInvocation& invocation) {
+    const std::uint32_t data = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    const std::uint32_t uid_ptr = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    const std::uint32_t uid_len = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+    if(data == 0 || uid_ptr == 0 || uid_len == 0 || uid_len > 10) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto ptr_bytes = invocation.memory().read(GuestPtr{data}, 4);
+    if(!ptr_bytes) return Result<void>::failure(ptr_bytes.error());
+    const std::uint32_t base = static_cast<std::uint32_t>(ptr_bytes.value()[0]) |
+        (static_cast<std::uint32_t>(ptr_bytes.value()[1]) << 8) |
+        (static_cast<std::uint32_t>(ptr_bytes.value()[2]) << 16) |
+        (static_cast<std::uint32_t>(ptr_bytes.value()[3]) << 24);
+    if(base == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto uid = invocation.memory().read(GuestPtr{uid_ptr}, uid_len);
+    if(!uid) return Result<void>::failure(uid.error());
+    std::vector<std::byte> block(11, std::byte{0});
+    for(std::size_t i = 0; i < uid_len; ++i) block[i] = uid.value()[i];
+    block[10] = static_cast<std::byte>(uid_len);
+    auto written = invocation.memory().write(GuestPtr{base}, std::span<const std::byte>(block.data(), block.size()));
+    if(!written) return Result<void>::failure(written.error());
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso4a_get_historical_bytes(ApiInvocation& invocation) {
+    // The backing lives inside the poller block past the data struct: count
+    // at data+32, bytes at data+36 — placed there by write_activation_data.
+    const std::uint32_t data = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    const std::uint32_t count_out = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    if(data == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto count_bytes = invocation.memory().read(GuestPtr{data + 32}, 4);
+    if(!count_bytes) return Result<void>::failure(count_bytes.error());
+    const std::uint32_t count = static_cast<std::uint32_t>(count_bytes.value()[0]) |
+        (static_cast<std::uint32_t>(count_bytes.value()[1]) << 8) |
+        (static_cast<std::uint32_t>(count_bytes.value()[2]) << 16) |
+        (static_cast<std::uint32_t>(count_bytes.value()[3]) << 24);
+    if(count_out != 0) {
+        auto written = invocation.memory().write_u32(GuestPtr{count_out}, count);
+        if(!written) return Result<void>::failure(written.error());
+    }
+    invocation.set_result_u32(data + 36);
+    return Result<void>::success();
 }
 
 void NfcService::emit_scanner_detection(GuestMemory& memory) {
@@ -329,6 +514,49 @@ void NfcService::emit_scanner_detection(GuestMemory& memory) {
 }
 
 bool NfcService::write_activation_data(PollerObject& poller, GuestMemory& memory) {
+    if(poller.protocol == 2) {
+        // iso14443-4a block layout (96 bytes):
+        //   +0..15  Iso14443_3aData (uid/atqa/sak, byte-packed as in firmware)
+        //   +16..31 Iso14443_4aData struct: base ptr @16 -> +0, ats tl/t0/ta/tb/tc
+        //           @20..24, pad, t1_tk ptr @28 (null — SimpleArray internals are
+        //           never guest-dereferenced, the accessor is implemented natively)
+        //   +32..39 Iso14443_4aPollerEvent: type @32, data ptr @36 -> +40
+        //   +40..43 error union (zero = None)
+        //   +48..51 historical byte count, +52.. historical bytes backing
+        if(poller.data_block.value == 0) {
+            auto alloc = heap_->allocate(96, 4);
+            if(!alloc) return false;
+            poller.data_block = alloc.value();
+        }
+        std::vector<std::byte> block(96, std::byte{0});
+        for(std::size_t i = 0; i < card_.uid.size() && i < 10; ++i) {
+            block[i] = static_cast<std::byte>(card_.uid[i]);
+        }
+        block[10] = static_cast<std::byte>(card_.uid.size());
+        block[11] = static_cast<std::byte>(card_.atqa & 0xff);
+        block[12] = static_cast<std::byte>((card_.atqa >> 8) & 0xff);
+        block[13] = static_cast<std::byte>(card_.sak);
+        const std::uint32_t base = poller.data_block.value;
+        const auto put32 = [&block](std::size_t off, std::uint32_t v) {
+            block[off + 0] = static_cast<std::byte>(v & 0xff);
+            block[off + 1] = static_cast<std::byte>((v >> 8) & 0xff);
+            block[off + 2] = static_cast<std::byte>((v >> 16) & 0xff);
+            block[off + 3] = static_cast<std::byte>((v >> 24) & 0xff);
+        };
+        put32(16, base + 0);  // iso14443_3a_data points at the embedded 3a struct
+        // ATS scalar fields (tl/t0/ta/tb/tc) stay zero: android does not expose
+        // the raw ATS, and fabricating timing parameters would be the forbidden
+        // lie. Applications that care use get_historical_bytes, which is backed.
+        put32(32, 1);  // Iso14443_4aPollerEventTypeReady
+        put32(36, base + 40);  // event data -> error union
+        const std::size_t hb = card_.historical_bytes.size() < 32 ? card_.historical_bytes.size() : 32;
+        put32(48, static_cast<std::uint32_t>(hb));
+        for(std::size_t i = 0; i < hb; ++i) {
+            block[52 + i] = static_cast<std::byte>(card_.historical_bytes[i]);
+        }
+        auto written = memory.write(poller.data_block, std::span<const std::byte>(block.data(), block.size()));
+        return static_cast<bool>(written);
+    }
     if(poller.data_block.value == 0) {
         auto alloc = heap_->allocate(32, 4);
         if(!alloc) return false;
@@ -362,10 +590,10 @@ void NfcService::maybe_emit_activation(
     PollerObject& poller,
     GuestMemory& memory,
     std::uint32_t time_ms) {
-    // Only plain iso14443-3a pollers activate in this slice; higher protocol
-    // pollers (ultralight, classic, iso14443-4) stay silent until their
-    // chained state machines are implemented — documented road map.
-    if(poller.protocol != 0) return;
+    // Backed poller chains: iso14443-3a (0) through the txrx surface and
+    // iso14443-4a (2) through the IsoDep bridge. Higher chains (ultralight,
+    // classic as standalone pollers) still stay silent — documented road map.
+    if(poller.protocol != 0 && poller.protocol != 2) return;
     if(!poller.running || poller.callback == 0) return;
     if(poller.emission_pending) return;
     if(time_ms < poller.cooldown_until_ms) return;
@@ -375,12 +603,16 @@ void NfcService::maybe_emit_activation(
 
     GuestWorkItem item;
     item.function = GuestPtr{poller.callback};
+    // The protocol event struct sits at a per-protocol offset inside the
+    // poller block: +16 for iso14443-3a, +32 for iso14443-4a — matching the
+    // layouts write_activation_data materializes.
+    const std::uint32_t event_offset = poller.protocol == 2 ? 32u : 16u;
     if(poller.extended) {
         // Extended mode: NfcGenericEventEx by value in r0-r1 — the inner
         // poller instance and the protocol event pointer — context in r2.
         item.args = {
             poller.inner_handle,
-            poller.data_block.value + 16,
+            poller.data_block.value + event_offset,
             poller.context,
             0u,
         };
@@ -391,9 +623,9 @@ void NfcService::maybe_emit_activation(
         // live inside the poller's stable guest block, so interior pointers
         // stay valid for as long as the application cares to read them.
         item.args = {
-            0u, // NfcProtocolIso14443_3a
+            poller.protocol, // NfcProtocol of the activating chain
             poller.inner_handle,
-            poller.data_block.value + 16,
+            poller.data_block.value + event_offset,
             poller.context,
         };
         item.arg_count = 4;
@@ -492,25 +724,27 @@ Result<void> NfcService::poller_get_protocol(ApiInvocation& invocation) {
 }
 
 Result<void> NfcService::poller_get_data(ApiInvocation& invocation) {
-    // For iso14443-3a pollers the data is the activation struct in guest
-    // memory — applications read uid/atqa/sak straight out of it. Before the
-    // first activation the block reads as zeros, matching a freshly
-    // allocated firmware data struct.
+    // The data pointer is the protocol's activation struct in guest memory —
+    // applications read its fields directly. iso14443-3a data IS the block
+    // base; iso14443-4a data sits at +16 behind its embedded 3a struct.
+    // Before the first activation the block reads as zeros, matching a
+    // freshly allocated firmware data struct.
     auto poller = object_from<PollerObject>(*handles_, invocation);
-    if(!poller || poller->protocol != 0) {
+    if(!poller || (poller->protocol != 0 && poller->protocol != 2)) {
         invocation.set_result_u32(0);
         return Result<void>::success();
     }
+    const std::size_t block_size = poller->protocol == 2 ? 96 : 32;
     if(poller->data_block.value == 0) {
-        auto alloc = heap_->allocate(32, 4);
+        auto alloc = heap_->allocate(block_size, 4);
         if(!alloc) return Result<void>::failure(alloc.error());
         poller->data_block = alloc.value();
-        const std::vector<std::byte> zeros(32, std::byte{0});
+        const std::vector<std::byte> zeros(block_size, std::byte{0});
         auto written = invocation.memory().write(
             poller->data_block, std::span<const std::byte>(zeros.data(), zeros.size()));
         if(!written) return Result<void>::failure(written.error());
     }
-    invocation.set_result_u32(poller->data_block.value);
+    invocation.set_result_u32(poller->data_block.value + (poller->protocol == 2 ? 16u : 0u));
     return Result<void>::success();
 }
 
@@ -790,6 +1024,378 @@ Result<void> NfcService::protocol_data_free(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+// ---- Mifare Classic pure-data surface ------------------------------------
+//
+// MfClassicData firmware layout in guest memory, verified against
+// lib/nfc/protocols/mf_classic/mf_classic.h:120-128 (firmware clone):
+//   Iso14443_3aData* iso14443_3a_data  @0   (4 bytes)
+//   MfClassicType type                 @4   (enum = 4 bytes: the firmware
+//                                            build uses no -fshort-enums)
+//   uint32_t block_read_mask[8]        @8   (MF_CLASSIC_READ_MASK_SIZE =
+//                                            256/32, mf_classic.h:31)
+//   uint64_t key_a_mask                @40  (u64 is 8-aligned under AAPCS,
+//                                            offset 40 needs no padding)
+//   uint64_t key_b_mask                @48
+//   MfClassicBlock block[256]          @56  (16 bytes each, 4096 total)
+// sizeof(MfClassicData) = 4152.
+//
+// Object model decision: the struct is REAL GUEST MEMORY, not a host-side
+// handle — this continues the existing protocol_data_alloc model (apps read
+// struct fields directly; the header exposes the full layout) and matches
+// the materialized-firmware-structures invariant 4.4.1. All helpers below
+// operate on that memory exactly as the firmware functions do; none of them
+// touches hardware.
+//
+// MfClassicType values (mf_classic.h:57-63): Mini=0, 1k=1, 4k=2, Num=3.
+// Geometry/feature facts (mf_classic.c:17-41): Mini = 5 sectors/20 blocks,
+// 1k = 16/64, 4k = 40/256. Sectors 0..31 hold 4 blocks each, sectors 32..39
+// hold 16 (mf_classic.c:580-597).
+//
+// ABI note, verified two ways: the geometry helpers take ONLY the sector or
+// block index in r0 — no type argument — both in the original NFC
+// refactoring (firmware commit d92b0a8, Oct 2023) and in current firmware.
+// Empirically confirmed by disassembling metroflip.fap: the call site of
+// mf_classic_get_first_block_num_of_sector loads exactly one byte argument
+// into r0 (ldrb r0, [sp, #0x40]; blx) with r1/r2 carrying unrelated values.
+
+namespace {
+
+constexpr std::uint32_t mfc_type_offset = 4;
+constexpr std::uint32_t mfc_block_read_mask_offset = 8;
+constexpr std::uint32_t mfc_key_a_mask_offset = 40;
+constexpr std::uint32_t mfc_key_b_mask_offset = 48;
+constexpr std::uint32_t mfc_blocks_offset = 56;
+constexpr std::uint32_t mfc_block_size = 16;
+constexpr std::uint32_t mfc_struct_size = 4152;
+constexpr std::uint32_t mfc_base_data_size = 64;
+
+// MfClassicType enum values, mf_classic.h:57-63.
+constexpr std::uint32_t mfc_type_mini = 0;
+constexpr std::uint32_t mfc_type_1k = 1;
+constexpr std::uint32_t mfc_type_4k = 2;
+[[maybe_unused]] constexpr std::uint32_t mfc_type_num = 3;
+
+// MfClassicKeyType enum values, mf_classic.h:79-82.
+constexpr std::uint32_t mfc_key_type_a = 0;
+constexpr std::uint32_t mfc_key_type_b = 1;
+
+std::uint32_t mfc_arg(const ApiInvocation& invocation, std::size_t index) {
+    auto value = invocation.arg32(index);
+    return value.has_value() ? value.value() : 0;
+}
+
+// Pure geometry, one-to-one with mf_classic.c. Out-of-range inputs crash the
+// firmware through furi_check; here they yield 0 because host-side geometry
+// must not kill the runtime over a guest bug.
+
+std::uint8_t mfc_sector_trailer_num_by_sector(std::uint8_t sector) {
+    // mf_classic.c:395-407
+    if(sector < 32) return static_cast<std::uint8_t>(sector * 4 + 3);
+    if(sector < 40) return static_cast<std::uint8_t>(32 * 4 + (sector - 32) * 16 + 15);
+    return 0;
+}
+
+std::uint8_t mfc_sector_trailer_num_by_block(std::uint8_t block) {
+    // mf_classic.c:409-420
+    return static_cast<std::uint8_t>(block < 128 ? (block | 0x03u) : (block | 0x0fu));
+}
+
+std::uint8_t mfc_first_block_num_of_sector(std::uint8_t sector) {
+    // mf_classic.c:580-591
+    if(sector < 32) return static_cast<std::uint8_t>(sector * 4);
+    return static_cast<std::uint8_t>(32 * 4 + (sector - 32) * 16);
+}
+
+std::uint8_t mfc_sector_by_block(std::uint8_t block) {
+    // mf_classic.c:452-464
+    if(block < 128) return static_cast<std::uint8_t>((block | 0x03u) / 4);
+    return static_cast<std::uint8_t>(32 + ((block | 0x0fu) - 32 * 4) / 16);
+}
+
+} // namespace
+
+Result<void> NfcService::mf_classic_data_alloc(ApiInvocation& invocation) {
+    // Firmware mf_classic_alloc (mf_classic.c:59-63) mallocs the struct and
+    // attaches an iso14443_3a base-data object as member0. Same shape here:
+    // a zeroed container of exact firmware size whose first word points at a
+    // zeroed base-data block.
+    auto container = heap_->allocate_zeroed(1, mfc_struct_size);
+    auto base = heap_->allocate_zeroed(1, mfc_base_data_size);
+    if(!container || !base) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto written = invocation.memory().write_u32(container.value(), base.value().value);
+    if(!written) return Result<void>::failure(written.error());
+    invocation.set_result_u32(container.value().value);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mf_classic_data_free(ApiInvocation& invocation) {
+    // Firmware mf_classic_free (mf_classic.c:65-70) releases the base-data
+    // object and then the struct — both allocations die here, unlike the
+    // shared ultralight path which only ever owned the container.
+    auto ptr = invocation.arg32(0);
+    if(ptr && ptr.value() != 0) {
+        auto base = invocation.memory().read_u32(GuestPtr{ptr.value()});
+        if(base && base.value() != 0) (void)heap_->free(GuestPtr{base.value()});
+        (void)heap_->free(GuestPtr{ptr.value()});
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_get_total_sectors_num(ApiInvocation& invocation) {
+    // mf_classic.c:385-388 — type is the only argument, in r0.
+    const std::uint32_t type = mfc_arg(invocation, 0);
+    std::uint32_t sectors = 0;
+    if(type == mfc_type_mini) sectors = 5;
+    else if(type == mfc_type_1k) sectors = 16;
+    else if(type == mfc_type_4k) sectors = 40;
+    invocation.set_result_u32(sectors);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_get_total_block_num(ApiInvocation& invocation) {
+    // mf_classic.c:390-393
+    const std::uint32_t type = mfc_arg(invocation, 0);
+    std::uint32_t blocks = 0;
+    if(type == mfc_type_mini) blocks = 20;
+    else if(type == mfc_type_1k) blocks = 64;
+    else if(type == mfc_type_4k) blocks = 256;
+    invocation.set_result_u32(blocks);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_get_first_block_num_of_sector(ApiInvocation& invocation) {
+    const std::uint8_t sector = static_cast<std::uint8_t>(mfc_arg(invocation, 0) & 0xffu);
+    invocation.set_result_u32(sector < 40 ? mfc_first_block_num_of_sector(sector) : 0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_get_blocks_num_in_sector(ApiInvocation& invocation) {
+    // mf_classic.c:593-597
+    const std::uint8_t sector = static_cast<std::uint8_t>(mfc_arg(invocation, 0) & 0xffu);
+    invocation.set_result_u32(sector < 32 ? 4 : 16);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_get_sector_trailer_num_by_sector(ApiInvocation& invocation) {
+    const std::uint8_t sector = static_cast<std::uint8_t>(mfc_arg(invocation, 0) & 0xffu);
+    invocation.set_result_u32(mfc_sector_trailer_num_by_sector(sector));
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_get_sector_trailer_num_by_block(ApiInvocation& invocation) {
+    const std::uint8_t block = static_cast<std::uint8_t>(mfc_arg(invocation, 0) & 0xffu);
+    invocation.set_result_u32(mfc_sector_trailer_num_by_block(block));
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_is_sector_trailer(ApiInvocation& invocation) {
+    // mf_classic.c:431-433
+    const std::uint8_t block = static_cast<std::uint8_t>(mfc_arg(invocation, 0) & 0xffu);
+    invocation.set_result_u32(block == mfc_sector_trailer_num_by_block(block) ? 1 : 0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_get_sector_by_block(ApiInvocation& invocation) {
+    const std::uint8_t block = static_cast<std::uint8_t>(mfc_arg(invocation, 0) & 0xffu);
+    invocation.set_result_u32(mfc_sector_by_block(block));
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_is_key_found(ApiInvocation& invocation) {
+    // mf_classic.c:497-513: tests bit sector_num of key_a_mask/key_b_mask.
+    const std::uint32_t data = mfc_arg(invocation, 0);
+    const std::uint32_t sector = mfc_arg(invocation, 1) & 0xffu;
+    const std::uint32_t key_type = mfc_arg(invocation, 2);
+    if(data == 0 || sector >= 64 ||
+       (key_type != mfc_key_type_a && key_type != mfc_key_type_b)) {
+        // Firmware leaves key_found false for any invalid key type.
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const std::uint32_t offset = key_type == mfc_key_type_b ? mfc_key_b_mask_offset : mfc_key_a_mask_offset;
+    const std::uint32_t word_offset = data + offset + (sector >= 32 ? 4u : 0u);
+    auto word = invocation.memory().read_u32(GuestPtr{word_offset});
+    if(!word) return Result<void>::failure(word.error());
+    const std::uint32_t bit = (word.value() >> (sector % 32u)) & 1u;
+    invocation.set_result_u32(bit);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_is_block_read(ApiInvocation& invocation) {
+    // mf_classic.c:562-566: bit block_num%32 of block_read_mask[block_num/32].
+    const std::uint32_t data = mfc_arg(invocation, 0);
+    const std::uint32_t block = mfc_arg(invocation, 1) & 0xffu;
+    if(data == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const std::uint32_t word_offset = data + mfc_block_read_mask_offset + (block / 32u) * 4u;
+    auto word = invocation.memory().read_u32(GuestPtr{word_offset});
+    if(!word) return Result<void>::failure(word.error());
+    invocation.set_result_u32((word.value() >> (block % 32u)) & 1u);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_set_block_read(ApiInvocation& invocation) {
+    // mf_classic.c:568-578 — third argument is a POINTER to the 16-byte
+    // MfClassicBlock, not a boolean. For sector trailers only the access
+    // bits (bytes 6..9) are copied, because a partially-read trailer does
+    // not carry valid keys; data blocks copy whole. Then the read bit sets.
+    const std::uint32_t data = mfc_arg(invocation, 0);
+    const std::uint32_t block = mfc_arg(invocation, 1) & 0xffu;
+    const std::uint32_t block_data = mfc_arg(invocation, 2);
+    if(data == 0 || block_data == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const bool trailer = static_cast<std::uint8_t>(block) == mfc_sector_trailer_num_by_block(static_cast<std::uint8_t>(block));
+    const std::uint32_t copy_offset = trailer ? 6u : 0u;
+    const std::uint32_t copy_size = trailer ? 4u : mfc_block_size;
+    auto bytes = invocation.memory().read(GuestPtr{block_data + copy_offset}, copy_size);
+    if(!bytes) return Result<void>::failure(bytes.error());
+    const std::uint32_t dest = data + mfc_blocks_offset + block * mfc_block_size + copy_offset;
+    auto written = invocation.memory().write(
+        GuestPtr{dest}, std::span<const std::byte>(bytes.value().data(), bytes.value().size()));
+    if(!written) return Result<void>::failure(written.error());
+    const std::uint32_t mask_offset = data + mfc_block_read_mask_offset + (block / 32u) * 4u;
+    auto word = invocation.memory().read_u32(GuestPtr{mask_offset});
+    if(!word) return Result<void>::failure(word.error());
+    written = invocation.memory().write_u32(GuestPtr{mask_offset}, word.value() | (1u << (block % 32u)));
+    if(!written) return Result<void>::failure(written.error());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_set_sector_trailer_read(ApiInvocation& invocation) {
+    // mf_classic.c:435-450: full 16-byte trailer copy, then the block-read
+    // bit plus BOTH key-found bits for the sector — a fully-read trailer
+    // carries both keys by definition.
+    const std::uint32_t data = mfc_arg(invocation, 0);
+    const std::uint32_t block = mfc_arg(invocation, 1) & 0xffu;
+    const std::uint32_t sec_tr = mfc_arg(invocation, 2);
+    if(data == 0 || sec_tr == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto bytes = invocation.memory().read(GuestPtr{sec_tr}, mfc_block_size);
+    if(!bytes) return Result<void>::failure(bytes.error());
+    const std::uint32_t dest = data + mfc_blocks_offset + block * mfc_block_size;
+    auto written = invocation.memory().write(
+        GuestPtr{dest}, std::span<const std::byte>(bytes.value().data(), bytes.value().size()));
+    if(!written) return Result<void>::failure(written.error());
+    const std::uint32_t mask_offset = data + mfc_block_read_mask_offset + (block / 32u) * 4u;
+    auto word = invocation.memory().read_u32(GuestPtr{mask_offset});
+    if(!word) return Result<void>::failure(word.error());
+    written = invocation.memory().write_u32(GuestPtr{mask_offset}, word.value() | (1u << (block % 32u)));
+    if(!written) return Result<void>::failure(written.error());
+    const std::uint32_t sector = mfc_sector_by_block(static_cast<std::uint8_t>(block));
+    for(const std::uint32_t key_offset : {mfc_key_a_mask_offset, mfc_key_b_mask_offset}) {
+        const std::uint32_t word_addr = data + key_offset + (sector >= 32 ? 4u : 0u);
+        auto key_word = invocation.memory().read_u32(GuestPtr{word_addr});
+        if(!key_word) return Result<void>::failure(key_word.error());
+        written = invocation.memory().write_u32(
+            GuestPtr{word_addr}, key_word.value() | (1u << (sector % 32u)));
+        if(!written) return Result<void>::failure(written.error());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_get_uid(ApiInvocation& invocation) {
+    // mf_classic.c:349-353 delegates to iso14443_3a_get_uid over the base
+    // data pointer at struct offset 0: returns the uid pointer (offset 0 of
+    // the base struct, so the base pointer itself) and writes the length
+    // byte through the size_t out-param.
+    const std::uint32_t data = mfc_arg(invocation, 0);
+    const std::uint32_t len_out = mfc_arg(invocation, 1);
+    if(data == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto base = invocation.memory().read_u32(GuestPtr{data});
+    if(!base) return Result<void>::failure(base.error());
+    if(base.value() == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto len_bytes = invocation.memory().read(GuestPtr{base.value() + iso3a_uid_len_offset}, 1);
+    if(!len_bytes) return Result<void>::failure(len_bytes.error());
+    if(len_out != 0) {
+        auto written = invocation.memory().write_u32(
+            GuestPtr{len_out}, static_cast<std::uint32_t>(len_bytes.value()[0]));
+        if(!written) return Result<void>::failure(written.error());
+    }
+    invocation.set_result_u32(base.value());
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_get_base_data(ApiInvocation& invocation) {
+    // mf_classic.c:379-383 — returns the iso14443_3a_data member at offset 0.
+    const std::uint32_t data = mfc_arg(invocation, 0);
+    if(data == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto base = invocation.memory().read_u32(GuestPtr{data});
+    if(!base) return Result<void>::failure(base.error());
+    invocation.set_result_u32(base.value());
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_get_sector_trailer_by_sector(ApiInvocation& invocation) {
+    // mf_classic.c:422-429 — a direct pointer into the struct's block array,
+    // no copying: (MfClassicSectorTrailer*)&data->block[trailer_block].
+    const std::uint32_t data = mfc_arg(invocation, 0);
+    const std::uint8_t sector = static_cast<std::uint8_t>(mfc_arg(invocation, 1) & 0xffu);
+    if(data == 0 || sector >= 40) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const std::uint32_t trailer_block = mfc_sector_trailer_num_by_sector(sector);
+    invocation.set_result_u32(data + mfc_blocks_offset + trailer_block * mfc_block_size);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_copy(ApiInvocation& invocation) {
+    // mf_classic.c:71-86 — first argument is the DESTINATION, second the
+    // source. Firmware copies the iso14443_3a struct body (not the pointer:
+    // the destination keeps its own base-data object), all blocks, the read
+    // mask, the type and both key masks. Everything after offset 4 therefore
+    // copies verbatim; offsets 0..3 must keep the destination's own base
+    // pointer.
+    const std::uint32_t dest = mfc_arg(invocation, 0);
+    const std::uint32_t src = mfc_arg(invocation, 1);
+    if(dest == 0 || src == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto body = invocation.memory().read(
+        GuestPtr{src + mfc_type_offset}, mfc_struct_size - mfc_type_offset);
+    if(!body) return Result<void>::failure(body.error());
+    auto written = invocation.memory().write(
+        GuestPtr{dest + mfc_type_offset},
+        std::span<const std::byte>(body.value().data(), body.value().size()));
+    if(!written) return Result<void>::failure(written.error());
+    auto src_base = invocation.memory().read_u32(GuestPtr{src});
+    if(!src_base) return Result<void>::failure(src_base.error());
+    auto dest_base = invocation.memory().read_u32(GuestPtr{dest});
+    if(!dest_base) return Result<void>::failure(dest_base.error());
+    if(src_base.value() != 0 && dest_base.value() != 0) {
+        auto iso = invocation.memory().read(GuestPtr{src_base.value()}, iso3a_struct_size);
+        if(!iso) return Result<void>::failure(iso.error());
+        written = invocation.memory().write(
+            GuestPtr{dest_base.value()},
+            std::span<const std::byte>(iso.value().data(), iso.value().size()));
+        if(!written) return Result<void>::failure(written.error());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
 // ---- iso14443-3a live slice ---------------------------------------------
 //
 // Iso14443_3aData firmware layout (all byte members, no padding):
@@ -797,12 +1403,10 @@ Result<void> NfcService::protocol_data_free(ApiInvocation& invocation) {
 // The struct is real guest memory because applications read fields directly
 // rather than only through accessors.
 
-namespace {
+// Field offsets live in the anonymous namespace above the Mifare Classic
+// section — both slices share them.
 
-constexpr std::uint32_t iso3a_uid_len_offset = 10;
-constexpr std::uint32_t iso3a_atqa_offset = 11;
-constexpr std::uint32_t iso3a_sak_offset = 13;
-constexpr std::uint32_t iso3a_struct_size = 16; // 14 used, aligned allocation
+namespace {
 
 constexpr std::uint32_t iso3a_error_none = 0;
 constexpr std::uint32_t iso3a_error_not_present = 1;
@@ -1019,17 +1623,14 @@ std::uint16_t crc16_iso14443a(const std::uint8_t* data, std::size_t size) {
     return crc;
 }
 
-void append_with_crc(std::vector<std::uint8_t>& out, const std::uint8_t* data, std::size_t size) {
-    for(std::size_t i = 0; i < size; ++i) out.push_back(data[i]);
-    const std::uint16_t crc = crc16_iso14443a(data, size);
-    out.push_back(static_cast<std::uint8_t>(crc & 0xffu));
-    out.push_back(static_cast<std::uint8_t>((crc >> 8u) & 0xffu));
-}
-
 } // namespace
 
 void NfcService::set_transceive_bridge(TransceiveBridge bridge) {
     transceive_bridge_ = std::move(bridge);
+}
+
+void NfcService::set_iso_dep_bridge(TransceiveBridge bridge) {
+    iso_dep_bridge_ = std::move(bridge);
 }
 
 Result<void> NfcService::iso3a_poller_txrx(ApiInvocation& invocation) {

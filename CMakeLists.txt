@@ -129,6 +129,8 @@ if(BUILD_TESTING)
         tests/test_lfrfid_service.cpp
         tests/test_notification_service.cpp
         tests/test_nfc_txrx.cpp
+        tests/test_nfc_mfclassic.cpp
+        tests/test_nfc_iso4a.cpp
         tests/test_guest_printf.cpp
         tests/test_gui_widgets.cpp
         tests/test_input_press_model.cpp

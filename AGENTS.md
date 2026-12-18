@@ -611,7 +611,24 @@ live-отказа ОТСУТСТВУТ сознательно — ответит
 карта только что отвергла, было бы фабрикацией. Scanner enrichment теперь
 репортит и MfClassic (sak 08/18/09/10/11): crypto1 крутится в guest-коде
 приложений как и на прошивке, auth-фреймы уходят в настоящую карту.
-iso14443-4a пока не репортится — send_block отдельный вход, требует IsoDep.
+iso14443-4a теперь репортится и полностью backed (2025-12-18): sak bit 0x20 —
+rf-правда T=CL capable, activation синтезируется host-side с точным firmware
+layout (Iso14443_4aData — указатель на встроенный 3a struct @0, ats байты @4-8,
+t1_tk null потому что SimpleArray internals гость никогда не дереференсит —
+accessor реализован нативно), event struct с Ready сидит в том же poller
+block. send_block — payload-in/payload-out мост к android IsoDep: блочный
+протокол (pcb/chaining/wtx) невидим для caller'а на обеих сторонах — firmware
+кодирует его внутри send_block, android внутри nfc-контроллера — поэтому
+семантика совпадает 1:1 и мост мелкий. ATS scalar-поля (tl/t0/ta/tb/tc)
+остаются нулями: android не экспонирует raw ATS, а фабрикация timing-
+параметров — запрещённая ложь; historical bytes backed честно через
+IsoDep.historicalBytes. Транспортный trade-off: android допускает одно
+tech-соединение на тег, поэтому T=CL карты получают IsoDep-сессию ВМЕСТО raw
+NfcA — ultralight/classic никогда не несут IsoDep, взаимоисключение чистое
+на практике; гибриды класса mifare plus — осознанное документированное
+ограничение. Тесты: tests/test_nfc_iso4a.cpp (5 кейсов — bridge semantics,
+truthful timeout без карты/транспорта, точный layout активации, accessor chain,
+scanner enrichment).
 
 **Truthful negatives (НЕ ложь успеха — критично, см. регрессию ниже):**
 - `iso14443_4a/4b_poller_send_block` → Timeout(3): в error-enums 0=None=success,
@@ -635,7 +652,16 @@ iso14443-4a пока не репортится — send_block отдельный
   потому что poller'ы высоких протоколов не реализованы и приложения выберут
   самый специфичный (последний в массиве). Расширять отчёт только вместе с
   реализацией соответствующих poller chains
-- mf_ultralight/mf_classic data objects — opaque containers, не memory structs
+- mf_ultralight data objects — opaque containers, не memory structs. mf_classic ВЫШЕЛ из этого гэпа (2025-12-18): data object — точный firmware struct
+  в guest memory (layout mf_classic.h: iso3a ptr@0, type@4 enum 4 байта, block_read_mask[8]@8,
+  key_a_mask u64@40, key_b_mask@48, block[256]x16@56, sizeof=4152), pure-data surface реализован
+  полностью: geometry helpers (секторная геометрия берёт ТОЛЬКО sector/block в r0 — type-параметра
+  не было никогда, проверено дизассемблированием metroflip call-site + исходником рефакторинга
+  d92b0a8), bitmask ops (is/set_block_read — третий аргумент set_block_read это УКАЗАТЕЛЬ на
+  16-байтный блок, не bool; trailer копирует только access bits 6..9), is_key_found, get_uid
+  (делегирует в base data как firmware), get_base_data, get_sector_trailer_by_sector (прямой
+  interior pointer), copy (dest сохраняет собственный base-data pointer), set_sector_trailer_read.
+  poller sync операции остаются honest-error, аппаратная цепочка — через live transceive bridge
 - card emulation — недостижимо на stock android, не планируется
 - `nfc_device_get_data` — 0; device-data objects не полноценные контейнеры
 

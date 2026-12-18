@@ -73,7 +73,8 @@ class NarvalRuntime(storagePath: String) {
         memory: ByteArray = byteArrayOf(),
         version: ByteArray = byteArrayOf(),
         signature: ByteArray = byteArrayOf(),
-    ) = nativeInjectNfcTag(handle, protocols, uid, atqa, sak, memory, version, signature)
+        historicalBytes: ByteArray = byteArrayOf(),
+    ) = nativeInjectNfcTag(handle, protocols, uid, atqa, sak, memory, version, signature, historicalBytes)
 
     /**
      * Drains one pending notification effect from the guest, or null.
@@ -137,6 +138,7 @@ private external fun nativeInjectNfcTag(
         memory: ByteArray,
         version: ByteArray,
         signature: ByteArray,
+        historicalBytes: ByteArray,
     )
 
 /** Vibration/sound effect timeline decoded from a guest notification sequence. */

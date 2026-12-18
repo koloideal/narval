@@ -572,12 +572,17 @@ void RuntimeHost::notify_nfc_card(
     std::uint8_t sak,
     const std::vector<std::uint8_t>& memory,
     const std::vector<std::uint8_t>& version,
-    const std::vector<std::uint8_t>& signature) {
-    if(impl_ && impl_->nfc) impl_->nfc->notify_card_detected(protocols, uid, atqa, sak, memory, version, signature);
+    const std::vector<std::uint8_t>& signature,
+    const std::vector<std::uint8_t>& historical_bytes) {
+    if(impl_ && impl_->nfc) impl_->nfc->notify_card_detected(protocols, uid, atqa, sak, memory, version, signature, historical_bytes);
 }
 
 void RuntimeHost::set_nfc_transceive_bridge(NfcService::TransceiveBridge bridge) {
     if(impl_ && impl_->nfc) impl_->nfc->set_transceive_bridge(std::move(bridge));
+}
+
+void RuntimeHost::set_nfc_iso_dep_bridge(NfcService::TransceiveBridge bridge) {
+    if(impl_ && impl_->nfc) impl_->nfc->set_iso_dep_bridge(std::move(bridge));
 }
 
 void RuntimeHost::notify_nfc_card_removed() {

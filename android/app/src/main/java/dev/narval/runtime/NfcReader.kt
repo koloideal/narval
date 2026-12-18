@@ -80,6 +80,12 @@ class NfcReader(
     @Volatile
     private var liveNfcA: android.nfc.tech.NfcA? = null
 
+    // iso14443-4 cards get an IsoDep session instead of the raw NfcA one:
+    // android allows only one connected technology per tag, and the apdu
+    // transport is the channel interactive applications actually use.
+    @Volatile
+    private var liveIsoDep: android.nfc.tech.IsoDep? = null
+
     @Volatile
     private var liveTagId: ByteArray? = null
 
@@ -95,18 +101,46 @@ class NfcReader(
         }
     }
 
+    /**
+     * iso14443-4 block exchange: payload semantics match the firmware
+     * send_block exactly — the block protocol (pcb, chaining, wtx) is
+     * invisible to the caller on both sides. Empty answer means timeout
+     * or no isodep card, the same truth the raw transceive reports.
+     */
+    fun transceiveIsoDep(bytes: ByteArray): ByteArray {
+        val isoDep = liveIsoDep ?: return byteArrayOf()
+        return try {
+            isoDep.transceive(bytes) ?: byteArrayOf()
+        } catch(_: Exception) {
+            closeLiveSession()
+            byteArrayOf()
+        }
+    }
+
     private fun openLiveSession(nfcA: android.nfc.tech.NfcA, tagId: ByteArray) {
         closeLiveSession()
         liveNfcA = nfcA
         liveTagId = tagId.copyOf()
     }
 
+    private fun openLiveSession(isoDep: android.nfc.tech.IsoDep, tagId: ByteArray) {
+        closeLiveSession()
+        liveIsoDep = isoDep
+        liveTagId = tagId.copyOf()
+    }
+
     private fun closeLiveSession() {
         val nfcA = liveNfcA
+        val isoDep = liveIsoDep
         liveNfcA = null
+        liveIsoDep = null
         liveTagId = null
         if(nfcA != null) {
             try { nfcA.close() } catch(_: Exception) {
+            }
+        }
+        if(isoDep != null) {
+            try { isoDep.close() } catch(_: Exception) {
             }
         }
     }
@@ -128,6 +162,7 @@ class NfcReader(
         var memory = byteArrayOf()
         var version = byteArrayOf()
         var signature = byteArrayOf()
+        var historicalBytes = byteArrayOf()
         try {
             val nfcA = android.nfc.tech.NfcA.get(tag)
             if(nfcA != null) {
@@ -136,6 +171,21 @@ class NfcReader(
                     atqa = (rawAtqa[0].toInt() and 0xff) or ((rawAtqa[1].toInt() and 0xff) shl 8)
                 }
                 sak = nfcA.sak.toInt() and 0xff
+            }
+            val isoDep = android.nfc.tech.IsoDep.get(tag)
+            if(isoDep != null) {
+                // T=CL card: the interactive channel is apdu-level, and one
+                // technology connection per tag means isodep wins over the
+                // raw frame session. Ultralight/classic cards never carry
+                // isodep, so the probing path below is mutually exclusive
+                // in practice rather than a loss.
+                try {
+                    isoDep.connect()
+                    isoDep.historicalBytes?.let { historicalBytes = it }
+                    openLiveSession(isoDep, id)
+                } catch(_: Exception) {
+                }
+            } else if(nfcA != null) {
                 val probe = probeUltralightCard(nfcA)
                 memory = probe.memory
                 version = probe.version
@@ -144,7 +194,7 @@ class NfcReader(
             }
         } catch(_: Exception) {
         }
-        runtime()?.injectNfcTag(protocols, id, atqa, sak, memory, version, signature)
+        runtime()?.injectNfcTag(protocols, id, atqa, sak, memory, version, signature, historicalBytes)
         dev.narval.diagnostics.NarvalLog.i(
             "nfc",
             "tag injected: protocols=${protocols.joinToString()} uid=${id.joinToString("") { "%02x".format(it) }} mem=${memory.size}b ver=${version.size} sig=${signature.size} atqa=$atqa sak=$sak",
