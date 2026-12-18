@@ -167,9 +167,25 @@ Result<void> GuiService::view_dispatcher_alloc(ApiInvocation& invocation) {
     const std::uint32_t v = object->view_port_ptr;
     put(v + 0x00, gui.value().value);
     put(v + 0x08, 1); // is_enabled
+    // Legacy firmware-layout slot: apps built against pre-orientation
+    // ViewPort headers (esubghz_chat) read the original draw callback at
+    // +0x0c when installing a hook and chain through it later — a zero here
+    // is a null-function-pointer crash. The thunk is resolution-resilient,
+    // and the mid-layout orientation field sharing this word is not consumed
+    // host-side.
+    put(v + 0x0c, dispatcher_draw_thunk_);
     put(v + 0x10, dispatcher_draw_thunk_);
-    put(v + 0x14, object->struct_ptr); // draw ctx = dispatcher
+    // +0x14 is a layout-conflicted slot: legacy-layout apps (esubghz_chat)
+    // read the original INPUT callback here and chain through it — a raw
+    // struct pointer is jumped to as code and crashes. Mid-layout draw
+    // chains read it as the opaque draw context: passing the input thunk as
+    // context merely fails dispatcher resolution inside the draw thunk,
+    // which is a safe no-op. Callable beats resolvable here because the
+    // chained call carries the dispatcher as its context argument anyway.
+    put(v + 0x14, dispatcher_input_thunk_);
     put(v + 0x18, dispatcher_input_thunk_);
+    // input ctx at +0x1c stays the dispatcher struct: mid-layout input
+    // chains pass it to the input thunk, which resolves it host-side.
     put(v + 0x1c, object->struct_ptr); // input ctx = dispatcher
     invocation.set_result_u32(object->struct_ptr);
     return Result<void>::success();
