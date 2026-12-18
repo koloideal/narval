@@ -134,9 +134,14 @@ struct HostSyncInvoker : GuestInvoker {
             // The private stack frame this context is suspended inside must
             // outlive the slot: hand the slot a fresh buffer so later nested
             // invocations cannot clobber the frames the continuation needs.
+            // depth was already incremented above, so the consumed slot is
+            // depth - 1 — writing the replacement into stacks[depth] would
+            // leave the suspended frames exposed as the active slot at this
+            // depth and the next same-depth invocation would reuse them
+            // (observed as pc=0/lr=0 crashes after modal file-browser picks).
             auto replacement = session->heap().allocate(2048, 8);
             if(replacement) {
-                stacks[depth] = replacement.value().value;
+                stacks[depth - 1] = replacement.value().value;
             }
             GuestWorkItem item;
             item.suspended_context = context;

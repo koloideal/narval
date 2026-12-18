@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <narval/api/api_dispatcher.h>
@@ -122,6 +123,21 @@ private:
     std::optional<WaitDescriptor> blocked_wait_;
     std::uint32_t blocked_result_ = 0;
     std::string failure_diagnostic_;
+
+    // Crash trail: bounded ring of recent context entries and api dispatches,
+    // dumped into the fault diagnostic. Always on — the cost is a handful of
+    // deque pushes per api call — because device-only faults are otherwise
+    // undebuggable: the register dump alone cannot say WHICH nested callback
+    // or thread jumped to null.
+    struct TrailEntry {
+        std::string label;
+        std::uint32_t pc = 0;
+        std::uint32_t sp = 0;
+        std::uint32_t lr = 0;
+    };
+    std::deque<TrailEntry> trail_;
+    void trail_record(std::string label, const CpuContext& context);
+    std::string trail_dump() const;
 };
 
 } // namespace narval

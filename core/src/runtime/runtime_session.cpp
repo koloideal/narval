@@ -170,10 +170,31 @@ RuntimeSession::~RuntimeSession() {
     FapImageLoader::unload(image_, *memory_);
 }
 
+void RuntimeSession::trail_record(std::string label, const CpuContext& context) {
+    trail_.push_back(TrailEntry{std::move(label), context.pc, context.sp, context.lr});
+    if(trail_.size() > 24) trail_.pop_front();
+}
+
+std::string RuntimeSession::trail_dump() const {
+    std::string out;
+    for(const auto& entry : trail_) {
+        out += " | ";
+        out += entry.label;
+        out += " pc=";
+        out += hex32(entry.pc);
+        out += " sp=";
+        out += hex32(entry.sp);
+        out += " lr=";
+        out += hex32(entry.lr);
+    }
+    return out;
+}
+
 Result<RuntimeSliceResult> RuntimeSession::execute_context(CpuContext& context, std::uint64_t max_instructions) {
     RuntimeSliceResult result;
     std::uint64_t remaining = max_instructions;
     std::uint64_t executed_total = 0;
+    trail_record("exec", context);
 
     while(remaining != 0) {
         auto restored = cpu_->restore(context);
@@ -229,6 +250,7 @@ Result<RuntimeSliceResult> RuntimeSession::execute_context(CpuContext& context, 
                         hex32(run.value().fault_address - nearest->resolved_address.value).substr(2) + "]";
                 }
             }
+            diagnostic += " [trail" + trail_dump() + "]";
             return Result<RuntimeSliceResult>::failure(runtime_error(ErrorCode::IoFailure, diagnostic));
         }
 
@@ -253,6 +275,13 @@ Result<RuntimeSliceResult> RuntimeSession::execute_context(CpuContext& context, 
             }
         }
 
+        for(const auto& placement : image_.api_import_plan.placements) {
+            const std::uint32_t even = placement.resolved_address.value & ~1u;
+            if(even == (run.value().pc & ~1u)) {
+                trail_record("api " + placement.name, context);
+                break;
+            }
+        }
         auto dispatched = dispatcher_->dispatch(
             image_.api_import_plan,
             GuestPtr{run.value().pc},
