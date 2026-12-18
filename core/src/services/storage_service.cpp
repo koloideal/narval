@@ -796,22 +796,38 @@ Result<void> StorageService::flipper_format_read_header(ApiInvocation& invocatio
         invocation.set_result_u32(0);
         return Result<void>::success();
     }
-    // Header semantics satisfied loosely: strict filetype string writeback
-    // requires furi string access the storage layer does not own.
-    auto version_ptr = arg(invocation, 2);
-    if(version_ptr && version_ptr.value() != 0 && format->lines.size() >= 2) {
-        const auto values = split_values(format->lines[1]);
-        if(!values.empty()) {
-            const std::uint32_t version = static_cast<std::uint32_t>(std::strtoul(values[0].c_str(), nullptr, 10));
-            std::byte raw[4] = {
-                static_cast<std::byte>(version & 0xff),
-                static_cast<std::byte>((version >> 8) & 0xff),
-                static_cast<std::byte>((version >> 16) & 0xff),
-                static_cast<std::byte>((version >> 24) & 0xff)};
-            (void)invocation.memory().write(GuestPtr{version_ptr.value()}, std::span<const std::byte>(raw, 4));
+    // Firmware: read_string("Filetype") && read_uint32("Version") — the
+    // filetype writeback is load-bearing: every keyfile parser (nfc, subghz,
+    // infrared, lfrfid, badusb) type-checks the file it just opened and
+    // rejects it silently when the out-string stays empty.
+    auto value_of = [&](const char* key) -> std::optional<std::string> {
+        const std::string prefix = std::string(key) + ":";
+        for(const auto& line : format->lines) {
+            if(!line.starts_with(prefix)) continue;
+            std::string value = line.substr(prefix.size());
+            if(!value.empty() && value.front() == ' ') value.erase(0, 1);
+            if(!value.empty() && value.back() == '\r') value.pop_back();
+            return value;
         }
+        return std::nullopt;
+    };
+    const auto filetype = value_of("Filetype");
+    const auto version_line = value_of("Version");
+    auto version_ptr = arg(invocation, 2);
+    bool ok = filetype.has_value() && version_line.has_value();
+    if(ok && filetype_handle && filetype_handle.value() != 0 && string_writer_) {
+        ok = string_writer_(filetype_handle.value(), *filetype, invocation.memory());
     }
-    invocation.set_result_u32(1);
+    if(ok && version_ptr && version_ptr.value() != 0) {
+        const std::uint32_t version = static_cast<std::uint32_t>(std::strtoul(version_line->c_str(), nullptr, 10));
+        std::byte raw[4] = {
+            static_cast<std::byte>(version & 0xff),
+            static_cast<std::byte>((version >> 8) & 0xff),
+            static_cast<std::byte>((version >> 16) & 0xff),
+            static_cast<std::byte>((version >> 24) & 0xff)};
+        (void)invocation.memory().write(GuestPtr{version_ptr.value()}, std::span<const std::byte>(raw, 4));
+    }
+    invocation.set_result_u32(ok ? 1 : 0);
     return Result<void>::success();
 }
 
