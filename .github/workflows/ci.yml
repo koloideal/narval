@@ -1,9 +1,10 @@
 name: ci
 
 # Core-test gate for every push to main and every pull request. The android
-# artifact build is deliberately excluded — it costs an ndk download and
-# several minutes for no additional signal over what ctest already catches;
-# release.yml exercises the full android pipeline when it actually matters.
+# compile job runs in parallel: kotlin/jni breakage must surface at push time,
+# not at the next release tag — the PKCS12 keystore regression class proved
+# that compile-only breakage otherwise travels silently for weeks. Cost is
+# wall-clock-neutral because the ndk download overlaps the core tests.
 
 on:
   push:
@@ -38,3 +39,25 @@ jobs:
 
       - name: test
         run: ctest --test-dir build/unicorn --output-on-failure
+
+  android-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: install android native toolchain
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "cmake;3.22.1" "ndk;28.2.13676358" "build-tools;35.0.0"
+
+      - name: assemble debug
+        working-directory: android
+        run: ./gradlew assembleDebug --console=plain

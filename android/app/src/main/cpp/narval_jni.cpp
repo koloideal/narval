@@ -109,6 +109,19 @@ jmethodID g_ble_send_indication_method = nullptr;
 jmethodID g_ble_update_flow_credit_method = nullptr;
 jmethodID g_ble_set_rpc_active_method = nullptr;
 jmethodID g_ble_disconnect_method = nullptr;
+jmethodID g_ble_gatt_reset_method = nullptr;
+jmethodID g_ble_gatt_add_service_method = nullptr;
+jmethodID g_ble_gatt_add_characteristic_method = nullptr;
+jmethodID g_ble_gatt_update_characteristic_method = nullptr;
+
+jbyteArray make_jbytes(JNIEnv* env, const std::vector<std::uint8_t>& bytes) {
+    jbyteArray out = env->NewByteArray(static_cast<jsize>(bytes.size()));
+    if(out == nullptr) return nullptr;
+    std::vector<jbyte> raw(bytes.size());
+    for(std::size_t i = 0; i < bytes.size(); ++i) raw[i] = static_cast<jbyte>(bytes[i]);
+    env->SetByteArrayRegion(out, 0, static_cast<jsize>(raw.size()), raw.data());
+    return out;
+}
 
 struct KotlinJniEnv {
     JNIEnv* env = nullptr;
@@ -208,6 +221,81 @@ public:
         clear_exception(jni.env);
         if(jni.detach) g_vm->DetachCurrentThread();
     }
+
+    void gatt_reset() override {
+        std::lock_guard bridge_lock(ble_bridge_mutex);
+        auto jni = attach_env();
+        if(!jni.ok || g_ble_bridge == nullptr || g_ble_gatt_reset_method == nullptr) return;
+        jni.env->CallVoidMethod(g_ble_bridge, g_ble_gatt_reset_method);
+        clear_exception(jni.env);
+        if(jni.detach) g_vm->DetachCurrentThread();
+    }
+
+    void gatt_add_service(
+        const std::vector<std::uint8_t>& uuid, std::uint16_t svc_handle) override {
+        std::lock_guard bridge_lock(ble_bridge_mutex);
+        auto jni = attach_env();
+        if(!jni.ok || g_ble_bridge == nullptr || g_ble_gatt_add_service_method == nullptr) return;
+        jbyteArray uuid_bytes = make_jbytes(jni.env, uuid);
+        if(uuid_bytes == nullptr) {
+            clear_exception(jni.env);
+            if(jni.detach) g_vm->DetachCurrentThread();
+            return;
+        }
+        jni.env->CallVoidMethod(
+            g_ble_bridge, g_ble_gatt_add_service_method, uuid_bytes,
+            static_cast<jint>(svc_handle));
+        clear_exception(jni.env);
+        jni.env->DeleteLocalRef(uuid_bytes);
+        if(jni.detach) g_vm->DetachCurrentThread();
+    }
+
+    void gatt_add_characteristic(
+        std::uint16_t svc_handle,
+        std::uint16_t char_handle,
+        const std::vector<std::uint8_t>& uuid,
+        std::uint8_t properties,
+        bool notify_capable,
+        const std::vector<std::uint8_t>& initial_value) override {
+        (void)notify_capable;
+        std::lock_guard bridge_lock(ble_bridge_mutex);
+        auto jni = attach_env();
+        if(!jni.ok || g_ble_bridge == nullptr || g_ble_gatt_add_characteristic_method == nullptr) return;
+        jbyteArray uuid_bytes = make_jbytes(jni.env, uuid);
+        jbyteArray value_bytes = make_jbytes(jni.env, initial_value);
+        if(uuid_bytes == nullptr || value_bytes == nullptr) {
+            clear_exception(jni.env);
+            if(jni.detach) g_vm->DetachCurrentThread();
+            return;
+        }
+        jni.env->CallVoidMethod(
+            g_ble_bridge, g_ble_gatt_add_characteristic_method,
+            static_cast<jint>(svc_handle), static_cast<jint>(char_handle),
+            uuid_bytes, static_cast<jint>(properties), value_bytes);
+        clear_exception(jni.env);
+        jni.env->DeleteLocalRef(uuid_bytes);
+        jni.env->DeleteLocalRef(value_bytes);
+        if(jni.detach) g_vm->DetachCurrentThread();
+    }
+
+    void gatt_update_characteristic(
+        std::uint16_t char_handle, const std::vector<std::uint8_t>& value) override {
+        std::lock_guard bridge_lock(ble_bridge_mutex);
+        auto jni = attach_env();
+        if(!jni.ok || g_ble_bridge == nullptr || g_ble_gatt_update_characteristic_method == nullptr) return;
+        jbyteArray value_bytes = make_jbytes(jni.env, value);
+        if(value_bytes == nullptr) {
+            clear_exception(jni.env);
+            if(jni.detach) g_vm->DetachCurrentThread();
+            return;
+        }
+        jni.env->CallVoidMethod(
+            g_ble_bridge, g_ble_gatt_update_characteristic_method,
+            static_cast<jint>(char_handle), value_bytes);
+        clear_exception(jni.env);
+        jni.env->DeleteLocalRef(value_bytes);
+        if(jni.detach) g_vm->DetachCurrentThread();
+    }
 };
 
 void release_ble_bridge_ref(JNIEnv* env) {
@@ -221,6 +309,10 @@ void release_ble_bridge_ref(JNIEnv* env) {
         g_ble_update_flow_credit_method = nullptr;
         g_ble_set_rpc_active_method = nullptr;
         g_ble_disconnect_method = nullptr;
+        g_ble_gatt_reset_method = nullptr;
+        g_ble_gatt_add_service_method = nullptr;
+        g_ble_gatt_add_characteristic_method = nullptr;
+        g_ble_gatt_update_characteristic_method = nullptr;
     }
 }
 
@@ -654,6 +746,12 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeRegisterBle
             g_ble_update_flow_credit_method = env->GetMethodID(cls, "updateFlowCredit", "(I)V");
             g_ble_set_rpc_active_method = env->GetMethodID(cls, "setRpcActive", "(Z)V");
             g_ble_disconnect_method = env->GetMethodID(cls, "disconnect", "()V");
+            g_ble_gatt_reset_method = env->GetMethodID(cls, "gattReset", "()V");
+            g_ble_gatt_add_service_method = env->GetMethodID(cls, "gattAddService", "([BI)V");
+            g_ble_gatt_add_characteristic_method =
+                env->GetMethodID(cls, "gattAddCharacteristic", "(II[BI[B)V");
+            g_ble_gatt_update_characteristic_method =
+                env->GetMethodID(cls, "gattUpdateCharacteristic", "(I[B)V");
             // A pending NoSuchMethodError would propagate into the caller's
             // Java frame on return — the bridge simply stays disabled instead.
             if(env->ExceptionCheck()) env->ExceptionClear();

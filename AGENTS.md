@@ -435,6 +435,36 @@ furious_birds наоборот зависает на splash если gui-зап�
 только для неизвестных/форковых имён. Если когда-нибудь понадобится plugin_demo — нужен
 реверс, почему furious_birds чувствителен к величине gui-указателя, либо per-app profile.
 
+**GPIO frozen-кластер — категоризация и решение (2025-12-18):** 47 frozen/blank
+приложений GPIO-категории разложены по импортам. Большинство (gpio-bitbang 8, +spi 6,
+i2c, pwm, комбинированные) честно ждут внешнее железо — это корректное поведение
+empty backend, не баги. UART-кластер (10 приложений: uart_echo, wifi_mapping,
+gemini_ia, flip_trader, malveke и пр.) — единственный где empty-backend изменил бы
+состояние ожидания, но RX-данных не будет никогда (на android нет expansion-uart),
+поэтому приложения зависли бы просто в другом месте. Решение: furi_hal_uart НЕ
+реализуется ни как мост, ни как стаб-продвинутый-backend — нет truthful модели;
+frozen состояние этих приложений верное.
+
+**ble gatt capture layer (2025-12-18):** extra-service профили (hid, custom gatt)
+компилируют регистрацию сервисов прямо в fap — единственный host-seam это
+ble_gatt_service_add/characteristic_init/update. Capture слой зеркалит firmware gatt.c:
+service_add пишет out-param (5-й аргумент — stack-marshalled по aapcs), characteristic_init
+malloc-копирует 36-байтовый params struct в guest heap (layout эмпирически сверен по
+статическим таблицам в hid_ble.fap: uuid16 le на +0x10, bitfield byte +0x20 =
+data_prop_type/is_variable/uuid_type по 2 бита в arm little-endian bit order,
+props/security/mask на +0x21..+0x23) и пишет instance {copy ptr, handle, descriptor handle};
+update читает fixed ptr с source-override или invoke_sync гостевого data-callback'а.
+Bridge interface расширен gatt_* методами с default no-op — serial-only мосты валидны.
+Android материализует динамические сервисы в gatt server: flush pending сервиса при
+следующем service_add или startAdvertising, cccd auto-add для notify, синтез
+Report Reference (0x2908) позиционно от 1 — точно для firmware-shaped hid, эвристика
+для exotic (descriptor_params capture не реализован — documented gap). Inbound writes
+(protocol mode, control point) v1 ack-and-store, event dispatch в гостя не реализован.
+Верифицировано mock-мостом: composite report map 140 байт и keyboard-репорты
+(0x2c space press/release от injected ok) доходят до bridge boundary byte-exact.
+ble_svc_battery/dev_info_start остаются stubs — host-side сервисы не материализуются,
+hogp spec это не требует обязательно.
+
 **bt_profile_start — обязан вызывать guest-код (2025-12-18):** firmware
 `furi_hal_bt_start_app` вызывает `template->start(params)` — конструктор профиля это ГОСТЕВОЙ
 код (статически слинкованный ble_profile_hid_start в приложении), который аллоцирует настоящий

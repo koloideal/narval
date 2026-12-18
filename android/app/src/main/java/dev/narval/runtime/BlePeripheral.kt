@@ -312,7 +312,26 @@ class BlePeripheral(
                         }
                         accepted = true
                     }
-                    else -> {}
+                    else -> {
+                        // Dynamic gatt characteristics: subscriptions track
+                        // per-characteristic so input reports notify only
+                        // after the central arms them — hogp hosts depend on
+                        // it during bonding rediscovery.
+                        val enable = value.contentEquals(
+                            BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE,
+                        )
+                        dynamicLock.lock()
+                        try {
+                            for ((handle, characteristic) in dynamicCharacteristics) {
+                                if (characteristic.uuid == descriptor.characteristic.uuid) {
+                                    dynamicSubscriptions[handle] = enable
+                                    accepted = true
+                                }
+                            }
+                        } finally {
+                            dynamicLock.unlock()
+                        }
+                    }
                 }
             }
             if (responseNeeded) {
@@ -379,6 +398,7 @@ class BlePeripheral(
             return
         }
         if (advertising) return
+        flushDynamicServices()
         if (!hasPermissions(activityContext)) {
             dev.narval.diagnostics.NarvalLog.w("ble", "advertising requested without permissions — inert")
             return
@@ -513,6 +533,215 @@ class BlePeripheral(
             server.cancelConnection(device)
         } catch (e: Exception) {
             dev.narval.diagnostics.NarvalLog.e("ble", "disconnect failed", e)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Dynamic gatt materialization — the generic-services half of the
+    // firmware ble model. Extra-service profiles (hid, custom) register
+    // services through the captured ble_gatt_* api; the runtime thread
+    // forwards them here and they materialize as real server services.
+    //
+    // Firmware registration order is service first, then its
+    // characteristics, then the next service — a pending service flushes
+    // into the gatt server when the next service arrives or advertising
+    // starts. Report-reference synthesis: hid input reports need the
+    // 0x2908 descriptor carrying {report id, type}, which the firmware
+    // registers through descriptor params the host capture does not model
+    // yet; the firmware hid service assigns input report ids positionally
+    // from 1, so the same ids are synthesized here — exact for every
+    // firmware-shaped hid registration, documented as a heuristic for
+    // exotic custom profiles.
+
+    private val dynamicLock = java.util.concurrent.locks.ReentrantLock()
+    private val dynamicServices = mutableMapOf<Int, BluetoothGattService>()
+    private val dynamicCharacteristics = mutableMapOf<Int, BluetoothGattCharacteristic>()
+    private val dynamicSubscriptions = mutableMapOf<Int, Boolean>()
+    private var materializedServiceHandle = -1
+    private var hidReportCounter = 0
+
+    private fun bleUuid(bytes: ByteArray): java.util.UUID {
+        if (bytes.size == 2) {
+            val short = (bytes[0].toInt() and 0xff) or ((bytes[1].toInt() and 0xff) shl 8)
+            return java.util.UUID.fromString(
+                "%08x-0000-1000-8000-00805f9b34fb".format(short),
+            )
+        }
+        // 128-bit little-endian on the wire — flip into canonical order.
+        val reversed = bytes.copyOf().reversedArray()
+        val bb = java.nio.ByteBuffer.wrap(reversed)
+        return java.util.UUID(bb.long, bb.long)
+    }
+
+    fun gattReset() {
+        dynamicLock.lock()
+        try {
+            val server = gattServer
+            if (server != null) {
+                for ((_, service) in dynamicServices) {
+                    try {
+                        server.removeService(service)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            dynamicServices.clear()
+            dynamicCharacteristics.clear()
+            dynamicSubscriptions.clear()
+            materializedServiceHandle = -1
+            hidReportCounter = 0
+        } finally {
+            dynamicLock.unlock()
+        }
+    }
+
+    private fun flushPendingServiceLocked() {
+        val server = gattServer ?: return
+        val pendingHandle = materializedServiceHandle
+        if (pendingHandle < 0) return
+        val service = dynamicServices[pendingHandle] ?: return
+        try {
+            if (!server.addService(service)) {
+                dev.narval.diagnostics.NarvalLog.w(
+                    "ble",
+                    "dynamic service add rejected uuid=${service.uuid}",
+                )
+            } else {
+                dev.narval.diagnostics.NarvalLog.i(
+                    "ble",
+                    "dynamic service materialized uuid=${service.uuid} chars=${service.characteristics.size}",
+                )
+            }
+        } catch (e: Exception) {
+            dev.narval.diagnostics.NarvalLog.e("ble", "dynamic service add failed", e)
+        }
+        materializedServiceHandle = -1
+    }
+
+    fun gattAddService(uuid: ByteArray, handle: Int) {
+        dynamicLock.lock()
+        try {
+            flushPendingServiceLocked()
+            val service = BluetoothGattService(
+                bleUuid(uuid),
+                BluetoothGattService.SERVICE_TYPE_PRIMARY,
+            )
+            dynamicServices[handle] = service
+            materializedServiceHandle = handle
+            if (uuid.contentEquals(byteArrayOf(0x12, 0x18))) hidReportCounter = 0
+        } finally {
+            dynamicLock.unlock()
+        }
+    }
+
+    fun gattAddCharacteristic(
+        svcHandle: Int,
+        charHandle: Int,
+        uuid: ByteArray,
+        properties: Int,
+        initialValue: ByteArray,
+    ) {
+        dynamicLock.lock()
+        try {
+            val service = dynamicServices[svcHandle] ?: return
+            // Ble stack property bits to android: read 0x02, write-no-resp
+            // 0x04, write 0x08, notify 0x10, indicate 0x20.
+            var androidProps = 0
+            var androidPerms = 0
+            if (properties and 0x02 != 0) {
+                androidProps = androidProps or BluetoothGattCharacteristic.PROPERTY_READ
+                androidPerms = androidPerms or BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED
+            }
+            if (properties and 0x04 != 0) {
+                androidProps = androidProps or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE
+                androidPerms = androidPerms or BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED
+            }
+            if (properties and 0x08 != 0) {
+                androidProps = androidProps or BluetoothGattCharacteristic.PROPERTY_WRITE
+                androidPerms = androidPerms or BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED
+            }
+            if (properties and 0x10 != 0) {
+                androidProps = androidProps or BluetoothGattCharacteristic.PROPERTY_NOTIFY
+            }
+            if (properties and 0x20 != 0) {
+                androidProps = androidProps or BluetoothGattCharacteristic.PROPERTY_INDICATE
+            }
+            if (androidProps == 0) return
+            val charUuid = bleUuid(uuid)
+            val characteristic = BluetoothGattCharacteristic(charUuid, androidProps, androidPerms)
+            if (initialValue.isNotEmpty()) {
+                @Suppress("DEPRECATION")
+                characteristic.value = initialValue
+            }
+            if (androidProps and (
+                    BluetoothGattCharacteristic.PROPERTY_NOTIFY or
+                        BluetoothGattCharacteristic.PROPERTY_INDICATE
+                    ) != 0
+            ) {
+                characteristic.addDescriptor(cccd())
+            }
+            // Hid input reports: synthesize the report reference descriptor
+            // positionally — see the design note above.
+            if (service.uuid == java.util.UUID.fromString("00001812-0000-1000-8000-00805f9b34fb") &&
+                charUuid == java.util.UUID.fromString("00002a4d-0000-1000-8000-00805f9b34fb")
+            ) {
+                hidReportCounter += 1
+                val reportRef = BluetoothGattDescriptor(
+                    java.util.UUID.fromString("00002908-0000-1000-8000-00805f9b34fb"),
+                    BluetoothGattDescriptor.PERMISSION_READ_ENCRYPTED,
+                )
+                @Suppress("DEPRECATION")
+                reportRef.value = byteArrayOf(hidReportCounter.toByte(), 1)
+                characteristic.addDescriptor(reportRef)
+            }
+            service.addCharacteristic(characteristic)
+            dynamicCharacteristics[charHandle] = characteristic
+        } finally {
+            dynamicLock.unlock()
+        }
+    }
+
+    fun gattUpdateCharacteristic(charHandle: Int, value: ByteArray) {
+        val characteristic: BluetoothGattCharacteristic
+        dynamicLock.lock()
+        try {
+            characteristic = dynamicCharacteristics[charHandle] ?: return
+            @Suppress("DEPRECATION")
+            characteristic.value = value
+        } finally {
+            dynamicLock.unlock()
+        }
+        val server = gattServer ?: return
+        val device = connectedDevice ?: return
+        val subscribed = dynamicSubscriptions[charHandle] == true
+        if (!subscribed) return
+        if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY == 0) return
+        indicationLock.lock()
+        try {
+            val initiated = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    server.notifyCharacteristicChanged(device, characteristic, false, value) ==
+                        android.bluetooth.BluetoothStatusCodes.SUCCESS
+                } else {
+                    @Suppress("DEPRECATION")
+                    server.notifyCharacteristicChanged(device, characteristic, false)
+                }
+            } catch (e: Exception) {
+                dev.narval.diagnostics.NarvalLog.e("ble", "dynamic notify failed", e)
+                false
+            }
+            if (initiated) launchSeq += 1
+        } finally {
+            indicationLock.unlock()
+        }
+    }
+
+    private fun flushDynamicServices() {
+        dynamicLock.lock()
+        try {
+            flushPendingServiceLocked()
+        } finally {
+            dynamicLock.unlock()
         }
     }
 
