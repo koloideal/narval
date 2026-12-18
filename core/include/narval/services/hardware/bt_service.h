@@ -140,6 +140,7 @@ private:
     Result<void> gatt_service_add(ApiInvocation& invocation);
     Result<void> gatt_characteristic_init(ApiInvocation& invocation);
     Result<void> gatt_characteristic_update(ApiInvocation& invocation);
+    Result<void> gatt_characteristic_delete(ApiInvocation& invocation);
 
     // Captured gatt server model: what the guest registered through the
     // ble_gatt_* api, mirrored service-for-service with the firmware layout.

@@ -47,7 +47,7 @@ Result<void> BtService::register_handlers(ApiDispatcher& dispatcher) {
         {"ble_gatt_service_add", &BtService::gatt_service_add},
         {"ble_gatt_service_delete", &BtService::return_true},
         {"ble_gatt_characteristic_init", &BtService::gatt_characteristic_init},
-        {"ble_gatt_characteristic_delete", &BtService::return_true},
+        {"ble_gatt_characteristic_delete", &BtService::gatt_characteristic_delete},
         {"ble_gatt_characteristic_update", &BtService::gatt_characteristic_update},
         {"ble_svc_battery_start", &BtService::return_true},
         {"ble_svc_battery_stop", &BtService::nop},
@@ -507,6 +507,26 @@ Result<void> BtService::gatt_characteristic_init(ApiInvocation& invocation) {
             notify_capable, {});
     }
     invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> BtService::gatt_characteristic_delete(ApiInvocation& invocation) {
+    // (svc_handle, instance_ptr) — firmware frees the malloc'd params copy
+    // made at init time; mirroring that exactly keeps the guest heap model
+    // truthful for profiles that tear down and rebuild services.
+    const std::uint32_t instance_ptr = (invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0);
+    if(instance_ptr != 0) {
+        auto inst = invocation.memory().read(GuestPtr{instance_ptr}, 8);
+        if(inst) {
+            const std::uint32_t params_copy =
+                static_cast<std::uint32_t>(static_cast<std::uint8_t>(inst.value()[0])) |
+                (static_cast<std::uint32_t>(static_cast<std::uint8_t>(inst.value()[1])) << 8) |
+                (static_cast<std::uint32_t>(static_cast<std::uint8_t>(inst.value()[2])) << 16) |
+                (static_cast<std::uint32_t>(static_cast<std::uint8_t>(inst.value()[3])) << 24);
+            if(params_copy != 0) (void)heap_->free(GuestPtr{params_copy});
+        }
+    }
+    invocation.set_result_u32(1);
     return Result<void>::success();
 }
 

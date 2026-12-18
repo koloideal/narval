@@ -72,9 +72,14 @@ Result<void> FuriService::string_alloc(ApiInvocation& invocation) {
 Result<void> FuriService::string_free(ApiInvocation& invocation) {
     auto object = string_from(invocation);
     if(!object) return Result<void>::failure(object.error());
+    if(object.value()->freed) {
+        // Double-free is the tolerated no-op — the firmware memmgr does not
+        // validate either, and handle monotonicity makes the tombstone exact.
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
     if(object.value()->data != 0) (void)heap_->free(GuestPtr{object.value()->data});
-    auto handle = arg(invocation, 0);
-    handles_->remove(handle.value());
+    object.value()->freed = true;
     invocation.set_result_u32(0);
     return Result<void>::success();
 }

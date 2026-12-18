@@ -178,6 +178,16 @@ Loader pipeline
     node+8 и прыгает по нему как на функцию (pc=0x6f63206b = "k co"). На железе тот же
     UB выживает потому что stale-слоты там практически всегда нули или валидные указатели;
     строгое обнуление при allocate() — прямое завершение этого инварианта, не смягчение.
+**furi_string_free — tombstone, не инвалидация (2025-12-18):** firmware free
+освобождает heap-память строки, но struct и контент переживают free до перезаписи —
+producer-consumer приложения (sigdiary) передают строки между потоками и читают их
+после того, как производитель уже освободил; гонку железо практически всегда выигрывает.
+Narval держал строгую инвалидацию handle'а — честнее, но неправдоподобно: чтение
+use-after-free паттерна валило guest с "invalid furi string handle". Теперь free
+ставит tombstone-флаг, объект остаётся читаемым — reads падают в ту же guest-память,
+которая перерабатывается естественно (stale или мусор — точная hardware семантика),
+double-free — tolerated no-op по инварианту 4.1.9. Handles монотонны, коллизий нет.
+
 11. Unicorn-backed memory работает page-granular. Поэтому executable/data regions, требующие разных
     permissions, должны выделяться с page-separated starts при использовании этого backend.
     Доступ (read/write/is_mapped) проверяется по **page-aligned границам** региона

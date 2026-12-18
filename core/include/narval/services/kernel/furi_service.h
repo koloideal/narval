@@ -110,6 +110,14 @@ public:
         std::uint32_t data = 0;
         std::uint32_t size = 0;
         std::uint32_t capacity = 0;
+        // Firmware furi_string_free releases heap memory but the struct and
+        // content survive until recycling overwrites them — producer-consumer
+        // apps (sigdiary) hand strings across threads and read them after the
+        // producing side already freed, a race hardware wins in practice.
+        // The faithful model keeps the object readable post-free: reads land
+        // in whatever the guest memory holds now, exactly like the hardware
+        // heap, and double-free is the tolerated no-op of invariant 4.1.9.
+        bool freed = false;
     };
     // BitBuffer backing shared with the nfc service: poller txrx emulation
     // reads tx frames and fills rx frames through the common handle table.
