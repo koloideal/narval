@@ -536,6 +536,19 @@ guest memory и work queue, материализуется на runtime thread �
 (вызывается из runtime_host каждый срез рядом с gui pump — события текут даже
 когда приложение заблокировано в view_dispatcher_run).
 
+**Scanner report ABI (подтверждено cepas_reader 2025-12-18):**
+NfcScannerEvent — 12 байт по значению в r0-r2 + context в r3: type в r0,
+protocol_num в r1, указатель на массив в r2. Массив протоколов — **однобайтовые**
+entries (прошивка с -fshort-enums; приложения итерируют ldrb и считают конец
+как base + num). Word-sized записи прячут специфичный протокол за нулевыми
+старшими байтами базового — приложение никогда не доходит до poller'а, и это
+не падает громко: цикл сканирования выглядит «здоровым». Tree-аксессоры
+`nfc_protocol_get_parent/has_parent` — статическая таблица из nfc_protocol.c,
+обязательна: приложения ходят по ней выбирая самый специфичный протокол.
+`bit_buffer_get_data` возвращает lifetime-stable указатель на backing в guest
+memory, выделенный при bit_buffer_alloc — приложения держат его через
+транзакции и hex-dump'ят ответы напрямую.
+
 **Scanner path — живой end-to-end (verified на metroflip/badge_audit):**
 - android tag discovery → `notify_card_detected(protocols, uid, atqa, sak)` →
   pump синтезирует firmware scanner detection: `NfcScannerEvent` по значению в
