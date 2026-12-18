@@ -258,6 +258,7 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"bit_buffer_get_size", &FuriService::bit_buffer_get_size},
         {"bit_buffer_write_bytes", &FuriService::bit_buffer_write_bytes},
         {"bit_buffer_get_byte", &FuriService::bit_buffer_get_byte},
+        {"bit_buffer_get_data", &FuriService::bit_buffer_get_data},
         {"bit_buffer_set_byte", &FuriService::bit_buffer_append_byte},
         {"bit_buffer_append_byte", &FuriService::bit_buffer_append_byte},
         {"furi_log_set_level", &FuriService::log_set_level},

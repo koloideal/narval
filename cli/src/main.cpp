@@ -432,6 +432,7 @@ int command_run(const std::string& path, bool trace) {
             nfc_inject_slice = std::atoi(inject_env);
         }
         bool nfc_injected = false;
+        bool isodep_bridge_installed = false;
         std::uint64_t total_instructions = 0;
         // NARVAL_SLICES=<n> extends the run past the default 60 slices
         // (10 ms of virtual time each) for apps whose interesting state
@@ -446,6 +447,20 @@ int command_run(const std::string& path, bool trace) {
                     std::cout << "input: slice " << slice << " key=" << static_cast<std::uint32_t>(event.key)
                               << " type=" << static_cast<std::uint32_t>(event.type) << '\n';
                 }
+            }
+            if(!isodep_bridge_installed && std::getenv("NARVAL_NFC_MOCK_ISODEP") != nullptr) {
+                isodep_bridge_installed = true;
+                // Mock T=CL card: answers every apdu with a fixed success
+                // shaped like real silicon answers (0x90 0x00 status word)
+                // preceded by echo payload — enough to drive guest protocol
+                // logic through the live path without hardware.
+                host->set_nfc_iso_dep_bridge([](const std::vector<std::uint8_t>& tx) {
+                    std::vector<std::uint8_t> response = tx;
+                    response.push_back(0x90);
+                    response.push_back(0x00);
+                    return response;
+                });
+                std::cout << "nfc: mock iso-dep bridge installed\n";
             }
             if(!nfc_injected && nfc_inject_slice >= 0 && slice >= nfc_inject_slice) {
                 nfc_injected = true;
@@ -472,12 +487,24 @@ int command_run(const std::string& path, bool trace) {
                 for(std::size_t i = 0; i < signature.size(); ++i) {
                     signature[i] = static_cast<std::uint8_t>(0xa5 ^ i);
                 }
-                host->notify_nfc_card(
-                    {0},
-                    {0x04, 0xde, 0xad, 0xbe, 0xef, 0x42, 0x80},
-                    0x0044,
-                    0x00,
-                    memory, version, signature);
+                if(std::getenv("NARVAL_NFC_ISO4A") != nullptr) {
+                    // T=CL test card: sak bit 0x20 set, no ultralight image —
+                    // the iso14443-4a chain carries it instead.
+                    host->notify_nfc_card(
+                        {0},
+                        {0x04, 0xde, 0xad, 0xbe},
+                        0x0004,
+                        0x20,
+                        {}, {}, {},
+                        {0x80, 0x77, 0xf1});
+                } else {
+                    host->notify_nfc_card(
+                        {0},
+                        {0x04, 0xde, 0xad, 0xbe, 0xef, 0x42, 0x80},
+                        0x0044,
+                        0x00,
+                        memory, version, signature);
+                }
                 std::cout << "nfc: injected test card at slice " << slice << '\n';
             }
 

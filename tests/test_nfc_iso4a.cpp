@@ -258,7 +258,11 @@ TEST(NfcIso4aTest, ScannerReportEnrichesIso4aCapableSak) {
     ASSERT_TRUE(item.has_value());
     ASSERT_EQ(item->args.size(), 4u);
     EXPECT_EQ(item->args[1], 2u); // two protocols reported
+    // Entries are single bytes — the firmware is built with -fshort-enums
+    // and applications iterate the array with ldrb, computing the end as
+    // base + num (verified in cepas_reader disassembly). Word-sized entries
+    // hid iso14443-4a behind the zero high bytes of the first slot.
     const std::uint32_t array = item->args[2];
-    EXPECT_EQ(f.read_u32(array), 0u);     // iso14443-3a first
-    EXPECT_EQ(f.read_u32(array + 4), 2u); // iso14443-4a as the specific entry
+    EXPECT_EQ(f.read_u8(array), 0u);     // iso14443-3a first
+    EXPECT_EQ(f.read_u8(array + 1), 2u); // iso14443-4a as the specific entry
 }

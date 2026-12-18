@@ -130,6 +130,8 @@ Result<void> NfcService::register_handlers(ApiDispatcher& dispatcher) {
         // Idle-field truth for the rest of the surface: detection never
         // succeeds without a card, tx is an error, low-level hal accepts.
         {"nfc_poller_check_presence", &NfcService::return_false},
+        {"nfc_protocol_get_parent", &NfcService::protocol_get_parent},
+        {"nfc_protocol_has_parent", &NfcService::protocol_has_parent},
         {"mf_classic_poller_sync_write_block", &NfcService::iso4x_send_block_error},
         {"nfc_listener_tx", &NfcService::return_false},
         {"nfc_device_load", &NfcService::device_load},
@@ -323,6 +325,49 @@ void NfcService::pump(GuestMemory& memory, std::uint32_t time_ms) {
         auto poller = handles_->get<PollerObject>(handle);
         if(poller) maybe_emit_activation(*poller, memory, time_ms);
     }
+}
+
+namespace {
+
+// nfc_protocol_nodes parent chain, machine-verified against nfc_protocol.c:
+// base rf layers have no parent, everything else chains to its carrier.
+// Index by protocol enum: 0=3a 1=3b 2=4a 3=4b 4=15693 5=felica 6=ul 7=classic
+// 8=plus 9=desfire 10=slix 11=st25tb 12=ntag4xx 13=type4tag.
+constexpr std::int32_t nfc_protocol_parents[14] = {
+    -1, -1, 0, 1, -1, -1, 0, 0, 2, 2, 4, -1, 2, 2,
+};
+
+} // namespace
+
+Result<void> NfcService::protocol_get_parent(ApiInvocation& invocation) {
+    const std::uint32_t protocol = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0xff;
+    if(protocol >= 14) {
+        invocation.set_result_u32(nfc_protocol_invalid);
+        return Result<void>::success();
+    }
+    const std::int32_t parent = nfc_protocol_parents[protocol];
+    invocation.set_result_u32(parent < 0 ? nfc_protocol_invalid : static_cast<std::uint32_t>(parent));
+    return Result<void>::success();
+}
+
+Result<void> NfcService::protocol_has_parent(ApiInvocation& invocation) {
+    // Firmware walks the chain upward comparing against the sought ancestor —
+    // transitive by construction, invalid-terminated.
+    const std::uint32_t protocol = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0xff;
+    const std::uint32_t sought = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0xff;
+    bool found = false;
+    if(protocol < 14 && sought < 14) {
+        std::int32_t iter = static_cast<std::int32_t>(protocol);
+        while(iter >= 0 && nfc_protocol_parents[iter] >= 0) {
+            if(static_cast<std::uint32_t>(nfc_protocol_parents[iter]) == sought) {
+                found = true;
+                break;
+            }
+            iter = nfc_protocol_parents[iter];
+        }
+    }
+    invocation.set_result_u32(found ? 1 : 0);
+    return Result<void>::success();
 }
 
 namespace {
@@ -547,17 +592,18 @@ void NfcService::emit_scanner_detection(GuestMemory& memory) {
         // the scan session, so applications may legitimately read it after
         // the callback returns. 16 protocol slots match NfcProtocolNum.
         if(scanner->protocols_backing.value == 0) {
-            auto alloc = heap_->allocate(16 * 4, 4);
+            auto alloc = heap_->allocate(16, 4);
             if(!alloc) continue;
             scanner->protocols_backing = alloc.value();
         }
-        std::vector<std::byte> backing(card_.protocols.size() * 4, std::byte{0});
+        // NfcProtocol entries are single bytes: the firmware builds with
+        // -fshort-enums and applications iterate the array with ldrb
+        // (cepas_reader computed its end pointer as base + num, not num*4 —
+        // word-sized entries made iso14443-4a invisible behind the high
+        // bytes of iso14443-3a's slot and the poller was never allocated).
+        std::vector<std::byte> backing(card_.protocols.size(), std::byte{0});
         for(std::size_t i = 0; i < card_.protocols.size(); ++i) {
-            const std::uint32_t p = card_.protocols[i];
-            backing[i * 4 + 0] = static_cast<std::byte>(p & 0xff);
-            backing[i * 4 + 1] = static_cast<std::byte>((p >> 8) & 0xff);
-            backing[i * 4 + 2] = static_cast<std::byte>((p >> 16) & 0xff);
-            backing[i * 4 + 3] = static_cast<std::byte>((p >> 24) & 0xff);
+            backing[i] = static_cast<std::byte>(card_.protocols[i] & 0xff);
         }
         auto written = memory.write(
             scanner->protocols_backing, std::span<const std::byte>(backing.data(), backing.size()));

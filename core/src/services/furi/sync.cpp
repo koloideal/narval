@@ -511,12 +511,95 @@ Result<void> FuriService::queue_get_count(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+namespace {
+
+// Mirrors the host-side byte/parity content into the guest-memory backing.
+// Firmware bit buffers ARE their flat arrays, so a guest holding the get_data
+// pointer must observe mutations without re-calling the API. Buffers are
+// small (frames, tens of bytes), a full rewrite per mutation is cheap.
+void sync_bit_buffer_mirrors(
+    const std::shared_ptr<FuriService::BitBufferObject>& buffer,
+    GuestMemory& memory) {
+    if(!buffer) return;
+    if(buffer->backing.value != 0) {
+        const std::size_t count = std::min(buffer->bytes.size(), buffer->capacity);
+        if(count != 0) {
+            std::vector<std::byte> raw(count);
+            for(std::size_t i = 0; i < count; ++i) raw[i] = static_cast<std::byte>(buffer->bytes[i]);
+            (void)memory.write(buffer->backing, raw);
+        }
+    }
+    if(buffer->parity_backing.value != 0) {
+        // Firmware packing (lib/toolbox/bit_buffer.c set_byte_with_parity):
+        // parity of byte i lives at bit (i % 8) of parity byte (i / 8).
+        const std::size_t packed_size = (buffer->capacity + 7) / 8;
+        std::vector<std::byte> packed(packed_size, std::byte{0});
+        const std::size_t count = std::min(buffer->parity.size(), buffer->capacity);
+        for(std::size_t i = 0; i < count; ++i) {
+            if(buffer->parity[i] != 0) {
+                packed[i / 8] = static_cast<std::byte>(
+                    static_cast<std::uint8_t>(packed[i / 8]) | static_cast<std::uint8_t>(1u << (i % 8)));
+            }
+        }
+        if(packed_size != 0) (void)memory.write(buffer->parity_backing, packed);
+    }
+}
+
+// Maintains the structural invariant bytes.size() == ceil(size_bits/8)
+// (parity vector sized alongside), zero-filling growth exactly like
+// firmware's zero-initialized arrays.
+void reshape_bit_buffer(FuriService::BitBufferObject& buffer) {
+    const std::size_t size_bytes = (buffer.size_bits + 7) / 8;
+    if(buffer.bytes.size() < size_bytes) buffer.bytes.resize(size_bytes, 0);
+    if(buffer.bytes.size() > size_bytes) buffer.bytes.resize(size_bytes);
+    if(buffer.parity.size() < size_bytes) buffer.parity.resize(size_bytes, 0);
+    if(buffer.parity.size() > size_bytes) buffer.parity.resize(size_bytes);
+}
+
+} // namespace
+
 Result<void> FuriService::bit_buffer_alloc(ApiInvocation& invocation) {
     auto capacity = arg(invocation, 0);
     if(!capacity) return Result<void>::failure(capacity.error());
     auto buffer = std::make_shared<BitBufferObject>();
     buffer->capacity = capacity.value();
+    // Firmware bit buffers own a flat byte array whose address never changes;
+    // apps hold the get_data pointer across transactions. Mirror it in guest
+    // memory up front — one allocation for the buffer's whole lifetime.
+    const std::size_t backing_size = std::max<std::size_t>(capacity.value(), 1);
+    if(auto alloc = heap_->allocate(backing_size, 4)) {
+        buffer->backing = alloc.value();
+        std::vector<std::byte> zeroes(backing_size, std::byte{0});
+        (void)invocation.memory().write(alloc.value(), zeroes);
+    }
+    // Parity array backing: ceil(capacity/8) bytes packed, same lifetime.
+    const std::size_t parity_backing_size = std::max<std::size_t>((capacity.value() + 7) / 8, 1);
+    if(auto alloc = heap_->allocate(parity_backing_size, 4)) {
+        buffer->parity_backing = alloc.value();
+        std::vector<std::byte> zeroes(parity_backing_size, std::byte{0});
+        (void)invocation.memory().write(alloc.value(), zeroes);
+    }
     invocation.set_result_u32(handles_->insert(buffer));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_get_data(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto buffer = handles_->get<BitBufferObject>(handle.value());
+    if(!buffer || buffer->backing.value == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    // Full refresh: host services (nfc rx fill) mutate the byte vector without
+    // going through the byte-at-a-time paths that sync incrementally.
+    if(!buffer->bytes.empty()) {
+        const std::size_t count = std::min(buffer->bytes.size(), buffer->capacity);
+        std::vector<std::byte> raw(count);
+        for(std::size_t i = 0; i < count; ++i) raw[i] = static_cast<std::byte>(buffer->bytes[i]);
+        (void)invocation.memory().write(buffer->backing, raw);
+    }
+    invocation.set_result_u32(buffer->backing.value);
     return Result<void>::success();
 }
 
@@ -531,7 +614,21 @@ Result<void> FuriService::bit_buffer_free(ApiInvocation& invocation) {
 Result<void> FuriService::bit_buffer_reset(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
-    if(auto buffer = handles_->get<BitBufferObject>(handle.value())) buffer->bytes.clear();
+    if(auto buffer = handles_->get<BitBufferObject>(handle.value())) {
+        // Firmware zeroes the arrays over the full capacity and drops the
+        // size to zero — same visible result through the mirrors.
+        buffer->bytes.clear();
+        buffer->parity.clear();
+        buffer->size_bits = 0;
+        if(buffer->backing.value != 0) {
+            std::vector<std::byte> zeroes(buffer->capacity, std::byte{0});
+            if(!zeroes.empty()) (void)invocation.memory().write(buffer->backing, zeroes);
+        }
+        if(buffer->parity_backing.value != 0) {
+            std::vector<std::byte> zeroes((buffer->capacity + 7) / 8, std::byte{0});
+            if(!zeroes.empty()) (void)invocation.memory().write(buffer->parity_backing, zeroes);
+        }
+    }
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -540,10 +637,12 @@ Result<void> FuriService::bit_buffer_get_size(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());
     auto buffer = handles_->get<BitBufferObject>(handle.value());
-    const auto count = buffer ? buffer->bytes.size() : 0;
-    // bit_buffer_get_size answers in bits; *_get_size_bytes in bytes.
+    const auto bits = buffer ? buffer->size_bits : 0;
+    // bit_buffer_get_size answers in bits; *_get_size_bytes in bytes
+    // (partial byte counts as a full one — firmware ceil semantics).
+    const auto bytes = (bits + 7) / 8;
     invocation.set_result_u32(static_cast<std::uint32_t>(
-        std::string(invocation.placement().name) == "bit_buffer_get_size" ? count * 8 : count));
+        std::string(invocation.placement().name) == "bit_buffer_get_size" ? bits : bytes));
     return Result<void>::success();
 }
 
@@ -589,13 +688,25 @@ Result<void> FuriService::bit_buffer_append_byte(ApiInvocation& invocation) {
     const bool append = std::string(invocation.placement().name) == "bit_buffer_append_byte";
     auto buffer = handles_->get<BitBufferObject>(handle.value());
     if(buffer) {
+        std::size_t touched = 0;
+        bool valid = false;
         if(append) {
+            touched = buffer->bytes.size();
             buffer->bytes.push_back(static_cast<std::uint8_t>(byte.value()));
+            valid = true;
         } else {
             auto index = arg(invocation, 2);
             if(index && index.value() < buffer->bytes.size()) {
+                touched = index.value();
                 buffer->bytes[index.value()] = static_cast<std::uint8_t>(byte.value());
+                valid = true;
             }
+        }
+        if(valid && buffer->backing.value != 0 && touched < buffer->capacity) {
+            const std::byte raw[1] = {static_cast<std::byte>(byte.value())};
+            (void)invocation.memory().write(
+                GuestPtr{buffer->backing.value + static_cast<std::uint32_t>(touched)},
+                std::span<const std::byte>(raw, 1));
         }
     }
     invocation.set_result_u32(0);

@@ -114,6 +114,24 @@ public:
     struct BitBufferObject {
         std::vector<std::uint8_t> bytes;
         std::size_t capacity = 0;
+        // Bit-granular data size with exact firmware semantics (firmware
+        // struct BitBuffer tracks size_bits separately from the byte array).
+        // Byte-oriented legacy ops keep it equal to bytes.size()*8; the
+        // crypto1/parity surface needs partial-byte resolution. Invariant:
+        // bytes.size() == ceil(size_bits/8).
+        std::size_t size_bits = 0;
+        // Parity bit per byte, stored host-side as one byte per entry
+        // (unpacked). The firmware packing (bit index%8 of parity[index/8])
+        // is applied only when mirroring into guest memory for get_parity.
+        std::vector<std::uint8_t> parity;
+        // Guest-memory mirror of the byte content, allocated at buffer-alloc
+        // time so bit_buffer_get_data returns a stable pointer exactly like
+        // firmware's internal array. Mutations sync through; get_data does a
+        // full refresh for content written by host services (nfc rx frames).
+        GuestPtr backing{0};
+        // Guest-memory mirror of the packed parity array (ceil(capacity/8)
+        // bytes), same stable-pointer contract for bit_buffer_get_parity.
+        GuestPtr parity_backing{0};
     };
 
 private:
@@ -389,12 +407,29 @@ private:
     Result<void> path_concat(ApiInvocation& invocation);
     Result<void> string_set_char(ApiInvocation& invocation);
     Result<void> bit_buffer_alloc(ApiInvocation& invocation);
+    Result<void> bit_buffer_get_data(ApiInvocation& invocation);
     Result<void> bit_buffer_free(ApiInvocation& invocation);
     Result<void> bit_buffer_reset(ApiInvocation& invocation);
     Result<void> bit_buffer_get_size(ApiInvocation& invocation);
     Result<void> bit_buffer_write_bytes(ApiInvocation& invocation);
     Result<void> bit_buffer_get_byte(ApiInvocation& invocation);
     Result<void> bit_buffer_append_byte(ApiInvocation& invocation);
+    // Extended bit-level surface (lib/toolbox/bit_buffer.h) required by the
+    // crypto1/mifare-classic toolchain: indexed writes, bit resolution sizes,
+    // parity bits, partial copies and byte-array copies from guest memory.
+    Result<void> bit_buffer_set_byte(ApiInvocation& invocation);
+    Result<void> bit_buffer_set_byte_with_parity(ApiInvocation& invocation);
+    Result<void> bit_buffer_set_size(ApiInvocation& invocation);
+    Result<void> bit_buffer_append_bit(ApiInvocation& invocation);
+    Result<void> bit_buffer_append_bytes(ApiInvocation& invocation);
+    Result<void> bit_buffer_copy_left(ApiInvocation& invocation);
+    Result<void> bit_buffer_copy_right(ApiInvocation& invocation);
+    Result<void> bit_buffer_copy_bytes(ApiInvocation& invocation);
+    Result<void> bit_buffer_get_byte_from_bit(ApiInvocation& invocation);
+    Result<void> bit_buffer_get_parity(ApiInvocation& invocation);
+    Result<void> bit_buffer_get_capacity_bytes(ApiInvocation& invocation);
+    Result<void> bit_buffer_has_partial_byte(ApiInvocation& invocation);
+    Result<void> bit_buffer_starts_with_byte(ApiInvocation& invocation);
     Result<void> log_set_level(ApiInvocation& invocation);
     Result<void> datetime_validate_datetime(ApiInvocation& invocation);
     Result<void> datetime_to_timestamp(ApiInvocation& invocation);
