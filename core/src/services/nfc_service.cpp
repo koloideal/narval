@@ -1188,8 +1188,13 @@ Result<void> NfcService::protocol_data_free(ApiInvocation& invocation) {
 // MfClassicData firmware layout in guest memory, verified against
 // lib/nfc/protocols/mf_classic/mf_classic.h:120-128 (firmware clone):
 //   Iso14443_3aData* iso14443_3a_data  @0   (4 bytes)
-//   MfClassicType type                 @4   (enum = 4 bytes: the firmware
-//                                            build uses no -fshort-enums)
+//   MfClassicType type                 @4   (enum = 1 byte + 3 padding: the
+//                                            firmware builds with -fshort-enums,
+//                                            confirmed empirically twice —
+//                                            cepas_reader's byte-stride scanner
+//                                            iteration and utf8 state. All offsets
+//                                            here are unaffected either way since
+//                                            the next field is 4-aligned.)
 //   uint32_t block_read_mask[8]        @8   (MF_CLASSIC_READ_MASK_SIZE =
 //                                            256/32, mf_classic.h:31)
 //   uint64_t key_a_mask                @40  (u64 is 8-aligned under AAPCS,
