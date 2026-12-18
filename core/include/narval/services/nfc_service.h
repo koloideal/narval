@@ -72,6 +72,8 @@ public:
 private:
     struct NfcObject {
         std::uint32_t protocol = 0xffffffffu;
+        std::uint32_t raw_callback = 0;
+        std::uint32_t raw_context = 0;
     };
     struct ScannerObject {
         std::uint32_t callback = 0;
@@ -147,6 +149,7 @@ private:
 
     Result<void> nfc_alloc(ApiInvocation& invocation);
     Result<void> nfc_free(ApiInvocation& invocation);
+    Result<void> raw_start(ApiInvocation& invocation);
     Result<void> scanner_alloc(ApiInvocation& invocation);
     Result<void> scanner_free(ApiInvocation& invocation);
     Result<void> scanner_start(ApiInvocation& invocation);

@@ -281,11 +281,11 @@ fun EmulatorScreen(
     val nfcReader = remember { dev.narval.runtime.NfcReader { runtime } }
     // Forward frames to the real card in the field; cleared with the screen.
     LaunchedEffect(runtime) {
-        runtime?.registerNfcBridge(nfcReader)
+        runtime.registerNfcBridge(nfcReader)
     }
     DisposableEffect(Unit) {
         onDispose {
-            runtime?.registerNfcBridge(null)
+            runtime.registerNfcBridge(null)
             effectPlayer?.close()
         }
     }

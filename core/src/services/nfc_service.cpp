@@ -28,6 +28,21 @@ Result<void> NfcService::register_handlers(ApiDispatcher& dispatcher) {
         {"nfc_alloc", &NfcService::nfc_alloc},
         {"nfc_free", &NfcService::nfc_free},
         {"nfc_reset", &NfcService::nop},
+        // Raw radio configuration surface (lib/nfc/nfc.h): void setters with
+        // no meaning without a radio — correct-empty-backend accepts them
+        // silently. nfc_start stores the callback for a future raw bridge;
+        // with no radio the callback never fires, which is the
+        // hardware-faithful "no card in field" behavior.
+        {"nfc_start", &NfcService::raw_start},
+        {"nfc_stop", &NfcService::nop},
+        {"nfc_config", &NfcService::nop},
+        {"nfc_set_fdt_poll_fc", &NfcService::nop},
+        {"nfc_set_fdt_poll_poll_us", &NfcService::nop},
+        {"nfc_set_fdt_listen_fc", &NfcService::nop},
+        {"nfc_set_guard_time_us", &NfcService::nop},
+        {"nfc_set_mask_receive_time_fc", &NfcService::nop},
+        {"nfc_get_noise_level", &NfcService::return_zero},
+        {"nfc_get_rssi", &NfcService::return_zero},
         {"nfc_scanner_alloc", &NfcService::scanner_alloc},
         {"nfc_scanner_free", &NfcService::scanner_free},
         {"nfc_scanner_start", &NfcService::scanner_start},
@@ -128,6 +143,19 @@ Result<void> NfcService::nfc_alloc(ApiInvocation& invocation) {
 
 Result<void> NfcService::nfc_free(ApiInvocation& invocation) {
     handles_->remove(invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0);
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::raw_start(ApiInvocation& invocation) {
+    auto handle = invocation.arg32(0);
+    auto object = handle ? handles_->get<NfcObject>(handle.value()) : nullptr;
+    if(object) {
+        auto cb = invocation.arg32(1);
+        auto cx = invocation.arg32(2);
+        object->raw_callback = cb ? cb.value() : 0;
+        object->raw_context = cx ? cx.value() : 0;
+    }
     invocation.set_result_u32(0);
     return Result<void>::success();
 }

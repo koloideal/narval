@@ -126,8 +126,13 @@ Result<void> StorageService::register_handlers(ApiDispatcher& dispatcher) {
         {"flipper_format_file_open_existing", &StorageService::flipper_format_file_open_existing},
         {"flipper_format_buffered_file_open_existing", &StorageService::flipper_format_file_open_existing},
         {"flipper_format_file_open_always", &StorageService::flipper_format_file_open_always},
+        // Buffered mode emulates a write-back cache the host never needed:
+        // narval writes go straight to the backing file, so the buffered
+        // variants ARE the plain operations here.
+        {"flipper_format_buffered_file_open_always", &StorageService::flipper_format_file_open_always},
         {"flipper_format_file_open_new", &StorageService::flipper_format_file_open_always},
         {"flipper_format_file_close", &StorageService::flipper_format_file_close},
+        {"flipper_format_buffered_file_close", &StorageService::flipper_format_file_close},
         {"flipper_format_read_header", &StorageService::flipper_format_read_header},
         {"flipper_format_write_header_cstr", &StorageService::flipper_format_write_header_cstr},
         {"flipper_format_read_uint32", &StorageService::flipper_format_read_uint32},
