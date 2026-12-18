@@ -72,15 +72,29 @@ Runtime orchestration
        +-------------> core/cpu/       CpuEngine interface, guest CPU context, run slices
        +-------------> core/memory/    guest address space, heap, handles, typed access
        +-------------> core/api/       ABI boundary, resolver, profiles, call marshalling
-       +-------------> core/services/  firmware service implementations
-       |                     Модульные TU по швам прошивки: gui/ = canvas,
-       |                     view_port, view_dispatcher, scene_manager, widgets,
-       |                     elements; furi/ = string, sync, threads, timers,
-       |                     pubsub, hal, path. Корневой *_service.cpp —
-       |                     оркестрация и регистрация. Сплит механический
-       |                     depth-aware: класс один, поведение идентично,
+       +-------------> core/services/  firmware service implementations,
+       |                     семантически разделённые по ролям (2025-12-18):
+       |                     kernel/ — furi os: furi_service + furi/ (string,
+       |                     sync, threads, timers, pubsub, hal, path), libc,
+       |                     guest printf. gui/ — рендеринг и тулкит:
+       |                     gui_service, canvas, elements, view pipeline,
+       |                     u8g2, widgets/ разнесён по типам виджетов
+       |                     (dialog, popup, submenu, text_input, file_browser,
+       |                     button_menu, number_input, byte_input,
+       |                     variable_item_list, misc, widget_core).
+       |                     system/ — storage/ (file_ops, streams,
+       |                     flipper_format, storage_core), notification,
+       |                     plugins, assets. hardware/ — nfc/ (crypto1,
+       |                     iso3a, iso4a, mifare_classic, ultralight,
+       |                     listener, scanner, device_data, poller_core),
+       |                     bt, infrared, subghz, lfrfid, peripheral hal,
+       |                     input hardware. Корень services/ — только
+       |                     framework: firmware_service, service_registry.
+       |                     Сплиты механические depth-aware (tools/depth_split.py
+       |                     + split_driver.py): класс один, поведение идентично,
        |                     набор функций сверяется до/после (333/333 gui,
-       |                     190/190 furi на момент сплита).
+       |                     190/190 furi, 144/144 widgets, 116/116 nfc,
+       |                     106/106 storage).
        |
        v
 Domain / platform-neutral model
