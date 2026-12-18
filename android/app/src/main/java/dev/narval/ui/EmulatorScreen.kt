@@ -40,7 +40,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import dev.narval.library.FapEntry
 import dev.narval.runtime.NarvalRuntime
-import kotlinx.coroutines.delay
 import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -357,7 +356,10 @@ fun EmulatorScreen(
                 onExit(crash)
                 break
             }
-            delay(16)
+            // vsync cadence, not a drifting 16ms guess: frame polls already
+            // self-gate on content changes, and the effect/chord polls are
+            // cheap enough to ride every frame.
+            androidx.compose.runtime.withFrameNanos { }
         }
     }
 
