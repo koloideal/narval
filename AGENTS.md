@@ -1213,6 +1213,29 @@ crash         1   — esubghz_chat: null-chained hook на external-serial пу�
                     hardware-dependent
 ```
 
+### Состояние корпуса на 2025-12-18 (ночная сессия, тот же scan config)
+
+```text
+running 569   — включает esubghz_chat после фикса legacy ViewPort layout (+0x0c/+0x14)
+exited    5   — hardware-dependent applets, расследованы по одному:
+                moisture_sensor/simu_hz_monitor/f0_claude_remote выходят по
+                отсутствию периферии/файлов конфигурации (hardware-faithful),
+                twentyq — отсутствие данных вопросов, appsearch — applet-модель
+blank     2   — deadzone ПРОВЕРЕН длинным бюджетом: рендерит и уходит в
+                furi_delay_tick после ~700M инструкций soft-double математики
+                (genann NN + движок); не баг, а compute-density приложения
+                поверх эмуляции без аппаратного double FP. gameoflife —
+                документированный uninitialized-memory кейс (4.1.12)
+crash     0   — корпус чист
+```
+
+Ключевые фиксы сессии: invoke_sync stack-slot off-by-one (memory fault класс,
+pc=0 при возврате из nested blocking continuation — регрессионный тест в
+test_host_sync_invoker.cpp), enum/struct width sweep (4.2.13): subghz decoder
+layout, serial handle in_use, notification type byte, utf8 state byte.
+Покрытие: InputPressModel 7 тестов, queue satisfaction 5 тестов, firmware api
+batch 5 тестов — 114/114 зелёные.
+
 Важный методологический инвариант: scan-дельты валидны только внутри одинаковой
 конфигурации сканера (тип ввода, бюджет слайсов, реакционные окна). Переходы
 interactive→frozen между сканами разных конфигураций доказаны шумом, а не
