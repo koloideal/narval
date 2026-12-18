@@ -381,6 +381,18 @@ private:
     Result<void> datetime_validate_datetime(ApiInvocation& invocation);
     Result<void> datetime_to_timestamp(ApiInvocation& invocation);
     Result<void> datetime_timestamp_to_datetime(ApiInvocation& invocation);
+    Result<void> datetime_is_leap_year(ApiInvocation& invocation);
+    Result<void> datetime_get_days_per_month(ApiInvocation& invocation);
+    Result<void> string_search_rchar(ApiInvocation& invocation);
+    Result<void> string_utf8_decode(ApiInvocation& invocation);
+    Result<void> string_utf8_length(ApiInvocation& invocation);
+    Result<void> strint_to_uint64(ApiInvocation& invocation);
+    Result<void> input_get_key_name(ApiInvocation& invocation);
+    Result<void> input_get_type_name(ApiInvocation& invocation);
+    // Lazily materializes a firmware static string in the guest heap and
+    // caches the pointer — const-char* firmware answers must stay valid for
+    // the rest of the run because apps may hold them indefinitely.
+    Result<std::uint32_t> materialize_static_string(GuestMemory& memory, const char* text);
     Result<void> locale_format_date(ApiInvocation& invocation);
     Result<void> locale_enum(ApiInvocation& invocation);
     Result<void> pseudo_thread_id(ApiInvocation& invocation);
@@ -398,6 +410,9 @@ private:
     // Records created by the guest itself via furi_record_create: open must
     // hand back the very data pointer it registered (cross-app data sharing).
     std::unordered_map<std::string, std::uint32_t> guest_records_;
+    // Cache for materialize_static_string: firmware static strings live for
+    // the whole run, so each unique text is allocated exactly once.
+    std::unordered_map<std::string, std::uint32_t> static_strings_;
     std::uint32_t input_sequence_ = 1;
     std::uint32_t current_tick_ = 0;
     std::uint32_t log_level_ = 6; // FuriLogLevelDefault

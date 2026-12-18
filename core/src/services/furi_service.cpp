@@ -267,6 +267,14 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"datetime_validate_datetime", &FuriService::datetime_validate_datetime},
         {"datetime_datetime_to_timestamp", &FuriService::datetime_to_timestamp},
         {"datetime_timestamp_to_datetime", &FuriService::datetime_timestamp_to_datetime},
+        {"datetime_is_leap_year", &FuriService::datetime_is_leap_year},
+        {"datetime_get_days_per_month", &FuriService::datetime_get_days_per_month},
+        {"furi_string_search_rchar", &FuriService::string_search_rchar},
+        {"furi_string_utf8_decode", &FuriService::string_utf8_decode},
+        {"furi_string_utf8_length", &FuriService::string_utf8_length},
+        {"strint_to_uint64", &FuriService::strint_to_uint64},
+        {"input_get_key_name", &FuriService::input_get_key_name},
+        {"input_get_type_name", &FuriService::input_get_type_name},
         {"locale_format_date", &FuriService::locale_format_date},
         {"locale_get_time_format", &FuriService::locale_enum},
         {"locale_get_date_format", &FuriService::locale_enum},
@@ -673,6 +681,49 @@ void FuriService::publish_input_event(InputKey key, InputType type) {
         item.debug_name = "input-pubsub";
         work_queue_->push(std::move(item));
     }
+}
+
+Result<std::uint32_t> FuriService::materialize_static_string(GuestMemory& memory, const char* text) {
+    const std::string key{text};
+    auto cached = static_strings_.find(key);
+    if(cached != static_strings_.end()) return Result<std::uint32_t>::success(cached->second);
+    const std::uint32_t capacity = static_cast<std::uint32_t>(key.size()) + 1;
+    auto allocation = heap_->allocate(capacity, 4);
+    if(!allocation) {
+        return Result<std::uint32_t>::failure(Error::make(
+            ErrorCode::OutOfBounds, "static string allocation failed"));
+    }
+    auto written = write_guest_cstring(memory, GuestPtr{allocation.value().value}, key, capacity);
+    if(!written) return Result<std::uint32_t>::failure(written.error());
+    static_strings_[key] = allocation.value().value;
+    return Result<std::uint32_t>::success(allocation.value().value);
+}
+
+Result<void> FuriService::input_get_key_name(ApiInvocation& invocation) {
+    // applications/services/input/input.c truth: linear scan of input_pins,
+    // the names are the f7 target's static strings, unknown keys answer
+    // "Unknown". InputKey ordering matches domain/input_types.h.
+    static constexpr const char* key_names[] = {"Up", "Down", "Right", "Left", "OK", "Back"};
+    auto key = arg(invocation, 0);
+    if(!key) return Result<void>::failure(key.error());
+    const char* name = key.value() < 6 ? key_names[key.value()] : "Unknown";
+    auto ptr = materialize_static_string(invocation.memory(), name);
+    if(!ptr) return Result<void>::failure(ptr.error());
+    invocation.set_result_u32(ptr.value());
+    return Result<void>::success();
+}
+
+Result<void> FuriService::input_get_type_name(ApiInvocation& invocation) {
+    // Firmware switch over InputType: Press/Release/Short/Long/Repeat,
+    // default "Unknown".
+    static constexpr const char* type_names[] = {"Press", "Release", "Short", "Long", "Repeat"};
+    auto type = arg(invocation, 0);
+    if(!type) return Result<void>::failure(type.error());
+    const char* name = type.value() < 5 ? type_names[type.value()] : "Unknown";
+    auto ptr = materialize_static_string(invocation.memory(), name);
+    if(!ptr) return Result<void>::failure(ptr.error());
+    invocation.set_result_u32(ptr.value());
+    return Result<void>::success();
 }
 
 Result<void> FuriService::record_close(ApiInvocation& invocation) {

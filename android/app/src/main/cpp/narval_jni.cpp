@@ -203,6 +203,10 @@ JNIEXPORT jboolean JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeStart(
     // until joined; assigning a fresh std::thread over a joinable one is
     // std::terminate. Reap the old thread before restarting.
     if(entry->thread.joinable()) entry->thread.join();
+    // Restarting over a previous pump error must not instantly re-report
+    // finished; the stale frame snapshot must not suppress fresh frames.
+    entry->pump_error.clear();
+    entry->fb_has_snapshot = false;
     entry->stop_requested.store(false);
     entry->running.store(true);
     entry->thread = std::thread(runtime_loop, entry);

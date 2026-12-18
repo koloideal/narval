@@ -124,6 +124,15 @@ Result<void> GuiService::view_port_enabled_set(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+Result<void> GuiService::view_port_is_enabled(ApiInvocation& invocation) {
+    // applications/services/gui/view_port.c truth: reads the is_enabled flag
+    // under the viewport mutex — here a plain field read.
+    auto view_port = view_port_from(invocation, 0);
+    if(!view_port) return Result<void>::failure(view_port.error());
+    invocation.set_result_u32(view_port.value()->enabled ? 1u : 0u);
+    return Result<void>::success();
+}
+
 void GuiService::enqueue_view_port_draw(
     std::uint32_t handle,
     const std::shared_ptr<ViewPortObject>& view_port) {

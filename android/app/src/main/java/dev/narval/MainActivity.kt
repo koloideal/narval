@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
     // indistinguishable from a crash to the user.
     override fun onStart() {
         super.onStart()
+        ActiveRuntime.foregrounded = true
         if (ActiveRuntime.runtime != null) {
             dev.narval.diagnostics.NarvalLog.i("app", "foreground — runtime resumed")
         }
@@ -69,6 +70,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        ActiveRuntime.foregrounded = false
         if (ActiveRuntime.runtime != null) {
             dev.narval.diagnostics.NarvalLog.i("app", "backgrounded — runtime paused")
         }
@@ -92,6 +94,11 @@ sealed interface AppState {
 object ActiveRuntime {
     var runtime: NarvalRuntime? = null
     var entry: FapEntry? = null
+
+    // Written by MainActivity.onStart/onStop; the adoption path reads it
+    // because composable scope has no access to the activity lifecycle.
+    @Volatile
+    var foregrounded: Boolean = true
 
     fun adopt(runtime: NarvalRuntime, entry: FapEntry) {
         this.runtime = runtime
@@ -174,6 +181,12 @@ fun NarvalApp(
                     runtime.start()
                     dev.narval.diagnostics.NarvalLog.i("run", "started: ${entry.file.name}")
                     lastPlayedStore().edit().putString("last_fap", entry.file.name).apply()
+                    // The load window is long enough for the user to
+                    // background the app mid-launch; adopting unpaused would
+                    // run the pump with nobody watching.
+                    if (!ActiveRuntime.foregrounded) {
+                        runtime.setPaused(true)
+                    }
                     ActiveRuntime.adopt(runtime, entry)
                     state = AppState.Running(runtime, entry)
                 }

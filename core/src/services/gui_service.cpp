@@ -72,6 +72,7 @@ Result<void> GuiService::register_handlers(ApiDispatcher& dispatcher) {
         {"view_port_draw_callback_set", &GuiService::view_port_draw_callback_set},
         {"view_port_input_callback_set", &GuiService::view_port_input_callback_set},
         {"view_port_enabled_set", &GuiService::view_port_enabled_set},
+        {"view_port_is_enabled", &GuiService::view_port_is_enabled},
         {"view_port_update", &GuiService::view_port_update},
         {"gui_add_view_port", &GuiService::gui_add_view_port},
         {"gui_remove_view_port", &GuiService::gui_remove_view_port},

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdlib>
@@ -564,6 +565,267 @@ Result<void> FuriService::string_set_n(ApiInvocation& invocation) {
         arg(invocation, 0).value(),
         text.value().substr(offset.value(), length.value()),
         invocation.memory());
+}
+
+Result<void> FuriService::string_search_rchar(ApiInvocation& invocation) {
+    // Firmware (m-string string_search_rchar behind furi/core/string.c):
+    // strrchr(cstr + start, c) — the LAST occurrence of c at or after start,
+    // searching the cstring (NUL-terminated view of the content). c == 0
+    // matches the terminator itself, exactly like strrchr. Position or
+    // FURI_STRING_FAILURE (0xffffffff) when absent.
+    auto haystack = read_string_object(arg(invocation, 0).value(), invocation.memory());
+    if(!haystack) return Result<void>::failure(haystack.error());
+    auto ch = arg(invocation, 1);
+    if(!ch) return Result<void>::failure(ch.error());
+    auto start = arg(invocation, 2);
+    if(!start) return Result<void>::failure(start.error());
+    const std::string& text = haystack.value();
+    // cstring semantics: an embedded NUL terminates the searchable content.
+    std::size_t effective = 0;
+    while(effective < text.size() && text[effective] != '\0') ++effective;
+    std::uint32_t result = 0xffffffffu;
+    if(start.value() <= effective) {
+        const char needle = static_cast<char>(ch.value() & 0xffu);
+        if(needle == '\0') {
+            result = static_cast<std::uint32_t>(effective);
+        } else {
+            for(std::size_t i = effective; i > start.value(); --i) {
+                if(text[i - 1] == needle) {
+                    result = static_cast<std::uint32_t>(i - 1);
+                    break;
+                }
+            }
+        }
+    }
+    invocation.set_result_u32(result);
+    return Result<void>::success();
+}
+
+namespace {
+
+// m*lib UTF8 decoder truth (lib/mlib/m-string.h m_str1ng_utf8_decode):
+// branchless state machine over internal state values 0/8/16/24/32, driven
+// by the count of leading one-bits of the input byte. The transition table
+// is a string literal whose NUL terminator is index 40 — reachable exactly
+// when state == ERROR(32) and the byte is 0xFF (type 8) — so the table is
+// reproduced with that terminator entry to stay bit-faithful.
+constexpr char utf8_state_tab[41] = {
+    '\000', '\040', '\010', '\020', '\030', '\040', '\040', '\040',
+    '\040', '\000', '\040', '\040', '\040', '\040', '\040', '\040',
+    '\040', '\010', '\040', '\040', '\040', '\040', '\040', '\040',
+    '\040', '\020', '\040', '\040', '\040', '\040', '\040', '\040',
+    '\040', '\040', '\040', '\040', '\040', '\040', '\040', '\040',
+    '\000'};
+
+constexpr std::uint32_t m_utf8_starting = 0;
+constexpr std::uint32_t m_utf8_error = 32;
+
+void utf8_decode_step(char c, std::uint32_t& state, std::uint32_t& unicode) {
+    const auto byte = static_cast<unsigned char>(c);
+    unsigned type = 0;
+    while(type < 8 && (byte & (0x80u >> type)) != 0) ++type;
+    const std::uint32_t mask1 = state != m_utf8_starting ? 0xffffffffu : 0u;
+    const std::uint32_t mask2 = 0xffu >> type;
+    unicode = ((unicode << 6) & mask1) | (static_cast<std::uint32_t>(byte) & mask2);
+    state = static_cast<std::uint32_t>(utf8_state_tab[state + type]) & 0xffu;
+}
+
+// FuriStringUTF8State is a plain C enum 0..4 (Starting/Decoding1/2/3/Error);
+// the firmware converts to the m*lib spacing at the wrapper boundary.
+std::uint32_t furi_state_to_m(std::uint32_t furi_state) {
+    switch(furi_state) {
+    case 0: return 0;
+    case 1: return 8;
+    case 2: return 16;
+    case 3: return 24;
+    default: return 32;
+    }
+}
+
+std::uint32_t m_state_to_furi(std::uint32_t m_state) {
+    switch(m_state) {
+    case 0: return 0;
+    case 8: return 1;
+    case 16: return 2;
+    case 24: return 3;
+    default: return 4;
+    }
+}
+
+} // namespace
+
+Result<void> FuriService::string_utf8_decode(ApiInvocation& invocation) {
+    // furi/core/string.h: void furi_string_utf8_decode(
+    //     char c, FuriStringUTF8State* state, FuriStringUnicodeValue* unicode)
+    // — state and unicode are in-out u32 words in guest memory.
+    auto ch = arg(invocation, 0);
+    auto state_ptr = arg(invocation, 1);
+    auto unicode_ptr = arg(invocation, 2);
+    if(!ch || !state_ptr || !unicode_ptr) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "utf8_decode args"));
+    }
+    auto state = invocation.memory().read_u32(GuestPtr{state_ptr.value()});
+    if(!state) return Result<void>::failure(state.error());
+    auto unicode = invocation.memory().read_u32(GuestPtr{unicode_ptr.value()});
+    if(!unicode) return Result<void>::failure(unicode.error());
+    std::uint32_t m_state = furi_state_to_m(state.value());
+    std::uint32_t u = unicode.value();
+    utf8_decode_step(static_cast<char>(ch.value() & 0xffu), m_state, u);
+    auto state_written = invocation.memory().write_u32(
+        GuestPtr{state_ptr.value()}, m_state_to_furi(m_state));
+    if(!state_written) return state_written;
+    auto unicode_written = invocation.memory().write_u32(GuestPtr{unicode_ptr.value()}, u);
+    if(!unicode_written) return unicode_written;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::string_utf8_length(ApiInvocation& invocation) {
+    // m_str1ng_utf8_length over the cstring: counts every byte after which
+    // the machine is back in STARTING, SIZE_MAX on decode error. Incomplete
+    // trailing sequences simply do not count — no error at end of string.
+    auto text = read_string_object(arg(invocation, 0).value(), invocation.memory());
+    if(!text) return Result<void>::failure(text.error());
+    std::uint32_t state = m_utf8_starting;
+    std::uint32_t unicode = 0;
+    std::uint32_t count = 0;
+    bool error = false;
+    for(char c : text.value()) {
+        if(c == '\0') break; // cstring semantics
+        utf8_decode_step(c, state, unicode);
+        if(state == m_utf8_error) {
+            error = true;
+            break;
+        }
+        if(state == m_utf8_starting) ++count;
+    }
+    invocation.set_result_u32(error ? 0xffffffffu : count);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::strint_to_uint64(ApiInvocation& invocation) {
+    // lib/toolbox/strint.c truth: StrintParseError strint_to_uint64(
+    //     const char* str, char** end, uint64_t* out, uint8_t base)
+    // unsigned monomorphization: a leading '-' is a sign error, the positive
+    // limit is UINT64_MAX. On any error end/out stay unaltered.
+    auto str_ptr = arg(invocation, 0);
+    auto end_ptr = arg(invocation, 1);
+    auto out_ptr = arg(invocation, 2);
+    auto base_arg = arg(invocation, 3);
+    if(!str_ptr || !end_ptr || !out_ptr || !base_arg) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "strint args"));
+    }
+    std::string input;
+    if(str_ptr.value() != 0) {
+        auto read = read_guest_cstring(invocation.memory(), GuestPtr{str_ptr.value()});
+        if(!read) return Result<void>::failure(read.error());
+        input = std::move(read.value());
+    }
+    const char* const data = input.c_str();
+    std::size_t pos = 0;
+    // skip whitespace: '\t'..'\r' or ' '
+    while(pos < input.size() &&
+          ((data[pos] >= '\t' && data[pos] <= '\r') || data[pos] == ' ')) {
+        ++pos;
+    }
+    // read sign
+    bool negative = false;
+    if(pos < input.size() && (data[pos] == '+' || data[pos] == '-')) {
+        negative = data[pos] == '-';
+        ++pos;
+    }
+    constexpr std::uint32_t error_sign = 1;
+    constexpr std::uint32_t error_absent = 2;
+    constexpr std::uint32_t error_overflow = 3;
+    auto finish = [&](std::uint32_t code) {
+        invocation.set_result_u32(code);
+        return Result<void>::success();
+    };
+    if(pos < input.size() && (data[pos] == '+' || data[pos] == '-')) return finish(error_sign);
+    if(negative) return finish(error_sign); // max_abs_negative == 0 for uint64
+
+    // infer base: prefixes are consumed even when an explicit base overrides
+    // the inferred one (firmware quirk, strncasecmp for the x/b letter).
+    std::uint32_t inferred_base = 0;
+    if(input.size() - pos >= 2 && data[pos] == '0' &&
+       (data[pos + 1] == 'x' || data[pos + 1] == 'X')) {
+        inferred_base = 16;
+        pos += 2;
+    } else if(input.size() - pos >= 2 && data[pos] == '0' &&
+              (data[pos + 1] == 'b' || data[pos + 1] == 'B')) {
+        inferred_base = 2;
+        pos += 2;
+    } else if(pos < input.size() && data[pos] == '0') {
+        inferred_base = 8;
+        ++pos;
+    } else {
+        inferred_base = 10;
+    }
+    std::uint64_t base = base_arg.value() & 0xffu;
+    if(base == 0) base = inferred_base;
+
+    // read digits against the UINT64_MAX limit
+    const std::uint64_t limit = 0xffffffffffffffffull;
+    std::uint64_t result = 0;
+    std::size_t read_total = 0;
+    bool overflow = false;
+    {
+        const std::uint64_t mul_limit = limit / base;
+        while(pos < input.size()) {
+            const char digit = data[pos];
+            int digit_value;
+            if(digit >= '0' && digit <= '9') {
+                digit_value = digit - '0';
+            } else if(digit >= 'A' && digit <= 'Z') {
+                digit_value = digit - 'A' + 10;
+            } else if(digit >= 'a' && digit <= 'z') {
+                digit_value = digit - 'a' + 10;
+            } else {
+                break;
+            }
+            if(static_cast<std::uint64_t>(digit_value) >= base) break;
+            if(result > mul_limit) {
+                overflow = true;
+                break;
+            }
+            result *= base;
+            if(result > limit - static_cast<std::uint64_t>(digit_value)) {
+                overflow = true;
+                break;
+            }
+            result += static_cast<std::uint64_t>(digit_value);
+            ++read_total;
+            ++pos;
+        }
+    }
+    if(overflow) return finish(error_overflow);
+    if(read_total == 0) {
+        if(inferred_base == 8) {
+            result = 0; // the input was just a single zero
+        } else {
+            return finish(error_absent);
+        }
+    }
+    if(out_ptr.value() != 0) {
+        const std::array<std::byte, 8> bytes{
+            static_cast<std::byte>(result & 0xffu),
+            static_cast<std::byte>((result >> 8u) & 0xffu),
+            static_cast<std::byte>((result >> 16u) & 0xffu),
+            static_cast<std::byte>((result >> 24u) & 0xffu),
+            static_cast<std::byte>((result >> 32u) & 0xffu),
+            static_cast<std::byte>((result >> 40u) & 0xffu),
+            static_cast<std::byte>((result >> 48u) & 0xffu),
+            static_cast<std::byte>((result >> 56u) & 0xffu)};
+        auto written = invocation.memory().write(
+            GuestPtr{out_ptr.value()}, std::span<const std::byte>(bytes.data(), bytes.size()));
+        if(!written) return written;
+    }
+    if(end_ptr.value() != 0) {
+        auto written = invocation.memory().write_u32(
+            GuestPtr{end_ptr.value()}, str_ptr.value() + static_cast<std::uint32_t>(pos));
+        if(!written) return written;
+    }
+    return finish(0);
 }
 
 } // namespace narval

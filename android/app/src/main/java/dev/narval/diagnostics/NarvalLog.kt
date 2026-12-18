@@ -21,7 +21,11 @@ object NarvalLog {
 
     private var logFile: File? = null
     private var writer: ExecutorService? = null
-    private val stamp = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
+    // SimpleDateFormat is not thread-safe and write() runs on arbitrary
+    // caller threads (UI, io coroutines, nfc binder callbacks).
+    private val stamp = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue() = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
+    }
 
     @Volatile
     private var ready = false
@@ -63,7 +67,7 @@ object NarvalLog {
 
     private fun write(level: Int, tag: String, message: String, error: Throwable?) {
         val line = buildString {
-            append(stamp.format(Date()))
+            append(stamp.get()!!.format(Date()))
             append(' ')
             append(
                 when (level) {

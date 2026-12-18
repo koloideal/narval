@@ -342,6 +342,38 @@ Result<void> FuriService::datetime_to_timestamp(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+Result<void> FuriService::datetime_is_leap_year(ApiInvocation& invocation) {
+    // lib/datetime/datetime.c: bool datetime_is_leap_year(uint16_t year) —
+    // the year is the one and only argument.
+    auto year = arg(invocation, 0);
+    if(!year) return Result<void>::failure(year.error());
+    const std::uint32_t y = year.value();
+    const bool leap = ((y % 4 == 0) && (y % 100 != 0)) || (y % 400 == 0);
+    invocation.set_result_u32(leap ? 1u : 0u);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::datetime_get_days_per_month(ApiInvocation& invocation) {
+    // lib/datetime/datetime.h truth: uint8_t datetime_get_days_per_month(
+    // bool leap_year, uint8_t month) — the leap flag is the FIRST argument,
+    // month (1-based) second. The firmware indexes its table unchecked;
+    // out-of-range months would read adjacent memory on hardware, so 0 is
+    // the safe neutral answer here.
+    static constexpr std::uint8_t days_per_month[2][12] = {
+        {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31},
+        {31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}};
+    auto leap_year = arg(invocation, 0);
+    auto month = arg(invocation, 1);
+    if(!leap_year) return Result<void>::failure(leap_year.error());
+    if(!month) return Result<void>::failure(month.error());
+    std::uint32_t days = 0;
+    if(month.value() >= 1 && month.value() <= 12) {
+        days = days_per_month[leap_year.value() != 0 ? 1 : 0][month.value() - 1];
+    }
+    invocation.set_result_u32(days);
+    return Result<void>::success();
+}
+
 Result<void> FuriService::datetime_timestamp_to_datetime(ApiInvocation& invocation) {
     auto ts = arg(invocation, 0);
     auto ptr = arg(invocation, 1);

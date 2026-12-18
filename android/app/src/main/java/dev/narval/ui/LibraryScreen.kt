@@ -393,7 +393,9 @@ private fun CatalogTab(
     var statusLine by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<CatalogApp?>(null) }
-    var installedEntries by remember { mutableStateOf(library.list()) }
+    // library.list() walks and ELF-parses every installed fap — far too
+    // heavy for first composition on the main thread.
+    var installedEntries by remember { mutableStateOf(listOf<dev.narval.library.FapEntry>()) }
     var refreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -476,14 +478,22 @@ private fun CatalogTab(
 
     fun uninstall(app: CatalogApp) {
         val entry = installedEntryOf(installedEntries, app) ?: return
-        library.delete(entry)
-        dev.narval.diagnostics.NarvalLog.i("catalog", "removed: ${entry.displayName}")
-        installedEntries = library.list()
-        statusLine = "removed: ${entry.displayName}"
-        onInstalled()
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            library.delete(entry)
+            dev.narval.diagnostics.NarvalLog.i("catalog", "removed: ${entry.displayName}")
+            val refreshed = library.list()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                installedEntries = refreshed
+                statusLine = "removed: ${entry.displayName}"
+                onInstalled()
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
+        installedEntries = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            library.list()
+        }
         if (apps == null) refresh(force = false)
     }
 

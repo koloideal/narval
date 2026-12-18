@@ -392,6 +392,7 @@ private:
     Result<void> view_port_draw_callback_set(ApiInvocation& invocation);
     Result<void> view_port_input_callback_set(ApiInvocation& invocation);
     Result<void> view_port_enabled_set(ApiInvocation& invocation);
+    Result<void> view_port_is_enabled(ApiInvocation& invocation);
     Result<void> view_port_update(ApiInvocation& invocation);
     Result<void> gui_add_view_port(ApiInvocation& invocation);
     Result<void> gui_remove_view_port(ApiInvocation& invocation);

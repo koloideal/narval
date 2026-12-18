@@ -82,6 +82,7 @@ fun CatalogDetailScreen(
 
     var detail by remember(app.uid) { mutableStateOf<CatalogDetail?>(null) }
     var failed by remember(app.uid) { mutableStateOf(false) }
+    var online by remember(app.uid) { mutableStateOf(true) }
     var shots by remember(app.uid) { mutableStateOf<List<ImageBitmap>>(emptyList()) }
     var icon by remember(app.uid) { mutableStateOf<ImageBitmap?>(null) }
 
@@ -95,6 +96,7 @@ fun CatalogDetailScreen(
             }
             return@LaunchedEffect
         }
+        online = dev.narval.library.NetworkStatus.isOnline(context)
         val loaded = CatalogClient.fetchDetail(app)
         if (loaded == null) {
             failed = true
@@ -273,10 +275,7 @@ fun CatalogDetailScreen(
                     Text("loading details…", color = FlipperGray, fontFamily = PixelFont, fontSize = 9.sp)
                 }
                 detail == null && failed -> Text(
-                    text = if (dev.narval.library.NetworkStatus.isOnline(
-                            androidx.compose.ui.platform.LocalContext.current,
-                        )
-                    ) {
+                    text = if (online) {
                         "details unavailable"
                     } else {
                         "no internet connection"
