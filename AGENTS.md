@@ -90,8 +90,8 @@ Runtime orchestration
        |                     bt, infrared, subghz, lfrfid, peripheral hal,
        |                     input hardware. Корень services/ — только
        |                     framework: firmware_service, service_registry.
-       |                     Сплиты механические depth-aware (tools/depth_split.py
-       |                     + split_driver.py): класс один, поведение идентично,
+       |                     Сплиты механические depth-aware (column-zero границы
+       |                     + баланс скобок): класс один, поведение идентично,
        |                     набор функций сверяется до/после (333/333 gui,
        |                     190/190 furi, 144/144 widgets, 116/116 nfc,
        |                     106/106 storage).
