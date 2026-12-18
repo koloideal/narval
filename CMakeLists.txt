@@ -131,6 +131,7 @@ if(BUILD_TESTING)
         tests/test_nfc_txrx.cpp
         tests/test_guest_printf.cpp
         tests/test_gui_widgets.cpp
+        tests/test_input_press_model.cpp
         tests/test_scheduler.cpp
         tests/test_unicorn_cpu_engine.cpp
         tests/test_host_sync_invoker.cpp
