@@ -2,6 +2,7 @@
 #include <narval/services/furi_service.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -22,6 +23,18 @@ constexpr std::uint32_t iso3a_struct_size = 16; // 14 used, aligned allocation
 template<typename T>
 std::shared_ptr<T> object_from(HandleTable& handles, ApiInvocation& invocation) {
     return handles.get<T>(invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0);
+}
+
+// Rx frames are filled host-side without going through the bit_buffer API,
+// so the bit/parity bookkeeping the crypto1 surface depends on must be
+// maintained here. Parity bits of card responses are not exposed by the
+// android transceive channel (the nfc controller validates and strips them
+// in hardware) — the honest mirror is zeros; nested-auth parity collection
+// is the one consumer that can observe this gap.
+void fill_rx_bit_buffer(FuriService::BitBufferObject& rx, std::vector<std::uint8_t> content) {
+    rx.bytes = std::move(content);
+    rx.parity.assign(rx.bytes.size(), 0);
+    rx.size_bits = rx.bytes.size() * 8;
 }
 
 } // namespace
@@ -137,6 +150,38 @@ Result<void> NfcService::register_handlers(ApiDispatcher& dispatcher) {
         {"nfc_device_load", &NfcService::device_load},
         {"nfc_device_save", &NfcService::device_save_impl},
         {"nfc_device_get_protocol_name", &NfcService::device_get_protocol_name},
+        // crypto1 — pure cipher math, bit-exact port of
+        // lib/nfc/helpers/crypto1.c. Auth frames built here forward to real
+        // cards through the live transceive bridge.
+        {"crypto1_alloc", &NfcService::crypto1_alloc},
+        {"crypto1_free", &NfcService::crypto1_free},
+        {"crypto1_reset", &NfcService::crypto1_reset},
+        {"crypto1_init", &NfcService::crypto1_init},
+        {"crypto1_bit", &NfcService::crypto1_bit},
+        {"crypto1_byte", &NfcService::crypto1_byte},
+        {"crypto1_word", &NfcService::crypto1_word},
+        {"crypto1_prng_successor", &NfcService::crypto1_prng_successor},
+        {"crypto1_is_weak_prng_nonce", &NfcService::crypto1_is_weak_prng_nonce},
+        {"crypto1_lfsr_rollback_word", &NfcService::crypto1_lfsr_rollback_word},
+        {"crypto1_nonce_matches_encrypted_parity_bits", &NfcService::crypto1_nonce_matches_encrypted_parity_bits},
+        {"crypto1_decrypt_nt_enc", &NfcService::crypto1_decrypt_nt_enc},
+        {"crypto1_decrypt", &NfcService::crypto1_decrypt},
+        {"crypto1_encrypt", &NfcService::crypto1_encrypt},
+        {"crypto1_encrypt_reader_nonce", &NfcService::crypto1_encrypt_reader_nonce},
+        // Pure-math helpers the guest poller chain imports directly —
+        // crc_append runs immediately before crypto1_encrypt in the nested
+        // auth flow, so these are load-bearing for the whole path.
+        {"nfc_util_even_parity8", &NfcService::nfc_util_even_parity8},
+        {"nfc_util_even_parity32", &NfcService::nfc_util_even_parity32},
+        {"nfc_util_odd_parity8", &NfcService::nfc_util_odd_parity8},
+        {"nfc_util_odd_parity", &NfcService::nfc_util_odd_parity},
+        {"iso14443_crc_append", &NfcService::iso14443_crc_append},
+        {"iso14443_crc_check", &NfcService::iso14443_crc_check},
+        {"iso14443_crc_trim", &NfcService::iso14443_crc_trim},
+        {"bit_lib_bytes_to_num_be", &NfcService::bit_lib_bytes_to_num_be},
+        {"bit_lib_bytes_to_num_le", &NfcService::bit_lib_bytes_to_num_le},
+        {"bit_lib_num_to_bytes_be", &NfcService::bit_lib_num_to_bytes_be},
+        {"bit_lib_num_to_bytes_le", &NfcService::bit_lib_num_to_bytes_le},
     };
     for(const auto& [name, method] : handlers) {
         auto registered = dispatcher.register_handler(name, [this, method](ApiInvocation& invocation) {
@@ -468,7 +513,7 @@ Result<void> NfcService::iso4a_send_block(ApiInvocation& invocation) {
         invocation.set_result_u32(error_timeout);
         return Result<void>::success();
     }
-    rx->bytes = live;
+    fill_rx_bit_buffer(*rx, live);
     if(trace_nfc) {
         std::fprintf(stderr, "[nfc] send_block txlen=%zu -> rxlen=%zu (live)\n", tx->bytes.size(), live.size());
     }
@@ -1795,12 +1840,12 @@ Result<void> NfcService::iso3a_poller_txrx(ApiInvocation& invocation) {
             invocation.set_result_u32(iso3a_error_timeout);
             return Result<void>::success();
         }
-        rx->bytes = live;
         if(raw_entry) {
             const std::uint16_t crc = crc16_iso14443a(live.data(), live.size());
-            rx->bytes.push_back(static_cast<std::uint8_t>(crc & 0xffu));
-            rx->bytes.push_back(static_cast<std::uint8_t>((crc >> 8u) & 0xffu));
+            live.push_back(static_cast<std::uint8_t>(crc & 0xffu));
+            live.push_back(static_cast<std::uint8_t>((crc >> 8u) & 0xffu));
         }
+        fill_rx_bit_buffer(*rx, live);
         if(trace_nfc) {
             std::fprintf(stderr, "[nfc] txrx cmd=%02x txlen=%zu -> rxlen=%zu (live)\n", command, tx->bytes.size(), rx->bytes.size());
         }
@@ -1849,18 +1894,681 @@ Result<void> NfcService::iso3a_poller_txrx(ApiInvocation& invocation) {
         invocation.set_result_u32(iso3a_error_timeout);
         return Result<void>::success();
     }
-    rx->bytes = response;
     if(raw_entry) {
         const std::uint16_t crc = crc16_iso14443a(response.data(), response.size());
-        rx->bytes.push_back(static_cast<std::uint8_t>(crc & 0xffu));
-        rx->bytes.push_back(static_cast<std::uint8_t>((crc >> 8u) & 0xffu));
+        response.push_back(static_cast<std::uint8_t>(crc & 0xffu));
+        response.push_back(static_cast<std::uint8_t>((crc >> 8u) & 0xffu));
     }
+    fill_rx_bit_buffer(*rx, response);
     if(trace_nfc) {
         std::fprintf(
             stderr, "[nfc] txrx cmd=%02x txlen=%zu -> rxlen=%zu (%s)\n",
             command, tx->bytes.size(), rx->bytes.size(), raw_entry ? "raw+crc" : "standard");
     }
     invocation.set_result_u32(iso3a_error_none);
+    return Result<void>::success();
+}
+
+// ============================================================================
+// crypto1 — bit-exact host-side port of lib/nfc/helpers/crypto1.c.
+//
+// Provenance: the algorithm comes from proxmark3 (as the firmware source
+// states) through the flipper firmware transliteration; this port copies the
+// firmware code bit for bit with zero algorithmic changes. Helper math
+// (FURI_BIT, even/odd parity, bytes_to_num_be) is ported from
+// lib/nfc/helpers/nfc_util.c and lib/bit_lib/bit_lib.c.
+//
+// ABI notes, verified against ground truth before implementation:
+// - crypto1_init(crypto, key): AAPCS passes 64-bit arguments in even/odd
+//   register pairs, so with the object pointer in r0 the key CANNOT land in
+//   r1:r2 (odd start) — it arrives in r2:r3 with r1 unused. Verified two
+//   ways: the compiled crypto1_init inside nfc_magic.fap reads r2/r3 as the
+//   64-bit value and never reads r1 as input, and a clang cortex-m4/hardfp
+//   compile of the same signature emits `strd r2, r3, [r0]`. Exactly the
+//   silent arg-order trap class of invariant 4.1.11.
+// - crypto1_decrypt_nt_enc(cuid, nt_enc, key-by-value): MfClassicKey is a
+//   6-byte composite. AAPCS passes small composites as consecutive
+//   word-aligned little-endian container chunks — bytes 0..3 in r2, bytes
+//   4..5 in the low half of r3 (verified by clang disassembly: data[0] read
+//   from r2&0xff, data[4] from r3&0xff, data[5] from (r3>>8)&0xff).
+// - crypto1_encrypt_reader_nonce: r0=crypto, r2:r3=key (r1 unused), then
+//   cuid/nt/nr/out/is_nested all stack-passed contiguously at [sp+0..16],
+//   which the arg32 helper reaches at indices 4..8. Verified against the
+//   compiled function in nfc_magic.fap: ldr offsets sp+0x30/0x34/0x38/0x3c/
+//   0x40 after a 0x30-byte push map exactly to that order.
+// ============================================================================
+
+namespace {
+
+constexpr std::uint32_t crypto1_lf_poly_odd = 0x29CE5C;
+constexpr std::uint32_t crypto1_lf_poly_even = 0x870804;
+
+// FURI_BIT(x, n) — single-bit extraction.
+inline std::uint32_t furi_bit(std::uint64_t x, std::uint32_t n) {
+    return static_cast<std::uint32_t>((x >> n) & 1u);
+}
+
+// BEBIT(x, n) = FURI_BIT(x, n ^ 24) — big-endian bit order for word stepping.
+inline std::uint32_t crypto1_bebit(std::uint32_t x, std::uint32_t n) {
+    return furi_bit(x, n ^ 24u);
+}
+
+// nfc_util_even_parity8/32: firmware even_parity32 is literally
+// __builtin_parity — XOR of all bits. even_parity8 is the inverted odd
+// table, which algebraically is the same XOR fold over 8 bits.
+inline std::uint8_t crypto1_even_parity8(std::uint8_t data) {
+    return static_cast<std::uint8_t>(std::popcount(static_cast<unsigned int>(data)) & 1);
+}
+
+inline std::uint8_t crypto1_even_parity32(std::uint32_t data) {
+    return static_cast<std::uint8_t>(std::popcount(data) & 1);
+}
+
+inline std::uint8_t crypto1_odd_parity8(std::uint8_t data) {
+    return static_cast<std::uint8_t>(1u - crypto1_even_parity8(data));
+}
+
+// bit_lib_bytes_to_num_be: big-endian accumulate.
+inline std::uint64_t crypto1_bytes_to_num_be(const std::uint8_t* src, std::size_t len) {
+    std::uint64_t result = 0;
+    while(len--) {
+        result = (result << 8u) | *src;
+        src++;
+    }
+    return result;
+}
+
+inline std::uint32_t crypto1_swapendian(std::uint32_t x) {
+    x = ((x >> 8u) & 0xff00ffu) | ((x & 0xff00ffu) << 8u);
+    return (x >> 16u) | (x << 16u);
+}
+
+inline std::uint32_t crypto1_filter(std::uint32_t in) {
+    std::uint32_t out = 0;
+    out = (0xf22c0u >> (in & 0xfu)) & 16u;
+    out |= (0x6c9c0u >> ((in >> 4u) & 0xfu)) & 8u;
+    out |= (0x3c8b0u >> ((in >> 8u) & 0xfu)) & 4u;
+    out |= (0x1e458u >> ((in >> 12u) & 0xfu)) & 2u;
+    out |= (0x0d938u >> ((in >> 16u) & 0xfu)) & 1u;
+    return furi_bit(0xEC57E80A, out);
+}
+
+// Shared stepping primitives, operating directly on the state object so the
+// exported handlers and the composite operations stay in lockstep — exactly
+// like the firmware functions calling each other.
+inline void crypto1_state_reset(NfcService::Crypto1Object& crypto) {
+    crypto.odd = 0;
+    crypto.even = 0;
+}
+
+inline void crypto1_state_init(NfcService::Crypto1Object& crypto, std::uint64_t key) {
+    crypto.odd = 0;
+    crypto.even = 0;
+    for(int i = 47; i > 0; i -= 2) {
+        crypto.odd = (crypto.odd << 1u) | furi_bit(key, static_cast<std::uint32_t>((i - 1) ^ 7));
+        crypto.even = (crypto.even << 1u) | furi_bit(key, static_cast<std::uint32_t>(i ^ 7));
+    }
+}
+
+inline std::uint8_t crypto1_state_bit(NfcService::Crypto1Object& crypto, std::uint8_t in, bool is_encrypted) {
+    const std::uint8_t out = static_cast<std::uint8_t>(crypto1_filter(crypto.odd));
+    std::uint32_t feed = out & (is_encrypted ? 1u : 0u);
+    feed ^= in != 0 ? 1u : 0u;
+    feed ^= crypto1_lf_poly_odd & crypto.odd;
+    feed ^= crypto1_lf_poly_even & crypto.even;
+    crypto.even = (crypto.even << 1u) | crypto1_even_parity32(feed);
+    // FURI_SWAP(odd, even).
+    std::swap(crypto.odd, crypto.even);
+    return out;
+}
+
+inline std::uint8_t crypto1_state_byte(NfcService::Crypto1Object& crypto, std::uint8_t in, bool is_encrypted) {
+    std::uint8_t out = 0;
+    for(std::uint32_t i = 0; i < 8; ++i) {
+        out = static_cast<std::uint8_t>(
+            out | (crypto1_state_bit(crypto, static_cast<std::uint8_t>(furi_bit(in, i)), is_encrypted) << i));
+    }
+    return out;
+}
+
+inline std::uint32_t crypto1_state_word(NfcService::Crypto1Object& crypto, std::uint32_t in, bool is_encrypted) {
+    std::uint32_t out = 0;
+    for(std::uint32_t i = 0; i < 32; ++i) {
+        out |= static_cast<std::uint32_t>(
+                   crypto1_state_bit(crypto, static_cast<std::uint8_t>(crypto1_bebit(in, i)), is_encrypted))
+               << (24u ^ i);
+    }
+    return out;
+}
+
+inline std::uint8_t crypto1_lfsr_rollback_bit(NfcService::Crypto1Object& crypto, std::uint32_t in, bool fb) {
+    crypto.odd &= 0xffffffu;
+    const std::uint32_t t = crypto.odd;
+    crypto.odd = crypto.even;
+    crypto.even = t;
+
+    std::uint32_t out = crypto.even & 1u;
+    crypto.even >>= 1u;
+    out ^= crypto1_lf_poly_even & crypto.even;
+    out ^= crypto1_lf_poly_odd & crypto.odd;
+    out ^= in != 0 ? 1u : 0u;
+    const std::uint8_t ret = static_cast<std::uint8_t>(crypto1_filter(crypto.odd));
+    out ^= ret & (fb ? 1u : 0u);
+
+    crypto.even |= static_cast<std::uint32_t>(crypto1_even_parity32(out)) << 23u;
+    return ret;
+}
+
+inline std::uint32_t crypto1_state_rollback_word(NfcService::Crypto1Object& crypto, std::uint32_t in, bool fb) {
+    std::uint32_t ret = 0;
+    for(int i = 31; i >= 0; --i) {
+        ret |= static_cast<std::uint32_t>(
+                   crypto1_lfsr_rollback_bit(crypto, crypto1_bebit(in, static_cast<std::uint32_t>(i)), fb))
+               << (24u ^ static_cast<std::uint32_t>(i));
+    }
+    return ret;
+}
+
+} // namespace
+
+Result<void> NfcService::crypto1_alloc(ApiInvocation& invocation) {
+    invocation.set_result_u32(handles_->insert(std::make_shared<Crypto1Object>()));
+    return Result<void>::success();
+}
+
+Result<void> NfcService::crypto1_free(ApiInvocation& invocation) {
+    handles_->remove(invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0);
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::crypto1_reset(ApiInvocation& invocation) {
+    auto crypto = object_from<Crypto1Object>(*handles_, invocation);
+    if(crypto) crypto1_state_reset(*crypto);
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::crypto1_init(ApiInvocation& invocation) {
+    // ABI trap verified before implementation (see file header above): the
+    // u64 key arrives in r2:r3 — r1 is unused padding from the even-pair
+    // alignment rule, NOT the low key word.
+    auto crypto = object_from<Crypto1Object>(*handles_, invocation);
+    if(crypto) {
+        const std::uint32_t lo = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+        const std::uint32_t hi = invocation.arg32(3).has_value() ? invocation.arg32(3).value() : 0;
+        const std::uint64_t key = static_cast<std::uint64_t>(lo) | (static_cast<std::uint64_t>(hi) << 32u);
+        crypto1_state_init(*crypto, key);
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::crypto1_bit(ApiInvocation& invocation) {
+    auto crypto = object_from<Crypto1Object>(*handles_, invocation);
+    const std::uint32_t in = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    const std::uint32_t is_encrypted = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+    invocation.set_result_u32(
+        crypto ? crypto1_state_bit(*crypto, static_cast<std::uint8_t>(in), is_encrypted != 0) : 0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::crypto1_byte(ApiInvocation& invocation) {
+    auto crypto = object_from<Crypto1Object>(*handles_, invocation);
+    const std::uint32_t in = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    const std::uint32_t is_encrypted = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+    invocation.set_result_u32(
+        crypto ? crypto1_state_byte(*crypto, static_cast<std::uint8_t>(in), is_encrypted != 0) : 0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::crypto1_word(ApiInvocation& invocation) {
+    auto crypto = object_from<Crypto1Object>(*handles_, invocation);
+    const std::uint32_t in = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    const std::uint32_t is_encrypted = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+    invocation.set_result_u32(crypto ? crypto1_state_word(*crypto, in, is_encrypted != 0) : 0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::crypto1_prng_successor(ApiInvocation& invocation) {
+    std::uint32_t x = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    std::uint32_t n = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    x = crypto1_swapendian(x);
+    while(n--) {
+        x = (x >> 1u) | (((x >> 16u) ^ (x >> 18u) ^ (x >> 19u) ^ (x >> 21u)) << 31u);
+    }
+    invocation.set_result_u32(crypto1_swapendian(x));
+    return Result<void>::success();
+}
+
+Result<void> NfcService::crypto1_is_weak_prng_nonce(ApiInvocation& invocation) {
+    const std::uint32_t nonce = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    bool weak = false;
+    if(nonce != 0) {
+        std::uint16_t x = static_cast<std::uint16_t>(nonce >> 16u);
+        x = static_cast<std::uint16_t>(((x & 0xffu) << 8u) | (x >> 8u));
+        for(int i = 0; i < 16; ++i) {
+            x = static_cast<std::uint16_t>(
+                (x >> 1u) | static_cast<std::uint16_t>((x ^ (x >> 2u) ^ (x >> 3u) ^ (x >> 5u)) << 15u));
+        }
+        x = static_cast<std::uint16_t>(((x & 0xffu) << 8u) | (x >> 8u));
+        weak = x == static_cast<std::uint16_t>(nonce & 0xffffu);
+    }
+    invocation.set_result_u32(weak ? 1u : 0u);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::crypto1_lfsr_rollback_word(ApiInvocation& invocation) {
+    auto crypto = object_from<Crypto1Object>(*handles_, invocation);
+    const std::uint32_t in = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    const std::uint32_t fb = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+    invocation.set_result_u32(crypto ? crypto1_state_rollback_word(*crypto, in, fb != 0) : 0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::crypto1_nonce_matches_encrypted_parity_bits(ApiInvocation& invocation) {
+    const std::uint32_t nt = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    const std::uint32_t ks = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    const std::uint32_t nt_par_enc = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+    const bool matches =
+        (crypto1_even_parity8(static_cast<std::uint8_t>((nt >> 24u) & 0xffu)) ==
+         static_cast<std::uint8_t>((((nt_par_enc >> 3u) & 1u) ^ furi_bit(ks, 16u)) & 1u)) &&
+        (crypto1_even_parity8(static_cast<std::uint8_t>((nt >> 16u) & 0xffu)) ==
+         static_cast<std::uint8_t>((((nt_par_enc >> 2u) & 1u) ^ furi_bit(ks, 8u)) & 1u)) &&
+        (crypto1_even_parity8(static_cast<std::uint8_t>((nt >> 8u) & 0xffu)) ==
+         static_cast<std::uint8_t>((((nt_par_enc >> 1u) & 1u) ^ furi_bit(ks, 0u)) & 1u));
+    invocation.set_result_u32(matches ? 1u : 0u);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::crypto1_decrypt_nt_enc(ApiInvocation& invocation) {
+    // MfClassicKey by value: 6-byte composite passed as packed little-endian
+    // words — bytes 0..3 in r2, bytes 4..5 in the low half of r3 (see the
+    // file-header ABI note; verified by clang disassembly).
+    const std::uint32_t cuid = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    const std::uint32_t nt_enc = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    const std::uint32_t word_lo = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+    const std::uint32_t word_hi = invocation.arg32(3).has_value() ? invocation.arg32(3).value() : 0;
+    std::uint8_t key_bytes[6];
+    key_bytes[0] = static_cast<std::uint8_t>(word_lo & 0xffu);
+    key_bytes[1] = static_cast<std::uint8_t>((word_lo >> 8u) & 0xffu);
+    key_bytes[2] = static_cast<std::uint8_t>((word_lo >> 16u) & 0xffu);
+    key_bytes[3] = static_cast<std::uint8_t>((word_lo >> 24u) & 0xffu);
+    key_bytes[4] = static_cast<std::uint8_t>(word_hi & 0xffu);
+    key_bytes[5] = static_cast<std::uint8_t>((word_hi >> 8u) & 0xffu);
+    const std::uint64_t key = crypto1_bytes_to_num_be(key_bytes, 6);
+
+    Crypto1Object temp;
+    crypto1_state_init(temp, key);
+    crypto1_state_word(temp, nt_enc ^ cuid, true);
+    const std::uint32_t decrypted = nt_enc ^ crypto1_state_rollback_word(temp, nt_enc ^ cuid, true);
+    invocation.set_result_u32(decrypted);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::crypto1_decrypt(ApiInvocation& invocation) {
+    // crypto1_decrypt(crypto, buff, out) — host-side BitBuffer objects carry
+    // bit-resolution sizes, so the firmware sub-byte path (exactly 4 bits,
+    // hardcoded in the firmware loop) is reachable for real.
+    auto crypto = object_from<Crypto1Object>(*handles_, invocation);
+    const std::uint32_t buff_handle = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    const std::uint32_t out_handle = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+    auto buff = handles_->get<FuriService::BitBufferObject>(buff_handle);
+    auto out = handles_->get<FuriService::BitBufferObject>(out_handle);
+    if(crypto && buff && out) {
+        const std::size_t bits = buff->size_bits;
+        out->size_bits = bits;
+        const std::size_t out_bytes = (bits + 7) / 8;
+        if(out_bytes <= out->capacity) {
+            out->bytes.resize(out_bytes, 0);
+            out->parity.assign(out_bytes, 0);
+            if(bits < 8) {
+                // Firmware hardcodes bits 0..3 here regardless of the exact
+                // sub-byte count — ported as-is.
+                std::uint8_t decrypted = 0;
+                const std::uint8_t encrypted_byte = buff->bytes.empty() ? 0 : buff->bytes[0];
+                for(std::uint32_t i = 0; i < 4; ++i) {
+                    decrypted = static_cast<std::uint8_t>(
+                        decrypted |
+                        ((crypto1_state_bit(*crypto, 0, false) ^ furi_bit(encrypted_byte, i)) << i));
+                }
+                if(!out->bytes.empty()) out->bytes[0] = decrypted;
+            } else {
+                for(std::size_t i = 0; i < bits / 8 && i < buff->bytes.size(); ++i) {
+                    out->bytes[i] = static_cast<std::uint8_t>(
+                        crypto1_state_byte(*crypto, 0, false) ^ buff->bytes[i]);
+                }
+            }
+        }
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::crypto1_encrypt(ApiInvocation& invocation) {
+    // crypto1_encrypt(crypto, keystream, buff, out) — keystream is a guest
+    // memory pointer (or null), read byte-wise as the loop consumes it.
+    auto crypto = object_from<Crypto1Object>(*handles_, invocation);
+    const std::uint32_t keystream_ptr = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    const std::uint32_t buff_handle = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+    const std::uint32_t out_handle = invocation.arg32(3).has_value() ? invocation.arg32(3).value() : 0;
+    auto buff = handles_->get<FuriService::BitBufferObject>(buff_handle);
+    auto out = handles_->get<FuriService::BitBufferObject>(out_handle);
+    if(crypto && buff && out) {
+        const std::size_t bits = buff->size_bits;
+        out->size_bits = bits;
+        const std::size_t out_bytes = (bits + 7) / 8;
+        if(out_bytes <= out->capacity) {
+            out->bytes.resize(out_bytes, 0);
+            out->parity.assign(out_bytes, 0);
+            if(bits < 8) {
+                std::uint8_t encrypted = 0;
+                const std::uint8_t plain_byte = buff->bytes.empty() ? 0 : buff->bytes[0];
+                for(std::size_t i = 0; i < bits; ++i) {
+                    encrypted = static_cast<std::uint8_t>(
+                        encrypted |
+                        ((crypto1_state_bit(*crypto, 0, false) ^ furi_bit(plain_byte, static_cast<std::uint32_t>(i))) << i));
+                }
+                if(!out->bytes.empty()) out->bytes[0] = encrypted;
+            } else {
+                for(std::size_t i = 0; i < bits / 8 && i < buff->bytes.size(); ++i) {
+                    std::uint8_t ks_byte = 0;
+                    if(keystream_ptr != 0) {
+                        auto ks = invocation.memory().read(GuestPtr{keystream_ptr + static_cast<std::uint32_t>(i)}, 1);
+                        if(ks) ks_byte = static_cast<std::uint8_t>(ks.value()[0]);
+                    }
+                    const std::uint8_t encrypted = static_cast<std::uint8_t>(
+                        crypto1_state_byte(*crypto, ks_byte, false) ^ buff->bytes[i]);
+                    const std::uint8_t parity_bit = static_cast<std::uint8_t>(
+                        (crypto1_filter(crypto->odd) ^ crypto1_odd_parity8(buff->bytes[i])) & 0x01u);
+                    out->bytes[i] = encrypted;
+                    out->parity[i] = parity_bit;
+                }
+            }
+        }
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::crypto1_encrypt_reader_nonce(ApiInvocation& invocation) {
+    // ABI (verified against the compiled firmware function, see file header):
+    // r0=crypto, r2:r3=key with r1 unused, then cuid/nt/nr/out/is_nested
+    // contiguously on the guest stack — arg32 indices 4..8.
+    auto crypto = object_from<Crypto1Object>(*handles_, invocation);
+    const std::uint32_t key_lo = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+    const std::uint32_t key_hi = invocation.arg32(3).has_value() ? invocation.arg32(3).value() : 0;
+    const std::uint64_t key = static_cast<std::uint64_t>(key_lo) | (static_cast<std::uint64_t>(key_hi) << 32u);
+    const std::uint32_t cuid = invocation.arg32(4).has_value() ? invocation.arg32(4).value() : 0;
+    const std::uint32_t nt_ptr = invocation.arg32(5).has_value() ? invocation.arg32(5).value() : 0;
+    const std::uint32_t nr_ptr = invocation.arg32(6).has_value() ? invocation.arg32(6).value() : 0;
+    const std::uint32_t out_handle = invocation.arg32(7).has_value() ? invocation.arg32(7).value() : 0;
+    const std::uint32_t is_nested = invocation.arg32(8).has_value() ? invocation.arg32(8).value() : 0;
+
+    auto out = handles_->get<FuriService::BitBufferObject>(out_handle);
+    if(!crypto || !out || nt_ptr == 0 || nr_ptr == 0 || out->capacity < 8) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto nt_raw = invocation.memory().read(GuestPtr{nt_ptr}, 4);
+    if(!nt_raw) return Result<void>::failure(nt_raw.error());
+    auto nr_raw = invocation.memory().read(GuestPtr{nr_ptr}, 4);
+    if(!nr_raw) return Result<void>::failure(nr_raw.error());
+
+    // bit_buffer_set_size_bytes(out, 8).
+    out->size_bits = 64;
+    out->bytes.resize(8, 0);
+    out->parity.assign(8, 0);
+
+    std::uint8_t nt_bytes[4] = {
+        static_cast<std::uint8_t>(nt_raw.value()[0]),
+        static_cast<std::uint8_t>(nt_raw.value()[1]),
+        static_cast<std::uint8_t>(nt_raw.value()[2]),
+        static_cast<std::uint8_t>(nt_raw.value()[3]),
+    };
+    std::uint8_t nr[4] = {
+        static_cast<std::uint8_t>(nr_raw.value()[0]),
+        static_cast<std::uint8_t>(nr_raw.value()[1]),
+        static_cast<std::uint8_t>(nr_raw.value()[2]),
+        static_cast<std::uint8_t>(nr_raw.value()[3]),
+    };
+    std::uint32_t nt_num = static_cast<std::uint32_t>(crypto1_bytes_to_num_be(nt_bytes, 4));
+
+    crypto1_state_init(*crypto, key);
+    if(is_nested != 0) {
+        nt_num = crypto1_state_word(*crypto, nt_num ^ cuid, true) ^ nt_num;
+    } else {
+        crypto1_state_word(*crypto, nt_num ^ cuid, false);
+    }
+
+    for(std::size_t i = 0; i < 4; ++i) {
+        const std::uint8_t byte = static_cast<std::uint8_t>(crypto1_state_byte(*crypto, nr[i], false) ^ nr[i]);
+        const std::uint8_t parity_bit = static_cast<std::uint8_t>(
+            (crypto1_filter(crypto->odd) ^ crypto1_odd_parity8(nr[i])) & 0x01u);
+        out->bytes[i] = byte;
+        out->parity[i] = parity_bit;
+        // The firmware writes the encrypted byte back into nr in place.
+        nr[i] = byte;
+    }
+
+    // crypto1_prng_successor inline expansion, exactly the exported math.
+    auto prng_successor = [](std::uint32_t x, std::uint32_t n) {
+        x = crypto1_swapendian(x);
+        while(n--) {
+            x = (x >> 1u) | (((x >> 16u) ^ (x >> 18u) ^ (x >> 19u) ^ (x >> 21u)) << 31u);
+        }
+        return crypto1_swapendian(x);
+    };
+    nt_num = prng_successor(nt_num, 32);
+    for(std::size_t i = 4; i < 8; ++i) {
+        nt_num = prng_successor(nt_num, 8);
+        const std::uint8_t byte = static_cast<std::uint8_t>(
+            crypto1_state_byte(*crypto, 0, false) ^ static_cast<std::uint8_t>(nt_num));
+        const std::uint8_t parity_bit = static_cast<std::uint8_t>(
+            (crypto1_filter(crypto->odd) ^ crypto1_odd_parity8(static_cast<std::uint8_t>(nt_num))) & 0x01u);
+        out->bytes[i] = byte;
+        out->parity[i] = parity_bit;
+    }
+
+    // nr writeback: the firmware mutates the caller's array in place.
+    std::vector<std::byte> nr_write(4);
+    for(std::size_t i = 0; i < 4; ++i) nr_write[i] = static_cast<std::byte>(nr[i]);
+    (void)invocation.memory().write(GuestPtr{nr_ptr}, nr_write);
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+// ============================================================================
+// Pure-math helper exports on the auth path — nfc_util parity, iso14443 crc,
+// bit_lib conversion. Bit-exact ports of lib/nfc/helpers/nfc_util.c,
+// lib/nfc/helpers/iso14443_crc.c and lib/bit_lib/bit_lib.c.
+// ============================================================================
+
+Result<void> NfcService::nfc_util_even_parity8(ApiInvocation& invocation) {
+    const std::uint32_t data = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    invocation.set_result_u32(crypto1_even_parity8(static_cast<std::uint8_t>(data)));
+    return Result<void>::success();
+}
+
+Result<void> NfcService::nfc_util_even_parity32(ApiInvocation& invocation) {
+    const std::uint32_t data = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    invocation.set_result_u32(crypto1_even_parity32(data));
+    return Result<void>::success();
+}
+
+Result<void> NfcService::nfc_util_odd_parity8(ApiInvocation& invocation) {
+    const std::uint32_t data = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    invocation.set_result_u32(crypto1_odd_parity8(static_cast<std::uint8_t>(data)));
+    return Result<void>::success();
+}
+
+Result<void> NfcService::nfc_util_odd_parity(ApiInvocation& invocation) {
+    // nfc_util_odd_parity(src, dst, len): packs per-byte odd parity MSB-first
+    // into dst — bit (7 - position) of each output byte, partial tail
+    // zero-padded, exactly the firmware loop.
+    const std::uint32_t src = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    const std::uint32_t dst = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    const std::uint32_t len = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+    if(src == 0 || dst == 0 || len == 0 || len > 64) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto raw = invocation.memory().read(GuestPtr{src}, len);
+    if(!raw) return Result<void>::failure(raw.error());
+    std::vector<std::byte> out((len + 7) / 8, std::byte{0});
+    std::uint8_t parity = 0;
+    std::uint32_t bit = 0;
+    std::size_t out_index = 0;
+    for(std::size_t i = 0; i < len; ++i) {
+        parity = static_cast<std::uint8_t>(
+            parity | (crypto1_odd_parity8(static_cast<std::uint8_t>(raw.value()[i])) << (7u - bit)));
+        bit++;
+        if(bit == 8) {
+            out[out_index++] = static_cast<std::byte>(parity);
+            parity = 0;
+            bit = 0;
+        }
+    }
+    if(bit) out[out_index] = static_cast<std::byte>(parity);
+    (void)invocation.memory().write(GuestPtr{dst}, out);
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+namespace {
+
+// iso14443_crc_calculate — bit-exact port including the type-A/B init and
+// the inversion-on-B return rule.
+inline std::uint16_t iso14443_crc_calculate_host(bool type_b, const std::uint8_t* data, std::size_t data_size) {
+    std::uint16_t crc = type_b ? 0xffffu : 0x6363u;
+    for(std::size_t i = 0; i < data_size; ++i) {
+        std::uint8_t byte = data[i];
+        byte = static_cast<std::uint8_t>(byte ^ static_cast<std::uint8_t>(crc & 0xffu));
+        byte = static_cast<std::uint8_t>(byte ^ static_cast<std::uint8_t>(byte << 4u));
+        crc = static_cast<std::uint16_t>(
+            (crc >> 8u) ^ (static_cast<std::uint16_t>(byte) << 8u) ^
+            (static_cast<std::uint16_t>(byte) << 3u) ^ (byte >> 4u));
+    }
+    return type_b ? static_cast<std::uint16_t>(~crc) : crc;
+}
+
+} // namespace
+
+Result<void> NfcService::iso14443_crc_append(ApiInvocation& invocation) {
+    const std::uint32_t type = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    const std::uint32_t handle = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    auto buffer = handles_->get<FuriService::BitBufferObject>(handle);
+    if(buffer && buffer->bytes.size() + 2 <= buffer->capacity) {
+        const std::uint16_t crc = iso14443_crc_calculate_host(type == 1, buffer->bytes.data(), buffer->bytes.size());
+        // crc appended in little-endian memory order — the firmware passes
+        // the uint16's own address to append_bytes on a little-endian core.
+        buffer->bytes.push_back(static_cast<std::uint8_t>(crc & 0xffu));
+        buffer->bytes.push_back(static_cast<std::uint8_t>((crc >> 8u) & 0xffu));
+        buffer->parity.push_back(0);
+        buffer->parity.push_back(0);
+        buffer->size_bits = buffer->bytes.size() * 8;
+        // The backing mirror resyncs through the normal service path — but
+        // crc consumers read via write_bytes_mid/get_data host-side here, so
+        // no direct mirror write is required at this point.
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso14443_crc_check(ApiInvocation& invocation) {
+    const std::uint32_t type = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    const std::uint32_t handle = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    auto buffer = handles_->get<FuriService::BitBufferObject>(handle);
+    bool ok = false;
+    if(buffer && buffer->bytes.size() > 2) {
+        const std::size_t data_size = buffer->bytes.size();
+        const std::uint16_t crc_received = static_cast<std::uint16_t>(
+            buffer->bytes[data_size - 2] | (static_cast<std::uint16_t>(buffer->bytes[data_size - 1]) << 8u));
+        const std::uint16_t crc_calc =
+            iso14443_crc_calculate_host(type == 1, buffer->bytes.data(), data_size - 2);
+        ok = crc_calc == crc_received;
+    }
+    invocation.set_result_u32(ok ? 1u : 0u);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso14443_crc_trim(ApiInvocation& invocation) {
+    const std::uint32_t handle = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    auto buffer = handles_->get<FuriService::BitBufferObject>(handle);
+    if(buffer && buffer->bytes.size() > 2) {
+        buffer->bytes.resize(buffer->bytes.size() - 2);
+        buffer->parity.resize(buffer->bytes.size());
+        buffer->size_bits = buffer->bytes.size() * 8;
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::bit_lib_bytes_to_num_be(ApiInvocation& invocation) {
+    const std::uint32_t src = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    const std::uint32_t len = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    std::uint64_t result = 0;
+    if(src != 0 && len != 0 && len <= 8) {
+        auto raw = invocation.memory().read(GuestPtr{src}, len);
+        if(!raw) return Result<void>::failure(raw.error());
+        for(std::size_t i = 0; i < len; ++i) {
+            result = (result << 8u) | static_cast<std::uint8_t>(raw.value()[i]);
+        }
+    }
+    invocation.set_result_u64(result);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::bit_lib_bytes_to_num_le(ApiInvocation& invocation) {
+    const std::uint32_t src = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    const std::uint32_t len = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    std::uint64_t result = 0;
+    if(src != 0 && len != 0 && len <= 8) {
+        auto raw = invocation.memory().read(GuestPtr{src}, len);
+        if(!raw) return Result<void>::failure(raw.error());
+        for(std::size_t i = 0; i < len; ++i) {
+            result |= static_cast<std::uint64_t>(static_cast<std::uint8_t>(raw.value()[i])) << (8u * i);
+        }
+    }
+    invocation.set_result_u64(result);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::bit_lib_num_to_bytes_be(ApiInvocation& invocation) {
+    // u64 first arg occupies r0:r1 — the even-pair rule bites only when a
+    // preceding argument pushes alignment off; here r0 IS even-aligned.
+    const std::uint64_t value =
+        static_cast<std::uint64_t>(invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0) |
+        (static_cast<std::uint64_t>(invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0) << 32u);
+    const std::uint32_t len = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+    const std::uint32_t dest = invocation.arg32(3).has_value() ? invocation.arg32(3).value() : 0;
+    if(dest != 0 && len != 0 && len <= 8) {
+        std::vector<std::byte> raw(len);
+        std::uint64_t v = value;
+        for(std::size_t i = len; i-- > 0;) {
+            raw[i] = static_cast<std::byte>(v & 0xffu);
+            v >>= 8u;
+        }
+        (void)invocation.memory().write(GuestPtr{dest}, raw);
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::bit_lib_num_to_bytes_le(ApiInvocation& invocation) {
+    const std::uint64_t value =
+        static_cast<std::uint64_t>(invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0) |
+        (static_cast<std::uint64_t>(invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0) << 32u);
+    const std::uint32_t len = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+    const std::uint32_t dest = invocation.arg32(3).has_value() ? invocation.arg32(3).value() : 0;
+    if(dest != 0 && len != 0 && len <= 8) {
+        std::vector<std::byte> raw(len);
+        for(std::size_t i = 0; i < len; ++i) {
+            raw[i] = static_cast<std::byte>((value >> (8u * i)) & 0xffu);
+        }
+        (void)invocation.memory().write(GuestPtr{dest}, raw);
+    }
+    invocation.set_result_u32(0);
     return Result<void>::success();
 }
 

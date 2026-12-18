@@ -549,6 +549,21 @@ entries (прошивка с -fshort-enums; приложения итериру�
 memory, выделенный при bit_buffer_alloc — приложения держат его через
 транзакции и hex-dump'ят ответы напрямую.
 
+**crypto1/bit-level surface (2025-12-18):** crypto1 шифр портирован host-side
+bit-exact (LF_POLY/filter-константы, u64 key в r2:r3, by-value 6-byte key struct),
+но **ни одно приложение корпуса не импортирует crypto1_* напрямую** — SDK
+линкует шифр статически, и guest-математика исполняется на Unicorn нативно без
+host-участия. Несущая нагрузку поверхность сегодня — bit-level BitBuffer:
+size_bits + parity array + backing mirror, `set_byte_with_parity/get_parity/
+append_bit/copy_left/copy_right`, плюс nfc_util parity helpers, iso14443_crc
+(init 0x6363, reference vector `60 00 → f5 7b`), bit_lib endian helpers —
+они импортируются NFC-приложениями (nfc_magic 203/213). `bit_buffer_set_byte`
+исправлен в indexed write (был mis-alias на append). CLI: `narval load` —
+структурная валидация ELF с пустым bootstrap-каталогом (все импорты «missing»
+по дизайну), `narval info` — настоящий compatibility probe. mf_classic poller
+sync-операции остаются honest-error: auth идёт через живой type-A мост с
+настоящей картой, не через эмуляцию.
+
 **Scanner path — живой end-to-end (verified на metroflip/badge_audit):**
 - android tag discovery → `notify_card_detected(protocols, uid, atqa, sak)` →
   pump синтезирует firmware scanner detection: `NfcScannerEvent` по значению в

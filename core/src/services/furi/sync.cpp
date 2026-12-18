@@ -685,31 +685,276 @@ Result<void> FuriService::bit_buffer_append_byte(ApiInvocation& invocation) {
     if(!handle || !byte) {
         return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "bit buffer append args"));
     }
-    const bool append = std::string(invocation.placement().name) == "bit_buffer_append_byte";
+    auto buffer = handles_->get<BitBufferObject>(handle.value());
+    if(buffer && buffer->bytes.size() < buffer->capacity) {
+        // Firmware writes at the ceil byte boundary and rounds the size up
+        // to whole bytes: append_byte never produces partial-byte sizes.
+        buffer->bytes.push_back(static_cast<std::uint8_t>(byte.value()));
+        buffer->parity.push_back(0);
+        buffer->size_bits = buffer->bytes.size() * 8;
+        sync_bit_buffer_mirrors(buffer, invocation.memory());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_set_byte(ApiInvocation& invocation) {
+    // Firmware signature: bit_buffer_set_byte(buf, index, byte) — an INDEXED
+    // write into existing content, never an append. The arg order (index
+    // before byte) is verified against lib/toolbox/bit_buffer.h; an earlier
+    // narval revision read them swapped through the append_byte path.
+    auto handle = arg(invocation, 0);
+    auto index = arg(invocation, 1);
+    auto byte = arg(invocation, 2);
+    if(!handle || !index || !byte) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "bit buffer set byte args"));
+    }
+    auto buffer = handles_->get<BitBufferObject>(handle.value());
+    if(buffer && index.value() < buffer->bytes.size()) {
+        buffer->bytes[index.value()] = static_cast<std::uint8_t>(byte.value());
+        sync_bit_buffer_mirrors(buffer, invocation.memory());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_set_byte_with_parity(ApiInvocation& invocation) {
+    // bit_buffer_set_byte_with_parity(buf, index, byte, parity) — firmware
+    // requires index < size_bits/8 (full bytes only); the parity bit lands
+    // at bit (index%8) of parity byte (index/8) in the packed array.
+    auto handle = arg(invocation, 0);
+    auto index = arg(invocation, 1);
+    auto byte = arg(invocation, 2);
+    auto parity = arg(invocation, 3);
+    if(!handle || !index || !byte || !parity) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "bit buffer set byte parity args"));
+    }
+    auto buffer = handles_->get<BitBufferObject>(handle.value());
+    if(buffer && index.value() < buffer->bytes.size()) {
+        buffer->bytes[index.value()] = static_cast<std::uint8_t>(byte.value());
+        buffer->parity[index.value()] = static_cast<std::uint8_t>(parity.value() != 0 ? 1 : 0);
+        sync_bit_buffer_mirrors(buffer, invocation.memory());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_set_size(ApiInvocation& invocation) {
+    // bit_buffer_set_size(buf, new_size) takes bits, set_size_bytes bytes.
+    // Firmware only moves the size field; content beyond stays whatever the
+    // array holds — here the vectors reshape zero-filled, which matches the
+    // zero-initialized firmware arrays in every reachable case.
+    auto handle = arg(invocation, 0);
+    auto size = arg(invocation, 1);
+    if(!handle || !size) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "bit buffer set size args"));
+    }
     auto buffer = handles_->get<BitBufferObject>(handle.value());
     if(buffer) {
-        std::size_t touched = 0;
-        bool valid = false;
-        if(append) {
-            touched = buffer->bytes.size();
-            buffer->bytes.push_back(static_cast<std::uint8_t>(byte.value()));
-            valid = true;
-        } else {
-            auto index = arg(invocation, 2);
-            if(index && index.value() < buffer->bytes.size()) {
-                touched = index.value();
-                buffer->bytes[index.value()] = static_cast<std::uint8_t>(byte.value());
-                valid = true;
-            }
-        }
-        if(valid && buffer->backing.value != 0 && touched < buffer->capacity) {
-            const std::byte raw[1] = {static_cast<std::byte>(byte.value())};
-            (void)invocation.memory().write(
-                GuestPtr{buffer->backing.value + static_cast<std::uint32_t>(touched)},
-                std::span<const std::byte>(raw, 1));
+        const bool in_bytes = std::string(invocation.placement().name) == "bit_buffer_set_size_bytes";
+        const std::size_t new_bits = in_bytes ? size.value() * 8u : size.value();
+        if(new_bits <= buffer->capacity * 8) {
+            buffer->size_bits = new_bits;
+            reshape_bit_buffer(*buffer);
         }
     }
     invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_append_bit(ApiInvocation& invocation) {
+    // Firmware: the bit lands at bit offset (size_bits % 8) of byte
+    // (size_bits / 8), the byte only ever gets OR-ed — the zero-filled
+    // reshape preserves that exactly.
+    auto handle = arg(invocation, 0);
+    auto bit = arg(invocation, 1);
+    if(!handle || !bit) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "bit buffer append bit args"));
+    }
+    auto buffer = handles_->get<BitBufferObject>(handle.value());
+    if(buffer && buffer->size_bits < buffer->capacity * 8) {
+        const std::size_t byte_index = buffer->size_bits / 8;
+        const std::size_t bit_offset = buffer->size_bits % 8;
+        if(bit_offset == 0 && buffer->bytes.size() < buffer->capacity) {
+            buffer->bytes.push_back(0);
+            buffer->parity.push_back(0);
+        }
+        if(bit.value() != 0 && byte_index < buffer->bytes.size()) {
+            buffer->bytes[byte_index] = static_cast<std::uint8_t>(
+                buffer->bytes[byte_index] | static_cast<std::uint8_t>(1u << bit_offset));
+        }
+        buffer->size_bits++;
+        reshape_bit_buffer(*buffer);
+        sync_bit_buffer_mirrors(buffer, invocation.memory());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_append_bytes(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto data = arg(invocation, 1);
+    auto size = arg(invocation, 2);
+    if(!handle || !data || !size) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "bit buffer append bytes args"));
+    }
+    auto buffer = handles_->get<BitBufferObject>(handle.value());
+    if(buffer && data.value() != 0 && size.value() != 0 &&
+       buffer->bytes.size() + size.value() <= buffer->capacity) {
+        auto raw = invocation.memory().read(GuestPtr{data.value()}, size.value());
+        if(!raw) return Result<void>::failure(raw.error());
+        for(std::size_t i = 0; i < raw.value().size(); ++i) {
+            buffer->bytes.push_back(static_cast<std::uint8_t>(raw.value()[i]));
+            buffer->parity.push_back(0);
+        }
+        // Firmware adds size_bytes*8 to the bit count regardless of
+        // alignment — with the ceil invariant the byte vector already
+        // reflects the same content.
+        buffer->size_bits = buffer->bytes.size() * 8;
+        sync_bit_buffer_mirrors(buffer, invocation.memory());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_copy_left(ApiInvocation& invocation) {
+    // copy_left(buf, other, end_index): first end_index bytes of other,
+    // replacing all content; size becomes end_index*8 bits. Firmware does
+    // not carry parity over — same here.
+    auto handle = arg(invocation, 0);
+    auto other_handle = arg(invocation, 1);
+    auto end_index = arg(invocation, 2);
+    if(!handle || !other_handle || !end_index) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "bit buffer copy left args"));
+    }
+    auto buffer = handles_->get<BitBufferObject>(handle.value());
+    auto other = handles_->get<BitBufferObject>(other_handle.value());
+    if(buffer && other && end_index.value() <= other->bytes.size() && end_index.value() <= buffer->capacity) {
+        buffer->bytes.assign(other->bytes.begin(), other->bytes.begin() + end_index.value());
+        buffer->parity.assign(buffer->bytes.size(), 0);
+        buffer->size_bits = end_index.value() * 8;
+        sync_bit_buffer_mirrors(buffer, invocation.memory());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_copy_right(ApiInvocation& invocation) {
+    // copy_right(buf, other, start_index): other content from start_index on,
+    // replacing all content; size drops start_index*8 bits off the source.
+    auto handle = arg(invocation, 0);
+    auto other_handle = arg(invocation, 1);
+    auto start_index = arg(invocation, 2);
+    if(!handle || !other_handle || !start_index) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "bit buffer copy right args"));
+    }
+    auto buffer = handles_->get<BitBufferObject>(handle.value());
+    auto other = handles_->get<BitBufferObject>(other_handle.value());
+    if(buffer && other && start_index.value() < other->bytes.size() &&
+       other->bytes.size() - start_index.value() <= buffer->capacity) {
+        buffer->bytes.assign(other->bytes.begin() + start_index.value(), other->bytes.end());
+        buffer->parity.assign(buffer->bytes.size(), 0);
+        buffer->size_bits = other->size_bits - start_index.value() * 8;
+        reshape_bit_buffer(*buffer);
+        sync_bit_buffer_mirrors(buffer, invocation.memory());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_copy_bytes(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto data = arg(invocation, 1);
+    auto size = arg(invocation, 2);
+    if(!handle || !data || !size) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "bit buffer copy bytes args"));
+    }
+    auto buffer = handles_->get<BitBufferObject>(handle.value());
+    if(buffer && data.value() != 0 && size.value() <= buffer->capacity) {
+        auto raw = invocation.memory().read(GuestPtr{data.value()}, size.value());
+        if(!raw) return Result<void>::failure(raw.error());
+        buffer->bytes.clear();
+        buffer->parity.clear();
+        for(std::size_t i = 0; i < raw.value().size(); ++i) {
+            buffer->bytes.push_back(static_cast<std::uint8_t>(raw.value()[i]));
+            buffer->parity.push_back(0);
+        }
+        buffer->size_bits = size.value() * 8;
+        sync_bit_buffer_mirrors(buffer, invocation.memory());
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_get_byte_from_bit(ApiInvocation& invocation) {
+    // Firmware: lo = data[byte_index] >> bit_offset, hi = data[byte_index+1]
+    // << (8 - bit_offset), combined — reading across the byte seam. The hi
+    // shift by 8 at offset 0 truncates to zero in uint8_t, exactly like the
+    // firmware's integer-promotion-then-truncate sequence.
+    auto handle = arg(invocation, 0);
+    auto index_bits = arg(invocation, 1);
+    if(!handle || !index_bits) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "bit buffer byte from bit args"));
+    }
+    auto buffer = handles_->get<BitBufferObject>(handle.value());
+    std::uint32_t result = 0;
+    if(buffer && index_bits.value() < buffer->capacity * 8) {
+        const std::size_t byte_index = index_bits.value() / 8;
+        const std::size_t bit_offset = index_bits.value() % 8;
+        const std::uint8_t lo = byte_index < buffer->bytes.size()
+            ? static_cast<std::uint8_t>(buffer->bytes[byte_index] >> bit_offset) : 0;
+        std::uint8_t hi = 0;
+        if(bit_offset != 0 && byte_index + 1 < buffer->bytes.size()) {
+            hi = static_cast<std::uint8_t>(
+                static_cast<unsigned int>(buffer->bytes[byte_index + 1]) << (8 - bit_offset));
+        }
+        result = static_cast<std::uint8_t>(lo | hi);
+    }
+    invocation.set_result_u32(result);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_get_parity(ApiInvocation& invocation) {
+    // Same stable-pointer contract as get_data: refresh the packed mirror
+    // and hand out the backing address. Firmware signatures are const —
+    // writes through the pointer are outside the API contract.
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto buffer = handles_->get<BitBufferObject>(handle.value());
+    if(!buffer || buffer->parity_backing.value == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    sync_bit_buffer_mirrors(buffer, invocation.memory());
+    invocation.set_result_u32(buffer->parity_backing.value);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_get_capacity_bytes(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto buffer = handles_->get<BitBufferObject>(handle.value());
+    invocation.set_result_u32(static_cast<std::uint32_t>(buffer ? buffer->capacity : 0));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_has_partial_byte(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto buffer = handles_->get<BitBufferObject>(handle.value());
+    invocation.set_result_u32(buffer && (buffer->size_bits % 8) != 0 ? 1u : 0u);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::bit_buffer_starts_with_byte(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto byte = arg(invocation, 1);
+    if(!handle || !byte) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "bit buffer starts with byte args"));
+    }
+    auto buffer = handles_->get<BitBufferObject>(handle.value());
+    invocation.set_result_u32(
+        buffer && !buffer->bytes.empty() && buffer->bytes[0] == static_cast<std::uint8_t>(byte.value()) ? 1u : 0u);
     return Result<void>::success();
 }
 

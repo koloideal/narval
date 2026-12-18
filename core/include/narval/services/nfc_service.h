@@ -76,6 +76,16 @@ public:
     // Empty response means timeout/tag-loss, exactly like the raw bridge.
     void set_iso_dep_bridge(TransceiveBridge bridge);
 
+    // crypto1 cipher state — the firmware struct is technically public
+    // ({odd, even} in crypto1.h) but applications treat it as opaque through
+    // the function API, so the host-handle object model is the faithful
+    // narval representation. Public like FuriService::BitBufferObject so
+    // tests and sibling services can inspect/resolve state.
+    struct Crypto1Object {
+        std::uint32_t odd = 0;
+        std::uint32_t even = 0;
+    };
+
 private:
     struct NfcObject {
         std::uint32_t protocol = 0xffffffffu;
@@ -247,6 +257,39 @@ private:
     Result<void> iso4a_set_uid(ApiInvocation& invocation);
     Result<void> iso4a_get_base_data(ApiInvocation& invocation);
     Result<void> iso4a_get_historical_bytes(ApiInvocation& invocation);
+    // crypto1 (lib/nfc/helpers/crypto1.c): the mifare classic cipher as pure
+    // host-side math over handle-based state objects and BitBuffer handles.
+    // Bit-exact port — the guest poller's auth handshakes forward through
+    // the live transceive bridge, so any deviation breaks real cards.
+    Result<void> crypto1_alloc(ApiInvocation& invocation);
+    Result<void> crypto1_free(ApiInvocation& invocation);
+    Result<void> crypto1_reset(ApiInvocation& invocation);
+    Result<void> crypto1_init(ApiInvocation& invocation);
+    Result<void> crypto1_bit(ApiInvocation& invocation);
+    Result<void> crypto1_byte(ApiInvocation& invocation);
+    Result<void> crypto1_word(ApiInvocation& invocation);
+    Result<void> crypto1_prng_successor(ApiInvocation& invocation);
+    Result<void> crypto1_is_weak_prng_nonce(ApiInvocation& invocation);
+    Result<void> crypto1_lfsr_rollback_word(ApiInvocation& invocation);
+    Result<void> crypto1_nonce_matches_encrypted_parity_bits(ApiInvocation& invocation);
+    Result<void> crypto1_decrypt_nt_enc(ApiInvocation& invocation);
+    Result<void> crypto1_decrypt(ApiInvocation& invocation);
+    Result<void> crypto1_encrypt(ApiInvocation& invocation);
+    Result<void> crypto1_encrypt_reader_nonce(ApiInvocation& invocation);
+    // Pure-math helper exports on the mifare classic auth path:
+    // nfc_util parity helpers, iso14443 crc over BitBuffers, bit_lib
+    // byte/number conversion — all imported directly by guest poller code.
+    Result<void> nfc_util_even_parity8(ApiInvocation& invocation);
+    Result<void> nfc_util_even_parity32(ApiInvocation& invocation);
+    Result<void> nfc_util_odd_parity8(ApiInvocation& invocation);
+    Result<void> nfc_util_odd_parity(ApiInvocation& invocation);
+    Result<void> iso14443_crc_append(ApiInvocation& invocation);
+    Result<void> iso14443_crc_check(ApiInvocation& invocation);
+    Result<void> iso14443_crc_trim(ApiInvocation& invocation);
+    Result<void> bit_lib_bytes_to_num_be(ApiInvocation& invocation);
+    Result<void> bit_lib_bytes_to_num_le(ApiInvocation& invocation);
+    Result<void> bit_lib_num_to_bytes_be(ApiInvocation& invocation);
+    Result<void> bit_lib_num_to_bytes_le(ApiInvocation& invocation);
 
     void emit_scanner_detection(GuestMemory& memory);
     void maybe_emit_activation(

@@ -550,7 +550,17 @@ int command_run(const std::string& path, bool trace) {
                 for(std::size_t i = 0; i < signature.size(); ++i) {
                     signature[i] = static_cast<std::uint8_t>(0xa5 ^ i);
                 }
-                if(std::getenv("NARVAL_NFC_ISO4A") != nullptr) {
+                if(std::getenv("NARVAL_NFC_CLASSIC") != nullptr) {
+                    // Mifare Classic 1k-shaped inject: sak 0x08 earns the
+                    // enriched scanner report, auth frames flow through the
+                    // raw type-A transceive path.
+                    host->notify_nfc_card(
+                        {0},
+                        {0x04, 0xde, 0xad, 0xbe},
+                        0x0004,
+                        0x08,
+                        {}, {}, {});
+                } else if(std::getenv("NARVAL_NFC_ISO4A") != nullptr) {
                     // T=CL test card: sak bit 0x20 set, no ultralight image —
                     // the iso14443-4a chain carries it instead.
                     host->notify_nfc_card(
