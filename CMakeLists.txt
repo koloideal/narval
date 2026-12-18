@@ -83,7 +83,10 @@ add_library(narval_core
         core/src/services/system/plugin_service.cpp
     core/src/services/kernel/libc_service.cpp
     core/src/services/kernel/guest_printf.cpp
-    core/src/services/system/storage_service.cpp
+    core/src/services/system/storage/file_ops.cpp
+    core/src/services/system/storage/flipper_format.cpp
+    core/src/services/system/storage/storage_core.cpp
+    core/src/services/system/storage/streams.cpp
     core/src/services/gui/u8g2_font.cpp
     core/src/storage/virtual_filesystem.cpp
     core/src/services/system/notification_service.cpp
@@ -91,7 +94,15 @@ add_library(narval_core
     core/src/services/hardware/bt_service.cpp
     core/src/services/hardware/subghz_service.cpp
     core/src/services/hardware/lfrfid_service.cpp
-    core/src/services/hardware/nfc_service.cpp
+    core/src/services/hardware/nfc/crypto1.cpp
+    core/src/services/hardware/nfc/device_data.cpp
+    core/src/services/hardware/nfc/iso3a.cpp
+    core/src/services/hardware/nfc/iso4a.cpp
+    core/src/services/hardware/nfc/listener.cpp
+    core/src/services/hardware/nfc/mifare_classic.cpp
+    core/src/services/hardware/nfc/poller_core.cpp
+    core/src/services/hardware/nfc/scanner.cpp
+    core/src/services/hardware/nfc/ultralight.cpp
     core/src/services/service_registry.cpp
 )
 
