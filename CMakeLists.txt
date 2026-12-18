@@ -67,7 +67,17 @@ add_library(narval_core
     core/src/services/gui/scene_manager.cpp
     core/src/services/gui/view_dispatcher.cpp
     core/src/services/gui/view_port.cpp
-    core/src/services/gui/widgets.cpp
+    core/src/services/gui/widgets/button_menu.cpp
+    core/src/services/gui/widgets/byte_input.cpp
+    core/src/services/gui/widgets/dialog.cpp
+    core/src/services/gui/widgets/file_browser.cpp
+    core/src/services/gui/widgets/misc_widgets.cpp
+    core/src/services/gui/widgets/number_input.cpp
+    core/src/services/gui/widgets/popup.cpp
+    core/src/services/gui/widgets/submenu.cpp
+    core/src/services/gui/widgets/text_input.cpp
+    core/src/services/gui/widgets/variable_item_list.cpp
+    core/src/services/gui/widgets/widget_core.cpp
     core/src/services/hardware/input_hardware_service.cpp
     core/src/services/hardware/peripheral_service.cpp
         core/src/services/system/plugin_service.cpp
