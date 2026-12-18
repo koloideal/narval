@@ -23,7 +23,7 @@ HEADER = """// u8g2 bitmap font data, extracted verbatim from u8g2_fonts.c (BSD 
 // renders with. Do not edit by hand; regenerate with tools/extract_u8g2_fonts.py.
 //
 // u8g2 license notice: redistribution in source form retains the above copyright
-// notice and the BSD disclaimer; see docs/technical.md for provenance details.
+// notice and the BSD disclaimer; provenance details in docs/gui.md.
 
 #include <array>
 #include <cstdint>
