@@ -6,7 +6,6 @@
 #include <cstring>
 #include <narval/memory/guest_string.h>
 #include <narval/services/kernel/guest_printf.h>
-#include <sstream>
 #include <vector>
 
 namespace narval {
@@ -734,7 +733,7 @@ Result<void> LibcService::errno_ptr(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
-Result<void> LibcService::abort_impl(ApiInvocation& invocation) {
+Result<void> LibcService::abort_impl(ApiInvocation&) {
     // Guest abort terminates the current slice with a failure visible to the
     // host; there is no correct value to return.
     return Result<void>::failure(Error::make(ErrorCode::Unsupported, "guest called abort()"));

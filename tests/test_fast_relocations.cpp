@@ -43,13 +43,11 @@ TEST(FastRelocationTest, RealTetrisFapUsesFastRelocationsWithPrecedence) {
     const auto& plan = plan_result.value();
 
     std::size_t fast_entries = 0;
-    std::size_t normal_entries = 0;
     std::size_t hash_entries = 0;
     std::size_t section_entries = 0;
     for(const auto& entry : plan.entries) {
         switch(entry.symbol_kind) {
         case narval::RelocationSymbolKind::ElfSymbolIndex:
-            ++normal_entries;
             break;
         case narval::RelocationSymbolKind::FastApiHash:
             ++fast_entries;

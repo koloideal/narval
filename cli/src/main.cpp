@@ -6,8 +6,6 @@
 #include <sstream>
 #include <iomanip>
 #include <iostream>
-#include <iterator>
-#include <map>
 #include <narval/application/fap_image_loader.h>
 #include <narval/application/fap_inspector.h>
 #include <narval/domain/symbol_hash.h>
@@ -20,14 +18,12 @@
 #include <narval/application/runtime_catalog.h>
 #include <narval/application/runtime_host.h>
 #include <narval/services/hardware/bt_service.h>
-#include <narval/services/hardware/input_hardware_service.h>
 #include <narval/runtime/guest_work_queue.h>
 #include <narval/services/kernel/libc_service.h>
 #include <narval/memory/handle_table.h>
 #ifdef NARVAL_WITH_UNICORN
 #include <narval/cpu/unicorn_cpu_engine.h>
 #endif
-#include <sstream>
 #include <string>
 #include <vector>
 

@@ -194,8 +194,8 @@ fun NarvalApp(
         }
     }
 
-    // Exit is idempotent: the chord, the long-back hold, the guest finishing
-    // and the system back gesture can all fire within the same frame, but the
+    // Exit is idempotent: the corner button, the guest finishing and the
+    // system back gesture can all fire within the same frame, but the
     // teardown must happen exactly once.
     fun exitRuntime(crashError: String? = null) {
         val released = ActiveRuntime.release() ?: return
@@ -256,16 +256,6 @@ fun NarvalApp(
                 onLaunch = ::launch,
                 onOpenSettings = { state = AppState.Settings },
                 settings = settings,
-                onResetData = {
-                    library.clear()
-                    dev.narval.library.CatalogClient.clearCache()
-                    dev.narval.library.SystemAppsRepository.clearCache(context)
-                    settings.clearAll()
-                    context.getSharedPreferences("narval", android.content.Context.MODE_PRIVATE)
-                        .edit().clear().apply()
-                    java.io.File(context.filesDir, "vfs").deleteRecursively()
-                    state = AppState.Onboarding
-                },
             )
             is AppState.Settings -> dev.narval.ui.SettingsScreen(
                 settings = settings,

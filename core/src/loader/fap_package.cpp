@@ -1,9 +1,6 @@
 #include <narval/loader/fap_package.h>
 
 #include <narval/domain/binary_reader.h>
-
-#include <algorithm>
-
 namespace narval {
 namespace {
 

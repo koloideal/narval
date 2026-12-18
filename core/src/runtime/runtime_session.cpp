@@ -1,7 +1,6 @@
 #include <narval/runtime/runtime_session.h>
 
 #include <algorithm>
-#include <iomanip>
 #include <sstream>
 
 namespace narval {
@@ -259,7 +258,7 @@ Result<RuntimeSliceResult> RuntimeSession::execute_context(CpuContext& context, 
             if(dump_imports) {
                 for(const auto& p : image_.api_import_plan.placements) {
                     if(p.kind == ApiSymbolKind::Variable) {
-                        fprintf(stderr, "[var] %s @0x%08x size=%u\n",
+                        fprintf(stderr, "[var] %s @0x%08x size=%zu\n",
                             p.name.c_str(), p.resolved_address.value, p.backing_size);
                     }
                 }

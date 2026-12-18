@@ -4,9 +4,15 @@ import android.app.Activity
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -14,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -33,6 +40,8 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -65,7 +74,6 @@ private val ShellSide = Color(0xFFCDCCC8)
 private val ShellUnder = Color(0xFFB4B2AD)
 private val ShellUnderLow = Color(0xFF9F9D98)
 private val ShellRecess = Color(0xFFCFCFCB)
-private val BezelRim = Color(0xFFC6C7C3)
 private val BezelRimDark = Color(0xFF9C9D99)
 private val LcdTop = Color(0xFFFC8A2E)
 private val LcdBottom = Color(0xFFFDA04C)
@@ -253,21 +261,8 @@ fun EmulatorScreen(
     }
     val lcdImageBitmaps = remember { lcdBitmaps.map { it.asImageBitmap() } }
     var pressedKey by remember { mutableStateOf<NarvalRuntime.InputKey?>(null) }
+    var exitConfirmRequested by remember { mutableStateOf(false) }
     var ledRgb by remember { mutableStateOf(0) }
-    // Held-back timestamps are ordinary state, not compose state: the render
-    // loop reads them every frame and they never drive recomposition.
-    // Two escape hatches, both firmware-flavored: a plain back hold past the
-    // long threshold exits when the navigation chain did not (the universal
-    // flipper gesture), and the faster left+back chord abandons the runtime
-    // from any state, including a guest stuck in a hard loop.
-    val chordHold = remember {
-        object {
-            var leftSinceNanos = 0L
-            var backSinceNanos = 0L
-            var fired = false
-        }
-    }
-
     val backlightOn = settings?.lcdBacklight ?: true
     val effectContext = LocalContext.current.applicationContext
     val effectPlayer = remember(settings) {
@@ -367,24 +362,6 @@ fun EmulatorScreen(
             if(settings?.infraredEnabled != false) {
                 runtime.pollIr()?.let { irBlaster?.transmit(it) }
             }
-            // The chord clocks from the later of the two presses: both keys
-            // must be down together past the threshold. A plain back hold is
-            // given longer — the app's own navigation chain gets the first
-            // chance to exit cleanly through the synthesized long press.
-            val backLongHold = chordHold.backSinceNanos != 0L &&
-                System.nanoTime() - chordHold.backSinceNanos > 1_200_000_000L
-            val chord = chordHold.leftSinceNanos != 0L && chordHold.backSinceNanos != 0L &&
-                System.nanoTime() - maxOf(chordHold.leftSinceNanos, chordHold.backSinceNanos) > 700_000_000L
-            if (!chordHold.fired && (backLongHold || chord)) {
-                chordHold.fired = true
-                dev.narval.diagnostics.NarvalLog.i(
-                    "run",
-                    "force exit (${if (chord) "chord" else "back hold"})",
-                )
-                effectPlayer?.buzz(90)
-                onExit(null)
-                break
-            }
             if (runtime.isFinished()) {
                 // The guest application exited (back navigation or its own
                 // lifecycle) — the firmware would land back in the loader
@@ -399,7 +376,7 @@ fun EmulatorScreen(
                 break
             }
             // vsync cadence, not a drifting 16ms guess: frame polls already
-            // self-gate on content changes, and the effect/chord polls are
+            // self-gate on content changes, and the effect polls are
             // cheap enough to ride every frame.
             androidx.compose.runtime.withFrameNanos { }
         }
@@ -427,7 +404,7 @@ fun EmulatorScreen(
         runtime.setPaused(false)
     }
 
-    BackHandler(onBack = { onExit(null) })
+    BackHandler(onBack = { exitConfirmRequested = true })
 
     fun zoneAt(l: DeviceLayout, x: Float, y: Float): PadZone {
         fun dist(ax: Float, ay: Float, bx: Float, by: Float): Float {
@@ -490,22 +467,10 @@ fun EmulatorScreen(
                                     if (key != null) {
                                         heldByPointer[change.id] = key
                                         pressedKey = key
-                                        when (key) {
-                                            NarvalRuntime.InputKey.Left ->
-                                                chordHold.leftSinceNanos = System.nanoTime()
-                                            NarvalRuntime.InputKey.Back ->
-                                                chordHold.backSinceNanos = System.nanoTime()
-                                            else -> {}
-                                        }
                                         runtime.injectInput(key, NarvalRuntime.InputType.Press)
                                     }
                                 } else if (!change.pressed && change.previousPressed) {
                                     heldByPointer.remove(change.id)?.let { key ->
-                                        when (key) {
-                                            NarvalRuntime.InputKey.Left -> chordHold.leftSinceNanos = 0L
-                                            NarvalRuntime.InputKey.Back -> chordHold.backSinceNanos = 0L
-                                            else -> {}
-                                        }
                                         runtime.injectInput(key, NarvalRuntime.InputType.Release)
                                         if (pressedKey == key) pressedKey = null
                                     }
@@ -545,10 +510,64 @@ fun EmulatorScreen(
                     runtime.injectInput(key, NarvalRuntime.InputType.Release)
                 }
                 heldByPointer.clear()
-                chordHold.leftSinceNanos = 0L
-                chordHold.backSinceNanos = 0L
                 pressedKey = null
             }
+        }
+
+        // The one deliberate escape hatch: no gestures, no chords — a
+        // barely-there mark in the corner, far from every pad zone, behind a
+        // confirmation so neither a missed thumb nor a curious child ends a
+        // session. The touch target stays generous; only the glyph is faint.
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(top = 10.dp, start = 10.dp)
+                .size(44.dp)
+                .clickable { exitConfirmRequested = true },
+        ) {
+            Canvas(modifier = Modifier.align(Alignment.Center).size(13.dp)) {
+                val stroke = size.width * 0.14f
+                val c = Color.White.copy(alpha = 0.26f)
+                drawLine(c, Offset.Zero, Offset(size.width, size.height), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(c, Offset(size.width, 0f), Offset(0f, size.height), strokeWidth = stroke, cap = StrokeCap.Round)
+            }
+        }
+
+        if (exitConfirmRequested) {
+            AlertDialog(
+                onDismissRequest = { exitConfirmRequested = false },
+                containerColor = FlipperDarkSurface,
+                title = {
+                    Text(
+                        "exit ${entry?.displayName ?: "application"}?",
+                        color = FlipperWhite,
+                        fontFamily = PixelFont,
+                        fontSize = 12.sp,
+                    )
+                },
+                text = {
+                    Text(
+                        "the running application will be stopped",
+                        color = FlipperGray,
+                        fontFamily = PixelFont,
+                        fontSize = 9.sp,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        exitConfirmRequested = false
+                        effectPlayer?.buzz(90)
+                        onExit(null)
+                    }) {
+                        Text("EXIT", color = FlipperOrange, fontFamily = PixelFont, fontSize = 10.sp)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { exitConfirmRequested = false }) {
+                        Text("CANCEL", color = FlipperGray, fontFamily = PixelFont, fontSize = 10.sp)
+                    }
+                },
+            )
         }
     }
 }

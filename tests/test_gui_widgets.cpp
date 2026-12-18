@@ -383,7 +383,7 @@ bool key(Fixture& f, narval::InputKey k, narval::InputType t = narval::InputType
 TEST(TextInputTest, SaveCompletesThroughOnKeyboardEnterNotBack) {
     Fixture f;
     const std::uint32_t buffer = 0x20010000;
-    const std::uint32_t input = make_text_input(f, buffer, 32);
+    make_text_input(f, buffer, 32);
 
     // Navigate onto the save key: row 3 (index 2), column 8 is ENTER.
     // Start at (0,0): down,down then right x8 lands exactly on it.
@@ -508,7 +508,7 @@ TEST(TextInputTest, ClearDefaultTextReplacesOnFirstKeystroke) {
     // Pre-seed the buffer with a default name.
     const char* seed = "default";
     for(const char* c = seed; ; ++c) {
-        ASSERT_TRUE(f.write_byte(narval::GuestPtr{buffer + (c - seed)}, static_cast<std::uint8_t>(*c)));
+        ASSERT_TRUE(f.write_byte(narval::GuestPtr{static_cast<std::uint32_t>(buffer + (c - seed))}, static_cast<std::uint8_t>(*c)));
         if(*c == 0) break;
     }
     const std::uint32_t input = f.call_result("text_input_alloc", {});

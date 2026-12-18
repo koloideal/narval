@@ -2,10 +2,8 @@
 
 #include <array>
 #include <cstring>
-#include <functional>
 #include <map>
 #include <narval/application/fap_image_loader.h>
-#include <narval/memory/guest_string.h>
 #include <optional>
 
 namespace narval {

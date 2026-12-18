@@ -3,7 +3,6 @@ package dev.narval.runtime
 import android.app.Activity
 import android.nfc.NfcAdapter
 import android.nfc.Tag
-import android.util.Log
 
 /**
  * Bridges real tags in the phone's nfc field into the runtime as flipper

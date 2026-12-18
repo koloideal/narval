@@ -1,7 +1,4 @@
 #include <narval/loader/section_loader.h>
-
-#include <algorithm>
-
 namespace narval {
 
 Result<void> SectionLoader::load(

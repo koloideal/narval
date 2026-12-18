@@ -49,8 +49,8 @@ class EffectPlayer(
         }
     }
 
-    /** Single shell-side buzz for ui affordances (force exit), distinct from
-     *  guest effects but honoring the same vibration setting. */
+    /** Single shell-side buzz for ui affordances (exit confirmation), distinct
+     *  from guest effects but honoring the same vibration setting. */
     fun buzz(durationMs: Long) {
         if (!vibrationEnabled()) return
         val vib = vibrator ?: return

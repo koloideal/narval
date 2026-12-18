@@ -8,8 +8,6 @@ package dev.narval.runtime
 class NarvalRuntime(storagePath: String) {
     private var handle: Long = nativeCreate(storagePath)
 
-    val isValid: Boolean get() = handle != 0L
-
     fun loadFap(bytes: ByteArray, appid: String): String? = nativeLoadFap(handle, bytes, appid)
 
     fun start(): Boolean = nativeStart(handle)

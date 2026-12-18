@@ -183,12 +183,6 @@ object SystemAppsRepository {
         }
     }
 
-    /** Drops the downloaded resources; the next system install re-downloads. */
-    fun clearCache(context: Context) {
-        manifestCache = null
-        resourcesDir(context).deleteRecursively()
-    }
-
     private fun downloadAndExtract(context: Context) {
         dev.narval.diagnostics.NarvalLog.i("system", "downloading firmware resources $VERSION")
         val bytes = httpGetBytes(RESOURCES_URL)

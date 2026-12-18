@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-/** Root orchestration: construction, handler registration, delays, logging, records, tick plumbing. Module implementations live in furi/*.cpp along the firmware's own seams. */
+/** Root orchestration: construction, handler registration, delays, logging, records, tick plumbing. Module implementations live in the furi/ module files along the firmware's own seams. */
 #include "furi/furi_internal.h"
 
 namespace narval {
@@ -517,6 +517,12 @@ std::optional<std::uint32_t> FuriService::try_satisfy_wait(
         if(timed_out) return status_timeout;
         return std::nullopt;
     }
+
+    // FileBrowserPick and DialogMessage are satisfied by the gui service's
+    // own pass — furi has no answer for them and the wait stays pending.
+    case WaitReason::FileBrowserPick:
+    case WaitReason::DialogMessage:
+        break;
     }
     return std::nullopt;
 }

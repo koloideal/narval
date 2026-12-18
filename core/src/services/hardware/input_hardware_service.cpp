@@ -1,7 +1,6 @@
 #include <narval/services/hardware/input_hardware_service.h>
 
 #include <array>
-#include <cstdlib>
 #include <string>
 
 namespace narval {

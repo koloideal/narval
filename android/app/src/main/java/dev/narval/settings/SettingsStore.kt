@@ -28,16 +28,9 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_BLUETOOTH, true)
         set(value) = prefs.edit().putBoolean(KEY_BLUETOOTH, value).apply()
 
-    var subghzEnabled: Boolean
-        get() = prefs.getBoolean(KEY_SUBGHZ, true)
-        set(value) = prefs.edit().putBoolean(KEY_SUBGHZ, value).apply()
-
     var onboardingSeen: Boolean
         get() = prefs.getBoolean(KEY_ONBOARDING, false)
         set(value) = prefs.edit().putBoolean(KEY_ONBOARDING, value).apply()
-
-    /** Wipes every stored preference back to factory defaults. */
-    fun clearAll() = prefs.edit().clear().apply()
 
     var lcdBacklight: Boolean
         get() = prefs.getBoolean(KEY_BACKLIGHT, true)
@@ -47,7 +40,6 @@ class SettingsStore(context: Context) {
         const val KEY_INFRARED = "infrared_enabled"
         const val KEY_NFC = "nfc_enabled"
         const val KEY_BLUETOOTH = "bluetooth_enabled"
-        const val KEY_SUBGHZ = "subghz_enabled"
         const val KEY_VIBRATION = "vibration_enabled"
         const val KEY_SOUND = "sound_enabled"
         const val KEY_ONBOARDING = "onboarding_seen"

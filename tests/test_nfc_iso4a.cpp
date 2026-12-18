@@ -226,7 +226,7 @@ TEST(NfcIso4aTest, AccessorsFollowTheBaseDataChain) {
     const std::vector<std::uint8_t> new_uid = {0x08, 0x77, 0x66, 0x55};
     for(std::size_t i = 0; i < new_uid.size(); ++i) {
         auto written = f.memory.write(
-            narval::GuestPtr{new_uid_addr + i},
+            narval::GuestPtr{static_cast<std::uint32_t>(new_uid_addr + i)},
             std::span<const std::byte>(reinterpret_cast<const std::byte*>(&new_uid[i]), 1));
         ASSERT_TRUE(written.has_value());
     }

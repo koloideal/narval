@@ -179,7 +179,7 @@ public:
                 if(v == g_watch_value) {
                     std::fprintf(stderr,
                         "[watch-host] write 0x%x @0x%08x (+%zu of %u)\n",
-                        g_watch_value, address.value + off, off,
+                        g_watch_value, static_cast<std::uint32_t>(address.value + off), off,
                         static_cast<unsigned>(bytes.size()));
                     break;
                 }
@@ -388,7 +388,7 @@ struct UnicornCpuEngine::Impl {
         int /*type*/,
         std::uint64_t address,
         int size,
-        std::int64_t value,
+        std::int64_t /*value*/,
         void* user_data) {
         auto* impl = static_cast<Impl*>(user_data);
         if(address >= impl->watch_read_addr + 0x40 ||

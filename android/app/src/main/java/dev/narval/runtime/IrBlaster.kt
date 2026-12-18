@@ -2,7 +2,6 @@ package dev.narval.runtime
 
 import android.content.Context
 import android.hardware.ConsumerIrManager
-import android.util.Log
 
 /**
  * Bridges completed guest infrared transmissions into the phone's real ir
@@ -15,8 +14,6 @@ import android.util.Log
 class IrBlaster(context: Context) {
     private val ir: ConsumerIrManager? =
         context.getSystemService(Context.CONSUMER_IR_SERVICE) as? ConsumerIrManager
-
-    val available: Boolean = ir?.hasIrEmitter() == true
 
     /**
      * @param packed [frequency, startFromMark, duration0, duration1, ...]

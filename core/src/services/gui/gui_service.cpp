@@ -17,7 +17,7 @@
 #include <utility>
 
 
-/** Root orchestration: construction, handler registration, input pump, wait satisfaction, framebuffer plumbing. The per-firmware-module implementations live in gui/*.cpp — same class, split along the firmware's own module seams (canvas.c, view_port.c, view_dispatcher_i.c, scene_manager.c, widgets/*, elements.c); each file maps to an upstream reference. */
+/** Root orchestration: construction, handler registration, input pump, wait satisfaction, framebuffer plumbing. The per-firmware-module implementations live in the gui/ module files — same class, split along the firmware's own module seams (canvas.c, view_port.c, view_dispatcher_i.c, scene_manager.c, the widgets/ set, elements.c); each file maps to an upstream reference. */
 #include "gui_internal.h"
 
 namespace narval {

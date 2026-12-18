@@ -27,7 +27,7 @@ public:
     std::vector<std::array<std::uint32_t, 4>> calls;
 
     narval::Result<std::uint32_t> invoke_sync(
-        std::uint32_t function,
+        std::uint32_t /*function*/,
         std::array<std::uint32_t, 4> args,
         std::uint8_t arg_count) override {
         calls.push_back(args);
