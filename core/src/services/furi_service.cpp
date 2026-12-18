@@ -171,7 +171,6 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_hal_spi_release", &FuriService::accept_noop},
         {"bt_profile_restore_default", &FuriService::return_one},
         {"bt_profile_start", &FuriService::bt_profile_start},
-        {"bt_disconnect", &FuriService::accept_noop},
         {"furi_hal_power_suppress_charge_enter", &FuriService::accept_noop},
         {"furi_hal_power_suppress_charge_exit", &FuriService::accept_noop},
         {"furi_hal_random_fill_buf", &FuriService::hal_random_fill_buf},
