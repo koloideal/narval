@@ -299,6 +299,20 @@ instructions_executed (бюджетный учёт), flow-trace/poll диагн�
     обязан сбрасывать `canvas->color=1`/`font=0`, иначе `canvas_set_color(0)` из
     одного draw callback прожигает все последующие кадры (dice_rm: чёрный экран).
 
+19. Private-стеки nested invoke_sync выводятся из ротации при blocking-конверсии. Слот
+    `stacks[depth]`, чьи фреймы принадлежат suspended-continuation'у, обязан получить
+    свежий буфер ДО возврата из invoke_sync — и индекс слота считается от фактически
+    потреблённого depth (после ++depth это depth-1). Ошибка индексации оставляет живые
+    фреймы активным слотом: следующий same-depth invoke_sync стартует с того же верха
+    стека и затирает всю return-цепочку continuation'а — размотка читает нули,
+    сигнатура pc=0/lr=0/sp в heap-области 0x20000xxx с занулённым стеком
+    (подтверждено bad_usb на устройстве: краш после выбора скрипта в модальном
+    браузере, в CLI не воспроизводился из-за иной чередовости помпов). Смежные
+    дисциплины: тред с fault'ом НЕ реинициализируется молча (context_initialized —
+    явный флаг, не выводимый из pc==0); resume-пути (wake_thread, wake_blocked,
+    work-item resume) отказываются резюмить при lr=0 — нулевой lr всегда corruption,
+    и прыжок на null маскирует причину под следствие.
+
 ### 4.3.1 Input event synthesis (firmware input service model)
 
 Инъекция Press/Release сама по себе не воспроизводит наблюдаемое поведение железа.
