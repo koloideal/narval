@@ -492,6 +492,8 @@ private:
     Result<void> widget_add_button_element(ApiInvocation& invocation);
     Result<void> widget_add_text_scroll_element(ApiInvocation& invocation);
     Result<void> widget_add_icon_element(ApiInvocation& invocation);
+    Result<void> widget_add_line_element(ApiInvocation& invocation);
+    Result<void> widget_add_circle_element(ApiInvocation& invocation);
     void draw_widget_host(WidgetObject& widget);
     Result<void> variable_item_list_alloc(ApiInvocation& invocation);
     Result<void> variable_item_list_free(ApiInvocation& invocation);
@@ -574,6 +576,7 @@ private:
     Result<void> elements_multiline_text(ApiInvocation& invocation);
     Result<void> elements_slightly_rounded_box(ApiInvocation& invocation);
     Result<void> elements_slightly_rounded_frame(ApiInvocation& invocation);
+    Result<void> elements_bold_rounded_frame(ApiInvocation& invocation);
     Result<void> elements_scrollbar_pos(ApiInvocation& invocation);
     Result<void> elements_scrollbar(ApiInvocation& invocation);
     Result<void> elements_frame(ApiInvocation& invocation);

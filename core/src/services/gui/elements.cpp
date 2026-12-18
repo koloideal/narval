@@ -439,6 +439,44 @@ Result<void> GuiService::elements_slightly_rounded_frame(ApiInvocation& invocati
     return Result<void>::success();
 }
 
+Result<void> GuiService::elements_bold_rounded_frame(ApiInvocation& invocation) {
+    // Port of firmware elements_bold_rounded_frame: white-out the interior,
+    // then a double-line rounded black frame.
+    auto canvas = canvas_from(invocation);
+    if(!canvas) return Result<void>::failure(canvas.error());
+    auto x = arg(invocation, 1);
+    auto y = arg(invocation, 2);
+    auto w = arg(invocation, 3);
+    auto h = arg(invocation, 4);
+    if(!x || !y || !w || !h) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "bold frame args"));
+    }
+    CanvasObject& c = *canvas.value();
+    const std::int32_t x0 = static_cast<std::int32_t>(x.value());
+    const std::int32_t y0 = static_cast<std::int32_t>(y.value());
+    const std::int32_t width = static_cast<std::int32_t>(w.value());
+    const std::int32_t height = static_cast<std::int32_t>(h.value());
+    const std::uint32_t saved_color = c.color;
+    c.color = 0;
+    for(std::int32_t yy = y0 + 2; yy < y0 + height - 1; ++yy) {
+        for(std::int32_t xx = x0 + 2; xx < x0 + width - 1; ++xx) {
+            set_canvas_pixel(c, xx, yy);
+        }
+    }
+    c.color = 1;
+    draw_line(c, x0 + 3, y0, x0 + width - 3, y0);
+    draw_line(c, x0 + 2, y0 + 1, x0 + width - 2, y0 + 1);
+    draw_line(c, x0, y0 + 3, x0, y0 + height - 3);
+    draw_line(c, x0 + 1, y0 + 2, x0 + 1, y0 + height - 2);
+    draw_line(c, x0 + width, y0 + 3, x0 + width, y0 + height - 3);
+    draw_line(c, x0 + width - 1, y0 + 2, x0 + width - 1, y0 + height - 2);
+    draw_line(c, x0 + 3, y0 + height, x0 + width - 3, y0 + height);
+    draw_line(c, x0 + 2, y0 + height - 1, x0 + width - 2, y0 + height - 1);
+    c.color = saved_color;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
 Result<void> GuiService::elements_scrollbar_pos(ApiInvocation& invocation) {
     // Port of firmware elements_scrollbar_pos: white-out the strip, dotted
     // line down the height, black block at the proportional position.

@@ -703,6 +703,13 @@ void GuiService::draw_widget_host(WidgetObject& widget) {
                 paint_icon(canvas, element.x, element.y, *element.icon);
             }
             break;
+        case 9: // line — firmware routes through canvas_draw_line
+            draw_line(canvas, element.x, element.y, element.w, element.h);
+            break;
+        case 10: // circle — canvas_draw_circle/disc at (x, y) with radius
+            draw_circle_impl(canvas, element.x, element.y,
+                static_cast<std::int32_t>(element.aux), element.aux2 != 0);
+            break;
         default:
             break;
         }
@@ -915,6 +922,44 @@ Result<void> GuiService::widget_add_icon_element(ApiInvocation& invocation) {
         element.icon_ptr = icon.value();
         element.icon = decode_icon_frame(invocation.memory(), icon.value(), 0);
     }
+    widget->elements.push_back(std::move(element));
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::widget_add_line_element(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto widget = handles_->get<WidgetObject>(handle.value());
+    if(!widget) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid widget"));
+    // Firmware: (widget, x1, y1, x2, y2) — kind 9, drawn as canvas_draw_line.
+    WidgetElement element;
+    element.kind = 9;
+    auto x1 = arg(invocation, 1); auto y1 = arg(invocation, 2);
+    auto x2 = arg(invocation, 3); auto y2 = arg(invocation, 4);
+    if(x1) element.x = static_cast<std::int32_t>(x1.value());
+    if(y1) element.y = static_cast<std::int32_t>(y1.value());
+    if(x2) element.w = static_cast<std::int32_t>(x2.value());
+    if(y2) element.h = static_cast<std::int32_t>(y2.value());
+    widget->elements.push_back(std::move(element));
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> GuiService::widget_add_circle_element(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto widget = handles_->get<WidgetObject>(handle.value());
+    if(!widget) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid widget"));
+    // Firmware: (widget, x, y, radius, fill) — kind 10.
+    WidgetElement element;
+    element.kind = 10;
+    auto x = arg(invocation, 1); auto y = arg(invocation, 2);
+    auto radius = arg(invocation, 3); auto fill = arg(invocation, 4);
+    if(x) element.x = static_cast<std::int32_t>(x.value());
+    if(y) element.y = static_cast<std::int32_t>(y.value());
+    if(radius) element.aux = radius.value();
+    if(fill) element.aux2 = fill.value();
     widget->elements.push_back(std::move(element));
     invocation.set_result_u32(0);
     return Result<void>::success();
