@@ -232,6 +232,11 @@ private:
     Result<void> iso4x_send_block_error(ApiInvocation& invocation);
     // iso14443-4a live slice: activation materializes the 4a data chain
     // (3a struct + 4a struct + ats) and send_block bridges to IsoDep.
+    // mf_ultralight pure geometry: type-keyed tables and version inference,
+    // exactly the firmware mf_ultralight_features table semantics.
+    Result<void> mfu_get_pages_total(ApiInvocation& invocation);
+    Result<void> mfu_get_config_page_num(ApiInvocation& invocation);
+    Result<void> mfu_get_type_by_version(ApiInvocation& invocation);
     Result<void> iso4a_send_block(ApiInvocation& invocation);
     Result<void> iso4a_get_uid(ApiInvocation& invocation);
     Result<void> iso4a_set_uid(ApiInvocation& invocation);
