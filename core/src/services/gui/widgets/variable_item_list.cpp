@@ -279,6 +279,20 @@ Result<void> GuiService::variable_item_set_current_value_text(ApiInvocation& inv
     return Result<void>::success();
 }
 
+Result<void> GuiService::variable_item_set_values_count(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto count = arg(invocation, 1);
+    if(!handle || !count) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "set values count args"));
+    auto item = handles_->get<VariableItemObject>(handle.value());
+    if(!item) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid item"));
+    item->values_count = count.value();
+    if(item->values_count != 0 && item->current_index >= item->values_count) {
+        item->current_index = 0;
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
 Result<void> GuiService::variable_item_get_context(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     if(!handle) return Result<void>::failure(handle.error());

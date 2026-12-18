@@ -338,6 +338,11 @@ private:
         std::string validator_error;
         bool validator_visible = false;
         std::uint32_t validator_shown_tick = 0;
+        // Momentum/unleashed extension: apps ask for the filename-illegal
+        // symbol keys (non-filename text entry, e.g. URLs). Narval's keyboard
+        // has no symbols page, so the flag is stored state without rendering
+        // effect — truthful no-op until a symbols page exists.
+        bool show_illegal_symbols = false;
     };
     struct ValidatorIsFileObject {
         std::string folder;
@@ -509,6 +514,7 @@ private:
     Result<void> variable_item_get_current_value_index(ApiInvocation& invocation);
     Result<void> variable_item_set_current_value_text(ApiInvocation& invocation);
     Result<void> variable_item_get_context(ApiInvocation& invocation);
+    Result<void> variable_item_set_values_count(ApiInvocation& invocation);
     Result<void> text_input_alloc(ApiInvocation& invocation);
     Result<void> text_input_free(ApiInvocation& invocation);
     Result<void> text_input_reset(ApiInvocation& invocation);
@@ -516,6 +522,7 @@ private:
     Result<void> text_input_set_header_text(ApiInvocation& invocation);
     Result<void> text_input_set_result_callback(ApiInvocation& invocation);
     Result<void> text_input_set_minimum_length(ApiInvocation& invocation);
+    Result<void> text_input_show_illegal_symbols(ApiInvocation& invocation);
     Result<void> text_input_set_validator(ApiInvocation& invocation);
     Result<void> text_input_get_validator_callback(ApiInvocation& invocation);
     Result<void> text_input_get_validator_callback_context(ApiInvocation& invocation);

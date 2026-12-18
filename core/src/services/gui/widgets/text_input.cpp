@@ -430,6 +430,17 @@ Result<void> GuiService::text_input_set_minimum_length(ApiInvocation& invocation
     return Result<void>::success();
 }
 
+Result<void> GuiService::text_input_show_illegal_symbols(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    auto show = arg(invocation, 1);
+    if(!handle || !show) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "illegal symbols args"));
+    auto input = handles_->get<TextInputObject>(handle.value());
+    if(!input) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid text input"));
+    input->show_illegal_symbols = show.value() != 0;
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
 Result<void> GuiService::text_input_set_validator(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     auto callback = arg(invocation, 1);
