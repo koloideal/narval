@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -32,8 +33,10 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowInsetsCompat
@@ -426,6 +429,11 @@ fun EmulatorScreen(
             .background(Color(0xFF111110)),
     ) {
         var layout by remember { mutableStateOf<DeviceLayout?>(null) }
+        // Static shell raster cache: everything except the lcd bitmap, the
+        // pressed-key visuals and the led is invariant per (size, backlight),
+        // so it is painted into offscreen bitmaps once and blitted back —
+        // the per-frame path no longer re-tessellates the shell geometry.
+        val shellCache = remember { ShellRenderCache() }
         // Multi-touch: every finger owns the pad zone it grabbed, so chords
         // like right+ok behave exactly like physical simultaneous presses.
         val heldByPointer = remember { mutableMapOf<androidx.compose.ui.input.pointer.PointerId, NarvalRuntime.InputKey>() }
@@ -471,7 +479,22 @@ fun EmulatorScreen(
         ) {
             val l = DeviceLayout(size)
             layout = l
-            drawDevice(l, lcdFrame, pressedKey, ledRgb, backlight = backlightOn)
+            shellCache.ensure(size, backlightOn, l)
+            val behind = shellCache.behind
+            val front = shellCache.front
+            if (behind != null && front != null) {
+                drawImage(behind)
+                drawLcdBitmap(l, lcdFrame)
+                drawImage(front)
+                drawControls(l, pressedKey, ledRgb)
+            } else {
+                // Zero-size canvas on the very first pass: nothing cached,
+                // fall back to direct drawing so the frame is never blank.
+                drawShellBehind(l, backlightOn)
+                drawLcdBitmap(l, lcdFrame)
+                drawShellFront(l, backlightOn)
+                drawControls(l, pressedKey, ledRgb)
+            }
         }
         // Pointer streams can die without a clean up-transition (cancel,
         // recomposition restart, screen exit): anything still tracked as held
@@ -580,13 +603,66 @@ private fun DrawScope.drawButtonFace(center: Offset, r: Float, pressed: Boolean)
     }
 }
 
-private fun DrawScope.drawDevice(
-    l: DeviceLayout,
-    lcdFrame: ImageBitmap?,
-    pressedKey: NarvalRuntime.InputKey?,
-    ledRgb: Int,
-    backlight: Boolean = true,
-) {
+// Static shell raster cache. The shell splits into two z-ordered layers
+// around the dynamic lcd bitmap: [behind] everything up to and including the
+// backlit glass, then the live lcd blit, then [front] the parts that must
+// composite over the screen — the dot-matrix gap grid, the acrylic glare,
+// the bezel rim — plus the button-cluster base geometry (recess, disc face,
+// ok rim) which overlaps nothing dynamic. Pressed-key visuals and the led
+// stay fully dynamic on top.
+//
+// The gap grid is baked into the front layer unconditionally even though the
+// direct path only drew it when a frame existed: its fill is the very same
+// opaque vertical gradient as the glass beneath (same colors, same start/end
+// y), and its rects sit strictly inside the glass, so over bare glass every
+// pixel — antialiased edges included — blends cover*c(y) + (1-cover)*c(y)
+// into exactly c(y). Painting it with no frame present is an exact no-op.
+private class ShellRenderCache {
+    private var cachedWidth = -1
+    private var cachedHeight = -1
+    private var cachedBacklight = false
+    var behind: ImageBitmap? = null
+        private set
+    var front: ImageBitmap? = null
+        private set
+
+    fun ensure(size: Size, backlight: Boolean, l: DeviceLayout) {
+        val w = size.width.roundToInt()
+        val h = size.height.roundToInt()
+        if (w <= 0 || h <= 0) {
+            behind = null
+            front = null
+            return
+        }
+        if (w == cachedWidth && h == cachedHeight && backlight == cachedBacklight &&
+            behind != null && front != null
+        ) {
+            return
+        }
+        cachedWidth = w
+        cachedHeight = h
+        cachedBacklight = backlight
+        behind = renderLayer(w, h) { drawShellBehind(l, backlight) }
+        front = renderLayer(w, h) { drawShellFront(l, backlight) }
+    }
+
+    private fun renderLayer(width: Int, height: Int, block: DrawScope.() -> Unit): ImageBitmap {
+        val bitmap = ImageBitmap(width, height)
+        val canvas = androidx.compose.ui.graphics.Canvas(bitmap)
+        CanvasDrawScope().draw(
+            density = Density(1f),
+            layoutDirection = LayoutDirection.Ltr,
+            canvas = canvas,
+            size = Size(width.toFloat(), height.toFloat()),
+            block = block,
+        )
+        return bitmap
+    }
+}
+
+// Static shell, everything behind the live lcd bitmap: silhouette sweep,
+// faceted body, underside details, wordmark, bezel and backlit glass.
+private fun DrawScope.drawShellBehind(l: DeviceLayout, backlight: Boolean) {
     val outerPath = roundedPolygon(l.outer, l.outerRadii)
     val plateauPath = roundedPolygon(l.plateau, l.plateauRadii)
 
@@ -703,6 +779,12 @@ private fun DrawScope.drawDevice(
         size = glassSize,
         cornerRadius = glassCorner,
     )
+}
+
+// The one truly per-frame element: the lcd pixel blit. Everything painted
+// over it in the original z-order (gap grid, acrylic, bezel) is static and
+// lives in the cached front layer.
+private fun DrawScope.drawLcdBitmap(l: DeviceLayout, lcdFrame: ImageBitmap?) {
     if (lcdFrame != null) {
         val dstLeft = l.lcdLeft
         val dstTop = l.lcdTop
@@ -716,31 +798,45 @@ private fun DrawScope.drawDevice(
             dstSize = IntSize(dstW.roundToInt(), dstH.roundToInt()),
             filterQuality = FilterQuality.None,
         )
-        // Dot-matrix texture: real lcd pixels do not bleed into each other,
-        // so a hairline of bare glass shows between them. The bitmap blit
-        // fills edge to edge; the grid is repainted on top with the very
-        // same backlight gradient as the glass, restoring the gaps in a
-        // single filled path instead of thousands of pixel rects.
-        val cw = dstW / 128f
-        val ch = dstH / 64f
-        val gapPath = Path()
-        for (x in 1..128) {
-            val gx = dstLeft + x * cw - cw * 0.1f
-            gapPath.addRect(Rect(gx, dstTop, gx + cw * 0.1f, dstTop + dstH))
-        }
-        for (y in 1..64) {
-            val gy = dstTop + y * ch - ch * 0.1f
-            gapPath.addRect(Rect(dstLeft, gy, dstLeft + dstW, gy + ch * 0.1f))
-        }
-        drawPath(
-            path = gapPath,
-            brush = Brush.verticalGradient(
-                colors = if (backlight) listOf(LcdTop, LcdBottom) else listOf(Color(0xFF9AA48E), Color(0xFF8A957F)),
-                startY = l.glassTop,
-                endY = l.glassTop + l.glassH,
-            ),
-        )
     }
+}
+
+// Static shell parts that composite over the lcd bitmap: the dot-matrix gap
+// grid, the acrylic window overlay, the bezel rim — plus the button-cluster
+// base geometry (shared recess, disc face, ok rim), which never overlaps the
+// screen and must sit under the dynamic pressed-key visuals.
+private fun DrawScope.drawShellFront(l: DeviceLayout, backlight: Boolean) {
+    // Dot-matrix texture: real lcd pixels do not bleed into each other,
+    // so a hairline of bare glass shows between them. The bitmap blit
+    // fills edge to edge; the grid is repainted on top with the very
+    // same backlight gradient as the glass, restoring the gaps in a
+    // single filled path instead of thousands of pixel rects.
+    val dstLeft = l.lcdLeft
+    val dstTop = l.lcdTop
+    val dstW = l.lcdW
+    val dstH = l.lcdH
+    val cw = dstW / 128f
+    val ch = dstH / 64f
+    val gapPath = Path()
+    for (x in 1..128) {
+        val gx = dstLeft + x * cw - cw * 0.1f
+        gapPath.addRect(Rect(gx, dstTop, gx + cw * 0.1f, dstTop + dstH))
+    }
+    for (y in 1..64) {
+        val gy = dstTop + y * ch - ch * 0.1f
+        gapPath.addRect(Rect(dstLeft, gy, dstLeft + dstW, gy + ch * 0.1f))
+    }
+    drawPath(
+        path = gapPath,
+        brush = Brush.verticalGradient(
+            colors = if (backlight) listOf(LcdTop, LcdBottom) else listOf(Color(0xFF9AA48E), Color(0xFF8A957F)),
+            startY = l.glassTop,
+            endY = l.glassTop + l.glassH,
+        ),
+    )
+    val glassRect = Offset(l.glassLeft, l.glassTop)
+    val glassSize = Size(l.glassW, l.glassH)
+    val glassCorner = CornerRadius(l.frameRadius - l.rim)
     val glassPath = Path().apply {
         addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(glassRect, glassSize), glassCorner))
     }
@@ -769,6 +865,34 @@ private fun DrawScope.drawDevice(
         style = Stroke(width = l.bodyH * 0.004f),
     )
 
+    // One shared recess for the disc and back button. Static: in the
+    // original z-order it sat after the led, but the two never overlap
+    // (hull edge is ~0.09 bodyH clear of the led glow), so hoisting it
+    // into the front layer is exact.
+    val padC = Offset(l.padCx, l.padCy)
+    val backC = Offset(l.backCx, l.backCy)
+    drawRecess(twoCircleHull(padC, l.padR * 1.075f, backC, l.backR * 1.33f), l.bodyH * 0.016f, ShellRecess)
+
+    // Directional disc face: always drawn unpressed — the cap "rocking"
+    // is done by the dynamic radial highlight and arrow recoloring on top.
+    drawButtonFace(padC, l.padR, pressed = false)
+
+    // OK rim and groove: static base under the dynamic cap.
+    drawCircle(PadRim, radius = l.okR * 1.07f, center = padC)
+    drawCircle(Color(0x33000000), radius = l.okR * 1.07f, center = padC, style = Stroke(width = l.okR * 0.06f))
+}
+
+// Everything that depends on live input state: the status led, the
+// direction-press highlight and arrow coloring, the ok and back caps.
+// Small geometry only — the expensive shell above is cached.
+private fun DrawScope.drawControls(
+    l: DeviceLayout,
+    pressedKey: NarvalRuntime.InputKey?,
+    ledRgb: Int,
+) {
+    val padC = Offset(l.padCx, l.padCy)
+    val backC = Offset(l.backCx, l.backCy)
+
     // Status led: a clear lens window, dark until the guest drives the rgb
     // led through notification sequences; lit, it glows in that color.
     val led = Offset(l.ledCx, l.ledCy)
@@ -791,18 +915,12 @@ private fun DrawScope.drawDevice(
     }
     drawCircle(Color(0xFF9FA39B), radius = ledR, center = led, style = Stroke(width = l.bodyH * 0.004f))
 
-    // One shared recess for the disc and back button.
-    val padC = Offset(l.padCx, l.padCy)
-    val backC = Offset(l.backCx, l.backCy)
-    drawRecess(twoCircleHull(padC, l.padR * 1.075f, backC, l.backR * 1.33f), l.bodyH * 0.016f, ShellRecess)
-
     // Directional disc: the cap rocks toward the held direction.
     val dirKeys = listOf(
         NarvalRuntime.InputKey.Up, NarvalRuntime.InputKey.Down,
         NarvalRuntime.InputKey.Left, NarvalRuntime.InputKey.Right,
     )
     val heldDir = dirKeys.indexOf(pressedKey)
-    drawButtonFace(padC, l.padR, pressed = false)
     val arrowR = l.padR * 0.66f
     val offsets = listOf(Offset(0f, -arrowR), Offset(0f, arrowR), Offset(-arrowR, 0f), Offset(arrowR, 0f))
     val angles = listOf(0f, 180f, -90f, 90f)
@@ -835,8 +953,6 @@ private fun DrawScope.drawDevice(
 
     // OK: flat cylinder cap in a dark groove.
     val okPressed = pressedKey == NarvalRuntime.InputKey.Ok
-    drawCircle(PadRim, radius = l.okR * 1.07f, center = padC)
-    drawCircle(Color(0x33000000), radius = l.okR * 1.07f, center = padC, style = Stroke(width = l.okR * 0.06f))
     drawButtonFace(padC, l.okR, okPressed)
 
     // Back: matte cap with the firmware return glyph engraved — head at
