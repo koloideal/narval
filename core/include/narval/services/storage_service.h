@@ -118,6 +118,10 @@ private:
     Result<void> flipper_format_write_float(ApiInvocation& invocation);
     Result<void> flipper_format_rewind(ApiInvocation& invocation);
     Result<void> flipper_format_delete_key(ApiInvocation& invocation);
+    Result<void> flipper_format_get_value_count(ApiInvocation& invocation);
+    Result<void> flipper_format_update_string(ApiInvocation& invocation);
+    Result<void> flipper_format_update_string_cstr(ApiInvocation& invocation);
+    Result<void> flipper_format_update_string_common(ApiInvocation& invocation, bool cstr);
     Result<void> flipper_format_string_alloc(ApiInvocation& invocation);
     Result<void> storage_return_ok(ApiInvocation& invocation);
     Result<void> dir_walk_alloc(ApiInvocation& invocation);
@@ -162,6 +166,7 @@ private:
     Result<void> stream_clean(ApiInvocation& invocation);
     Result<void> stream_eof(ApiInvocation& invocation);
     Result<void> stream_seek(ApiInvocation& invocation);
+    Result<void> stream_seek_to_char(ApiInvocation& invocation);
     Result<void> stream_tell(ApiInvocation& invocation);
     Result<void> stream_size(ApiInvocation& invocation);
     Result<void> stream_write(ApiInvocation& invocation);
@@ -182,6 +187,7 @@ private:
     Result<void> buffered_file_stream_alloc(ApiInvocation& invocation);
 
     Result<std::shared_ptr<StreamObject>> stream_from(ApiInvocation& invocation, std::size_t index = 0);
+    bool stream_seek_object(StreamObject& stream, std::int32_t offset, std::uint32_t offset_type);
     void stream_flush(const std::shared_ptr<StreamObject>& stream);
 
     struct FlipperFormatObject {

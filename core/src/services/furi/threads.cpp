@@ -208,6 +208,43 @@ Result<void> FuriService::kernel_tick_frequency(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+Result<void> FuriService::kernel_lock(ApiInvocation& invocation) {
+    // Verified against firmware/furi/core/kernel.h:41-47 and kernel.c:39-67:
+    // lock returns the previous state (0 unlocked, 1 locked) and enters the
+    // locked state. Narval has no preemption between host service calls, so
+    // this is a software state transition only — no scheduler is suspended.
+    const std::int32_t previous = kernel_lock_state_;
+    kernel_lock_state_ = 1;
+    invocation.set_result_u32(static_cast<std::uint32_t>(previous));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::kernel_unlock(ApiInvocation& invocation) {
+    // firmware/furi/core/kernel.c:69-92: unlock likewise returns the
+    // previous state while ending in the unlocked state.
+    const std::int32_t previous = kernel_lock_state_;
+    kernel_lock_state_ = 0;
+    invocation.set_result_u32(static_cast<std::uint32_t>(previous));
+    return Result<void>::success();
+}
+
+Result<void> FuriService::kernel_restore_lock(ApiInvocation& invocation) {
+    // Verified against firmware/furi/core/kernel.h:56-66 and
+    // kernel.c:94-119: restore accepts exactly 0/1, applies that state, and
+    // returns the new state; any other value is FuriStatusError (-1) and does
+    // not represent a valid new lock state.
+    auto lock = arg(invocation, 0);
+    if(!lock) return Result<void>::failure(lock.error());
+    const std::int32_t value = static_cast<std::int32_t>(lock.value());
+    if(value == 0 || value == 1) {
+        kernel_lock_state_ = value;
+        invocation.set_result_u32(static_cast<std::uint32_t>(value));
+    } else {
+        invocation.set_result_u32(static_cast<std::uint32_t>(-1));
+    }
+    return Result<void>::success();
+}
+
 Result<void> FuriService::thread_set_callback(ApiInvocation& invocation) {
     auto handle = arg(invocation, 0);
     auto entry = arg(invocation, 1);
@@ -234,6 +271,73 @@ Result<void> FuriService::thread_set_stack_size(ApiInvocation& invocation) {
     if(!handle || !size) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "set stack args"));
     auto thread = handles_->get<ThreadObject>(handle.value());
     if(thread) thread->stack_size = size.value();
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::thread_set_appid(ApiInvocation& invocation) {
+    // Verified against firmware/furi/core/thread.h:188-196 and
+    // thread.c:285-293: furi_thread_set_appid(FuriThread*, const char*)
+    // copies the string into per-thread metadata; NULL clears it. Firmware
+    // additionally requires the thread to be stopped; accepting the metadata
+    // update here is the non-crashing minimal runtime behavior.
+    auto handle = arg(invocation, 0);
+    auto appid_ptr = arg(invocation, 1);
+    if(!handle || !appid_ptr) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "set appid args"));
+    }
+    auto thread = handles_->get<ThreadObject>(handle.value());
+    if(thread) {
+        if(appid_ptr.value() == 0) {
+            thread->appid.clear();
+        } else {
+            auto appid = read_guest_cstring(invocation.memory(), GuestPtr{appid_ptr.value()});
+            if(!appid) return Result<void>::failure(appid.error());
+            thread->appid = std::move(appid.value());
+        }
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> FuriService::thread_set_stdout_callback(ApiInvocation& invocation) {
+    // Verified against firmware/furi/core/thread.h:497-500, thread.c:783-788
+    // and targets/f7/api_symbols.csv:1961: the exported firmware signature is
+    // furi_thread_set_stdout_callback(FuriThreadStdoutWriteCallback, void*) —
+    // it targets the CURRENT thread; there is no FuriThread* first argument in
+    // the pinned firmware. Narval does not route stdout yet, but stores the
+    // callback/context in the executing worker object (or the host-side main
+    // thread metadata object when called from the main context).
+    //
+    // Compatibility note: some corpus documentation described an older
+    // (thread, callback) shape. Handles are small integers while guest code
+    // pointers live in the loaded-image window, so if r0 resolves as a
+    // ThreadObject we accept that legacy shape harmlessly; the verified
+    // current-firmware shape above remains the primary interpretation.
+    auto first = arg(invocation, 0);
+    auto second = arg(invocation, 1);
+    if(!first || !second) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "stdout callback args"));
+    }
+
+    std::shared_ptr<ThreadObject> target;
+    std::uint32_t callback = first.value();
+    std::uint32_t context = second.value();
+    if(auto explicit_thread = handles_->get<ThreadObject>(first.value())) {
+        target = std::move(explicit_thread);
+        callback = second.value();
+        context = 0;
+    } else if(executing_thread_handle_ != 0) {
+        target = handles_->get<ThreadObject>(executing_thread_handle_);
+        if(!target) target = main_thread_object_;
+    } else {
+        target = main_thread_object_;
+    }
+
+    if(target) {
+        target->stdout_callback = callback;
+        target->stdout_context = context;
+    }
     invocation.set_result_u32(0);
     return Result<void>::success();
 }

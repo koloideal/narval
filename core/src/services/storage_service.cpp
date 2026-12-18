@@ -90,6 +90,7 @@ Result<void> StorageService::register_handlers(ApiDispatcher& dispatcher) {
         {"stream_clean", &StorageService::stream_clean},
         {"stream_eof", &StorageService::stream_eof},
         {"stream_seek", &StorageService::stream_seek},
+        {"stream_seek_to_char", &StorageService::stream_seek_to_char},
         {"stream_tell", &StorageService::stream_tell},
         {"stream_size", &StorageService::stream_size},
         {"stream_write", &StorageService::stream_write},
@@ -150,6 +151,9 @@ Result<void> StorageService::register_handlers(ApiDispatcher& dispatcher) {
         {"flipper_format_rewind", &StorageService::flipper_format_rewind},
         {"flipper_format_get_raw_stream", &StorageService::flipper_format_get_raw_stream},
         {"flipper_format_delete_key", &StorageService::flipper_format_delete_key},
+        {"flipper_format_get_value_count", &StorageService::flipper_format_get_value_count},
+        {"flipper_format_update_string", &StorageService::flipper_format_update_string},
+        {"flipper_format_update_string_cstr", &StorageService::flipper_format_update_string_cstr},
     };
     for(const auto& [name, method] : handlers) {
         auto registered = dispatcher.register_handler(name, [this, method](ApiInvocation& invocation) {
@@ -746,6 +750,10 @@ Result<void> StorageService::flipper_format_file_open_existing(ApiInvocation& in
     buffer << in.rdbuf();
     format->lines = split_lines(buffer.str());
     format->path = path.value();
+    // firmware/lib/flipper_format/flipper_format.c:52-55 opens existing
+    // keyfiles FSAM_READ_WRITE; update_* APIs depend on that even when the
+    // caller only modifies one key much later.
+    format->writable = true;
     format->scan_pos = 0;
     invocation.set_result_u32(1);
     return Result<void>::success();
@@ -1163,6 +1171,99 @@ Result<void> StorageService::flipper_format_delete_key(ApiInvocation& invocation
     return Result<void>::success();
 }
 
+Result<void> StorageService::flipper_format_get_value_count(ApiInvocation& invocation) {
+    // Signature verified in firmware/targets/f7/api_symbols.csv:1185
+    // (bool flipper_format_get_value_count(FlipperFormat*, const char*, uint32_t*)).
+    // Semantics verified against firmware/lib/flipper_format/flipper_format.c:188-195
+    // and flipper_format_stream.c:450-482: scan forward from the current key
+    // position, count whitespace-separated values on the first matching key,
+    // write uint32 count, and restore the input position whether successful
+    // or not. The line model's scan_pos is therefore deliberately left
+    // unchanged here.
+    auto handle = arg(invocation, 0);
+    auto key_ptr = arg(invocation, 1);
+    auto count_ptr = arg(invocation, 2);
+    if(!handle || !key_ptr || !count_ptr) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "value count args"));
+    }
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid format"));
+    auto key = read_guest_cstring(invocation.memory(), GuestPtr{key_ptr.value()});
+    if(!key) return Result<void>::failure(key.error());
+
+    const std::size_t index = find_key(format->lines, key.value(), format->scan_pos);
+    if(index >= format->lines.size()) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+
+    const auto values = split_values(format->lines[index]);
+    const std::uint32_t count = static_cast<std::uint32_t>(values.size());
+    auto written = invocation.memory().write_u32(GuestPtr{count_ptr.value()}, count);
+    if(!written) return Result<void>::failure(written.error());
+    invocation.set_result_u32(count != 0 ? 1 : 0);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::flipper_format_update_string(ApiInvocation& invocation) {
+    return flipper_format_update_string_common(invocation, false);
+}
+
+Result<void> StorageService::flipper_format_update_string_cstr(ApiInvocation& invocation) {
+    return flipper_format_update_string_common(invocation, true);
+}
+
+Result<void> StorageService::flipper_format_update_string_common(ApiInvocation& invocation, bool cstr) {
+    // Signatures verified in firmware/targets/f7/api_symbols.csv:1217-1218.
+    // Semantics verified against firmware/lib/flipper_format/flipper_format.c:440-468
+    // and flipper_format_stream.c:487-530: update rewinds, finds the first
+    // matching key, replaces that complete key line in place (preserving all
+    // unrelated bytes around it), leaves the RW position after the inserted
+    // data, and fails rather than appending when the key does not exist.
+    // Narval's keyfile model is line-based, so replacing the indexed line is
+    // the exact equivalent of firmware's delete-and-insert byte splice.
+    auto handle = arg(invocation, 0);
+    auto key_ptr = arg(invocation, 1);
+    auto value_ptr = arg(invocation, 2);
+    if(!handle || !key_ptr || !value_ptr) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "update string args"));
+    }
+    auto format = handles_->get<FlipperFormatObject>(handle.value());
+    if(!format) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "invalid format"));
+    auto key = read_guest_cstring(invocation.memory(), GuestPtr{key_ptr.value()});
+    if(!key) return Result<void>::failure(key.error());
+
+    std::string value;
+    if(cstr) {
+        if(value_ptr.value() != 0) {
+            auto text = read_guest_cstring(invocation.memory(), GuestPtr{value_ptr.value()});
+            if(!text) return Result<void>::failure(text.error());
+            value = std::move(text.value());
+        }
+    } else {
+        if(!string_reader_) {
+            invocation.set_result_u32(0);
+            return Result<void>::success();
+        }
+        value = string_reader_(value_ptr.value(), invocation.memory());
+    }
+
+    if(format->string_handle == 0 && !format->writable) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    const std::size_t index = find_key(format->lines, key.value());
+    if(index >= format->lines.size()) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    format->lines[index] = key.value() + ": " + value;
+    format->scan_pos = index + 1;
+    format->dirty = true;
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
 
 Result<void> StorageService::simply_remove(ApiInvocation& invocation) {
     auto path_ptr = arg(invocation, 1);
@@ -1252,25 +1353,92 @@ Result<void> StorageService::stream_eof(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+bool StorageService::stream_seek_object(StreamObject& stream, std::int32_t offset, std::uint32_t offset_type) {
+    // Verified against firmware/lib/toolbox/stream/stream.h:14-18:
+    // StreamOffsetFromCurrent=0, StreamOffsetFromStart=1,
+    // StreamOffsetFromEnd=2. Both file_stream.c:87-119 and
+    // string_stream.c:62-98 clamp failed negative seeks to 0 and failed
+    // past-end seeks to size, returning false in either case.
+    std::int64_t base = 0;
+    if(offset_type == 0) base = static_cast<std::int64_t>(stream.position);
+    else if(offset_type == 1) base = 0;
+    else if(offset_type == 2) base = static_cast<std::int64_t>(stream.buffer.size());
+    else {
+        return false;
+    }
+
+    const std::int64_t target = base + static_cast<std::int64_t>(offset);
+    if(target < 0) {
+        stream.position = 0;
+        return false;
+    }
+    if(target > static_cast<std::int64_t>(stream.buffer.size())) {
+        stream.position = stream.buffer.size();
+        return false;
+    }
+    stream.position = static_cast<std::size_t>(target);
+    return true;
+}
+
 Result<void> StorageService::stream_seek(ApiInvocation& invocation) {
-    // offset_type: 0 from start, 1 from current, 2 from end (StreamOffset).
     auto stream = stream_from(invocation);
     if(!stream) return Result<void>::failure(stream.error());
     auto offset = arg(invocation, 1);
     auto type = arg(invocation, 2);
     if(!offset || !type) return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "seek args"));
-    const std::int64_t off = static_cast<std::int32_t>(offset.value());
-    const auto& buffer = stream.value()->buffer;
-    std::int64_t base = 0;
-    if(type.value() == 1) base = static_cast<std::int64_t>(stream.value()->position);
-    else if(type.value() == 2) base = static_cast<std::int64_t>(buffer.size());
-    const std::int64_t target = base + off;
-    if(target < 0) {
-        invocation.set_result_u32(0);
-        return Result<void>::success();
+    const bool result = stream_seek_object(
+        *stream.value(), static_cast<std::int32_t>(offset.value()), type.value());
+    invocation.set_result_u32(result ? 1 : 0);
+    return Result<void>::success();
+}
+
+Result<void> StorageService::stream_seek_to_char(ApiInvocation& invocation) {
+    // Signature verified in firmware/targets/f7/api_symbols.csv:3453
+    // (bool stream_seek_to_char(Stream*, char, StreamDirection)). Semantics
+    // verified against firmware/lib/toolbox/stream/stream.h:20-22 and
+    // stream.c:29-105. StreamDirectionForward=0 starts searching at the
+    // SECOND character (it seeks +1 before reading); StreamDirectionBackward=1
+    // searches only characters strictly before the input position. Failure
+    // restores the original position.
+    auto stream = stream_from(invocation);
+    if(!stream) return Result<void>::failure(stream.error());
+    auto c_arg = arg(invocation, 1);
+    auto direction = arg(invocation, 2);
+    if(!c_arg || !direction) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "seek to char args"));
     }
-    stream.value()->position = static_cast<std::size_t>(target);
-    invocation.set_result_u32(1);
+
+    auto* object = stream.value().get();
+    const std::size_t old_position = object->position;
+    const char needle = static_cast<char>(c_arg.value() & 0xff);
+    bool found = false;
+
+    if(direction.value() == 0) {
+        if(stream_seek_object(*object, 1, 0)) {
+            for(std::size_t i = object->position; i < object->buffer.size(); ++i) {
+                if(static_cast<char>(object->buffer[i]) == needle) {
+                    object->position = i;
+                    found = true;
+                    break;
+                }
+            }
+        }
+    } else if(direction.value() == 1) {
+        if(object->position != 0 && object->position <= object->buffer.size()) {
+            for(std::size_t i = object->position; i-- > 0;) {
+                if(static_cast<char>(object->buffer[i]) == needle) {
+                    object->position = i;
+                    found = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if(!found) {
+        object->position = old_position;
+    }
+    invocation.set_result_u32(found ? 1 : 0);
     return Result<void>::success();
 }
 

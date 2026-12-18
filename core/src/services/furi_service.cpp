@@ -113,6 +113,8 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_thread_get_return_code", &FuriService::thread_get_return_code},
         {"furi_thread_get_id", &FuriService::thread_get_id},
         {"furi_thread_set_name", &FuriService::thread_set_name},
+        {"furi_thread_set_appid", &FuriService::thread_set_appid},
+        {"furi_thread_set_stdout_callback", &FuriService::thread_set_stdout_callback},
         {"furi_thread_get_state", &FuriService::thread_get_state},
         {"furi_thread_flags_set", &FuriService::thread_flags_set},
         {"furi_thread_flags_get", &FuriService::thread_flags_get},
@@ -178,6 +180,9 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_hal_usb_disable", &FuriService::accept_noop},
         {"expansion_disable", &FuriService::expansion_control},
         {"furi_kernel_get_tick_frequency", &FuriService::kernel_tick_frequency},
+        {"furi_kernel_lock", &FuriService::kernel_lock},
+        {"furi_kernel_unlock", &FuriService::kernel_unlock},
+        {"furi_kernel_restore_lock", &FuriService::kernel_restore_lock},
         {"furi_thread_set_callback", &FuriService::thread_set_callback},
         {"furi_thread_set_context", &FuriService::thread_set_context},
         {"furi_thread_set_stack_size", &FuriService::thread_set_stack_size},
@@ -275,6 +280,7 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"strint_to_uint64", &FuriService::strint_to_uint64},
         {"input_get_key_name", &FuriService::input_get_key_name},
         {"input_get_type_name", &FuriService::input_get_type_name},
+        {"locale_format_time", &FuriService::locale_format_time},
         {"locale_format_date", &FuriService::locale_format_date},
         {"locale_get_time_format", &FuriService::locale_enum},
         {"locale_get_date_format", &FuriService::locale_enum},
@@ -889,8 +895,59 @@ Result<void> FuriService::log_set_level(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+Result<void> FuriService::locale_format_time(ApiInvocation& invocation) {
+    // Verified against firmware/applications/services/locale/locale.h:74-78
+    // and locale.c:37-67: LocaleTimeFormat24h=0, LocaleTimeFormat12h=1.
+    // DateTime layout is firmware/lib/datetime/datetime.h:12-20 with C
+    // alignment: u8 hour@0, minute@1, second@2, day@3, month@4, u16 year@6,
+    // u8 weekday@8 (10 bytes total). The firmware's exact 12h edge behavior
+    // is preserved: hour 12 is AM because only hours > 12 become PM.
+    auto handle = arg(invocation, 0);
+    auto ptr = arg(invocation, 1);
+    auto format = arg(invocation, 2);
+    auto show_seconds = arg(invocation, 3);
+    if(!handle) return Result<void>::failure(handle.error());
+    if(!ptr) return Result<void>::failure(ptr.error());
+    if(!format) return Result<void>::failure(format.error());
+    if(!show_seconds) return Result<void>::failure(show_seconds.error());
+    auto raw = invocation.memory().read(GuestPtr{ptr.value()}, 10);
+    if(!raw) return Result<void>::failure(raw.error());
+    const auto* b = raw.value().data();
+    unsigned hour = static_cast<unsigned>(b[0]);
+    const unsigned minute = static_cast<unsigned>(b[1]);
+    const unsigned second = static_cast<unsigned>(b[2]);
+    const char* suffix = nullptr;
+    if(format.value() == 1) {
+        if(hour > 12) {
+            hour -= 12;
+            suffix = "PM";
+        } else {
+            suffix = "AM";
+        }
+        if(hour == 0) hour = 12;
+    }
+
+    char buf[24];
+    if(show_seconds.value() != 0) {
+        std::snprintf(buf, sizeof(buf), "%02u:%02u:%02u", hour, minute, second);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%02u:%02u", hour, minute);
+    }
+    std::string text{buf};
+    if(suffix != nullptr) {
+        text += ' ';
+        text += suffix;
+    }
+    auto written = write_string_object(handle.value(), text, invocation.memory());
+    if(!written) return Result<void>::failure(written.error());
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
 Result<void> FuriService::locale_format_date(ApiInvocation& invocation) {
     // locale_format_date(FuriString*, const DateTime*, LocaleDateFormat, const char* sep)
+    // Verified against firmware/applications/services/locale/locale.c:70-107;
+    // enum values are locale.h:21-25 (DMY=0, MDY=1, YMD=2).
     auto handle = arg(invocation, 0);
     auto ptr = arg(invocation, 1);
     auto format = arg(invocation, 2);

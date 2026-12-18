@@ -59,6 +59,15 @@ public:
         std::uint32_t context_arg = 0;
         std::uint32_t stack_size = 0;
         std::string name;
+        // firmware/furi/core/thread.c:285-293 duplicates appid into thread
+        // metadata. It is diagnostic ownership metadata in narval too; the
+        // app-scoped vfs appid itself is established at FAP load time.
+        std::string appid;
+        // firmware/furi/core/thread.c:783-788 stdout configuration is
+        // per-thread (callback + context). Stored but not routed: stdout
+        // piping is outside the current runtime slice.
+        std::uint32_t stdout_callback = 0;
+        std::uint32_t stdout_context = 0;
         CpuContext context;
         std::uint32_t stack_ptr = 0;
         bool started = false;
@@ -72,6 +81,10 @@ public:
     // Threads that are started and not finished; the runtime host executes
     // them cooperatively through RuntimeSession::run_context_slice.
     std::vector<std::pair<std::uint32_t, std::shared_ptr<ThreadObject>>> live_threads();
+    // RuntimeHost scopes this to the worker currently executing a CPU slice;
+    // zero means the main context or a callback work item. Needed only for
+    // firmware APIs whose implicit target is "the current thread".
+    void set_executing_thread_handle(std::uint32_t handle) { executing_thread_handle_ = handle; }
     void mark_thread_blocked(std::shared_ptr<ThreadObject> thread, WaitDescriptor wait);
     void wake_thread(std::shared_ptr<ThreadObject> thread, std::uint32_t result);
 
@@ -335,9 +348,14 @@ private:
         std::uint32_t placeholder = 0;
     };
     Result<void> kernel_tick_frequency(ApiInvocation& invocation);
+    Result<void> kernel_lock(ApiInvocation& invocation);
+    Result<void> kernel_unlock(ApiInvocation& invocation);
+    Result<void> kernel_restore_lock(ApiInvocation& invocation);
     Result<void> thread_set_callback(ApiInvocation& invocation);
     Result<void> thread_set_context(ApiInvocation& invocation);
     Result<void> thread_set_stack_size(ApiInvocation& invocation);
+    Result<void> thread_set_appid(ApiInvocation& invocation);
+    Result<void> thread_set_stdout_callback(ApiInvocation& invocation);
     Result<void> thread_flags_wait(ApiInvocation& invocation);
     Result<void> stream_buffer_alloc(ApiInvocation& invocation);
     Result<void> stream_buffer_free(ApiInvocation& invocation);
@@ -393,6 +411,7 @@ private:
     // caches the pointer — const-char* firmware answers must stay valid for
     // the rest of the run because apps may hold them indefinitely.
     Result<std::uint32_t> materialize_static_string(GuestMemory& memory, const char* text);
+    Result<void> locale_format_time(ApiInvocation& invocation);
     Result<void> locale_format_date(ApiInvocation& invocation);
     Result<void> locale_enum(ApiInvocation& invocation);
     Result<void> pseudo_thread_id(ApiInvocation& invocation);
@@ -400,6 +419,15 @@ private:
     HandleTable* handles_;
     GuestHeap* heap_;
     GuestWorkQueue* work_queue_;
+    std::uint32_t executing_thread_handle_ = 0;
+    // The main context is not scheduled through a HandleTable ThreadObject,
+    // but firmware still gives it per-thread stdio metadata. This object is
+    // host-side metadata only; it is never exposed as a thread handle.
+    std::shared_ptr<ThreadObject> main_thread_object_ = std::make_shared<ThreadObject>();
+    // Software kernel-lock state only: narval service calls are not preempted,
+    // but keeping the state preserves the firmware-visible previous/new lock
+    // return contract (furi/core/kernel.c:39-119).
+    std::int32_t kernel_lock_state_ = 0;
     PeripheralService* peripherals_ = nullptr;
     std::uint32_t input_pubsub_handle_ = 0;
     std::uint32_t power_pubsub_handle_ = 0;

@@ -401,7 +401,9 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
                 thread->context.r[0] = thread->context_arg;
                 thread->context_initialized = true;
             }
+            impl_->furi->set_executing_thread_handle(thread_handle);
             auto sliced = impl_->session->run_context_slice(thread->context, 1500);
+            impl_->furi->set_executing_thread_handle(0);
             if(!sliced) {
                 // A guest thread fault is a real defect signal (null jumps,
                 // corrupted frames, emulation gaps). Swallowing it hid the
