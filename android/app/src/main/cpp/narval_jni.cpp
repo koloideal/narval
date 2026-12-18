@@ -369,6 +369,15 @@ void runtime_loop(std::shared_ptr<RuntimeEntry> entry) {
         // the loop from busy-spinning the core.
         if(!pump_had_work) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } else {
+            // Fairness under saturation: frame delivery uses try_lock and
+            // degrades to a skipped beat on contention, so a back-to-back
+            // pump that never yields the mutex starves the UI thread of
+            // frames even while the guest races ahead. yield() hands the
+            // scheduler a chance to run the ui side inside the
+            // unlock/relock window — microseconds against a working pump
+            // that itself takes hundreds of them.
+            std::this_thread::yield();
         }
     }
     entry->running.store(false);
