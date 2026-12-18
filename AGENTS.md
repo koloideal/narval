@@ -257,20 +257,39 @@ double-free — tolerated no-op по инварианту 4.1.9. Handles мон�
     То же касается полей bool/enum внутри materialized struct: 4-байтовое допущение сдвигает
     все последующие поля (см. 4.4.2 про точные C-layout'ы).
 
-### 4.3.0 CPU hook cost decision (измерено 2025-12)
+### 4.3.0 CPU hook cost decision (перевернуто 2025-12-18, измерено)
 
-Глобальный UC_HOOK_CODE на каждой инструкции стоит **2.3x замедления** чистой
-эмуляции (микробенчмарк: 80.6M insn/s без хука vs 35.3M с хуком, thumb tight
-loop, Cortex-M4). Хук нужен для: детекции api-thunk hits, подсчёта
-instructions_executed (бюджетный учёт), flow-trace/poll диагностики.
-Замена на ranged hooks (begin/end по thunk-окнам) возможна, но подсчёт
-инструкций теряет точность — а бюджетный учёт часть центрального инварианта
-шедулера. **Решение: не трогать.** Реальная нагрузка wait-dominated: tetris
-за прогон исполняет ~155k guest-инструкций — это 2-10мс чистой эмуляции на
-730мс общего wall-time, остальное host-side сервисы и pump. Ускорение
-эмуляции в 2.3x дало бы <1% на реальных приложениях. Если когда-нибудь
-появится compute-bound класс приложений — пересмотреть через ranged hooks
-+ точный подсчёт (vendored unicorn patch для expose internal count).
+Исходное решение «не трогать» базировалось на неверной атрибуции: считалось,
+что налог 2.3x — цена per-instruction hook'а как такового. Свежий
+микробенчмарк (thumb tight loop, Cortex-M4, тот же стенд):
+
+- одиночный пользовательский UC_HOOK_CODE, count=0: **93-110M insn/s** — налога нет;
+- ДВА per-instruction hook'а: **37-40M insn/s** — вот истинный механизм;
+- uc_emu_start count>0 реализован внутри unicorn регистрацией СКРЫТОГО
+  второго UC_HOOK_CODE (`hook_count_cb` в uc.c) — вот откуда была пара;
+- UC_HOOK_MEM_INVALID событийный и налога не создаёт.
+
+**Текущая архитектура**: ровно ОДИН UC_HOOK_CODE — точный per-instruction
+счёт, детекция thunk до исполнения и бюджетный стоп (`uc_emu_stop` внутри
+хука при достижении budget_limit). count параметру uc_emu_start ВСЕГДА 0 —
+иначе unicorn молча добавляет второй hook и налог 2.4x возвращается.
+Backup thunk-детекция: udf в thunk-памяти фолтит UC_ERR_INSN_INVALID с pc
+точно на входе thunk — срабатывает, если hook-путь когда-либо сломается.
+Запрещено добавлять второй UC_HOOK_CODE/UC_HOOK_INSN без измерения пары.
+
+Дополнительно измеренные стоимости (mode7_demo как io-heavy эталон,
+~2800 storage_file_read/слайс):
+- capture/restore регистров — batch-вариант (uc_reg_read/write_batch),
+  ~100 индивидуальных qemu-переходов на цикл было упаковано в 4;
+- остаточная стоимость API dispatch — сам цикл emu stop/start, память
+  и service logic — архитектурная цена HLE, не устранена.
+
+Android pump loop: адаптивный сон — sleep(1ms) только при отсутствии работы
+(RuntimeSliceResult.work_done: callbacks/threads/main). До этого потолок
+был ~1000 pump/сек × 4000 инстр = 4M insn/s для main-context compute —
+single-digit fps для software renderer'ов независимо от скорости эмуляции.
+Бюджет main-слайса поднят 4000 -> 16000 (задержка инпута <200мкс при
+90M insn/s — неощутима).
 
 ### 4.3 Scheduler и callbacks
 

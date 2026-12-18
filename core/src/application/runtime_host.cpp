@@ -356,15 +356,18 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
     if(!impl_->session) {
         return Result<RuntimeSliceResult>::failure(host_error(ErrorCode::InvalidArgument, "no FAP is loaded"));
     }
+    std::uint64_t thread_instructions = 0;
 
     // Guest callbacks run first: they are the producers that can satisfy a
     // blocked main context (input events, timer expirations).
+    bool callback_worked = false;
     for(std::size_t i = 0; i < impl_->options.work_items_per_pump; ++i) {
         auto pumped = impl_->session->pump_guest_work(impl_->options.callback_instruction_budget);
         if(!pumped) {
             return Result<RuntimeSliceResult>::failure(pumped.error());
         }
         if(!pumped.value()) break;
+        callback_worked = true;
     }
 
     // Input/navigation callback results drive the view dispatcher state
@@ -411,6 +414,7 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
             impl_->furi->set_executing_thread_handle(thread_handle);
             auto sliced = impl_->session->run_context_slice(thread->context, 1500);
             impl_->furi->set_executing_thread_handle(0);
+            if(sliced) thread_instructions += sliced.value().instructions_executed;
             if(!sliced) {
                 // A guest thread fault is a real defect signal (null jumps,
                 // corrupted frames, emulation gaps). Swallowing it hid the
@@ -480,12 +484,17 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
     if(impl_->session->blocked()) {
         result.status = RuntimeSliceStatus::Blocked;
         result.wait = impl_->session->blocked_wait();
+        result.instructions_executed += thread_instructions;
+        result.work_done = callback_worked || thread_instructions != 0;
         return Result<RuntimeSliceResult>::success(result);
     }
 
     auto executed = impl_->session->run_slice(max_instructions);
     if(!executed) return executed;
     result = executed.value();
+    result.work_done = callback_worked || thread_instructions != 0 ||
+        result.instructions_executed != 0;
+    result.instructions_executed += thread_instructions;
 
     if(result.status == RuntimeSliceStatus::Finished && !impl_->final_return_value) {
         impl_->final_return_value = result.return_value.value_or(0);
@@ -506,6 +515,10 @@ void RuntimeHost::advance_time(std::uint32_t milliseconds) {
         }
     }
     for(const auto& expired : impl_->furi->collect_expired_timers()) {
+        if(std::getenv("NARVAL_TRACE_TIMER")) {
+            fprintf(stderr, "[timer] expiry cb=%x ctx=%u tick=%u\n",
+                expired.callback, expired.context, impl_->furi->current_tick());
+        }
         GuestWorkItem item;
         item.function = GuestPtr{expired.callback};
         item.args = {expired.context, 0, 0, 0};

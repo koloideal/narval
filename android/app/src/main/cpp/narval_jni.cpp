@@ -331,6 +331,7 @@ void runtime_loop(std::shared_ptr<RuntimeEntry> entry) {
     // Input press synthesis and guest timers key off this clock, so it must
     // track wall time, not loop cadence.
     std::int64_t carry_ns = 0;
+    bool pump_had_work = false;
     while(!entry->stop_requested.load()) {
         if(entry->paused.load()) {
             // Frozen: virtual time must not advance, or input long-press
@@ -343,13 +344,14 @@ void runtime_loop(std::shared_ptr<RuntimeEntry> entry) {
         {
             std::lock_guard lock(entry->mutex);
             if(entry->host->finished()) break;
-            auto result = entry->host->pump_once(4000);
+            auto result = entry->host->pump_once(16000);
             if(!result) {
                 entry->pump_error = result.error().message;
                 __android_log_print(
                     ANDROID_LOG_ERROR, "narval", "pump died: %s", entry->pump_error.c_str());
                 break;
             }
+            pump_had_work = result.value().work_done;
             const auto now = clock::now();
             carry_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count();
             last = now;
@@ -359,7 +361,15 @@ void runtime_loop(std::shared_ptr<RuntimeEntry> entry) {
                 entry->host->advance_time(static_cast<std::uint32_t>(whole_ms));
             }
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        // Adaptive idle sleep: an unconditional 1ms sleep caps the pump rate
+        // below 1kHz, which for compute-heavy apps (software renderers doing
+        // millions of guest instructions per frame) means single-digit fps no
+        // matter how fast emulation itself is. When the runtime is genuinely
+        // idle — blocked app, no callbacks, no thread work — sleeping keeps
+        // the loop from busy-spinning the core.
+        if(!pump_had_work) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
     }
     entry->running.store(false);
 }

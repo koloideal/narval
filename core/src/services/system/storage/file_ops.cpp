@@ -99,6 +99,10 @@ Result<void> StorageService::file_open(ApiInvocation& invocation) {
     object->path = path.value();
     object->open = object->stream.is_open();
     object->error = object->open ? fse_ok : fse_internal;
+    if(std::getenv("NARVAL_TRACE_STORAGE")) {
+        fprintf(stderr, "[storage] open %s -> %s %s\n", path.value().c_str(),
+            resolved.value().string().c_str(), object->open ? "OK" : "FAIL");
+    }
     invocation.set_result_u32(object->open ? 1 : 0);
     return Result<void>::success();
 }

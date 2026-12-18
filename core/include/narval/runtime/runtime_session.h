@@ -39,6 +39,12 @@ enum class RuntimeSliceStatus {
 struct RuntimeSliceResult {
     RuntimeSliceStatus status = RuntimeSliceStatus::Failed;
     std::uint64_t instructions_executed = 0;
+    // True when the pump performed any guest-visible work (callback item,
+    // thread slice, or main-context instructions). The Android loop uses
+    // this to sleep only when the runtime is genuinely idle — an
+    // unconditional per-pump sleep caps compute-heavy apps to single-digit
+    // fps regardless of emulation speed.
+    bool work_done = false;
     std::optional<std::uint32_t> return_value;
     std::optional<std::uint32_t> result_when_woken;
     std::optional<WaitDescriptor> wait;

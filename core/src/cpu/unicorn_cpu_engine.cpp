@@ -57,6 +57,14 @@ constexpr int general_registers[13] = {
     UC_ARM_REG_R12,
 };
 
+constexpr int core_register_ids[5] = {
+    UC_ARM_REG_SP,
+    UC_ARM_REG_LR,
+    UC_ARM_REG_PC,
+    UC_ARM_REG_CPSR,
+    UC_ARM_REG_FPSCR,
+};
+
 int fp_register(std::size_t index) {
     return UC_ARM_REG_S0 + static_cast<int>(index);
 }
@@ -339,6 +347,7 @@ struct UnicornCpuEngine::Impl {
     std::unique_ptr<UnicornGuestMemory> memory;
     uc_hook code_hook_handle = 0;
     std::uint64_t instructions_executed = 0;
+    std::uint64_t budget_limit = 0;
     std::uint32_t last_hook_pc = 0;
     bool api_thunk_hit = false;
     std::uint32_t api_thunk_hit_pc = 0;
@@ -435,9 +444,20 @@ struct UnicornCpuEngine::Impl {
     }
 };
 
-void UnicornCpuEngine::code_hook(uc_engine* uc, std::uint64_t address, std::uint32_t, void* user_data) {
+void UnicornCpuEngine::code_hook(uc_engine* uc, std::uint64_t address, std::uint32_t size, void* user_data) {
+    (void)size;
     auto* impl = static_cast<UnicornCpuEngine::Impl*>(user_data);
     ++impl->instructions_executed;
+    // Budget enforcement lives in this hook rather than the uc_emu_start
+    // count parameter: unicorn implements count>0 by registering its own
+    // internal UC_HOOK_CODE, and *two* per-instruction hooks cost 2.4x
+    // emulation speed (37.6M insn/s) while a single one is nearly free
+    // (93-110M insn/s — measured thumb tight loop, Cortex-M4). UC_HOOK_MEM_INVALID
+    // is event-driven and does not impose the second-hook tax, so the engine
+    // must never run a second UC_HOOK_CODE — count is always passed as 0.
+    if(impl->instructions_executed >= impl->budget_limit) {
+        (void)uc_emu_stop(uc);
+    }
     impl->last_hook_pc = static_cast<std::uint32_t>(address);
     if(impl->pc_sample_every != 0 && impl->instructions_executed % impl->pc_sample_every == 0) {
         fprintf(stderr, "[pcsample] pc=0x%08x\n", impl->last_hook_pc);
@@ -581,61 +601,75 @@ GuestMemory& UnicornCpuEngine::memory() {
 }
 
 Result<void> UnicornCpuEngine::restore(const CpuContext& context) {
-    for(std::size_t i = 0; i < context.r.size(); ++i) {
-        const uc_err error = uc_reg_write(impl_->uc, general_registers[i], &context.r[i]);
-        if(error != UC_ERR_OK) return Result<void>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_write(general)", error));
-    }
-
+    // Batched register io: each individual uc_reg_read/write crosses into
+    // qemu with its own locking and dispatch, and a capture/restore pair is
+    // ~100 crossings — measured as the dominant per-api-call cost for
+    // io-heavy apps streaming assets through thousands of tiny storage reads
+    // per frame (mode7_demo: ~2800 storage_file_read per slice). One batch
+    // call per bank collapses the fixed cost to a single crossing.
     const std::uint32_t pc = context.pc & ~1u;
-    const std::pair<int, std::uint32_t> core_registers[] = {
-        {UC_ARM_REG_SP, context.sp},
-        {UC_ARM_REG_LR, context.lr},
-        {UC_ARM_REG_PC, pc},
-        {UC_ARM_REG_CPSR, context.cpsr},
-        {UC_ARM_REG_FPSCR, context.fpscr},
-    };
-    for(const auto& [reg, value] : core_registers) {
-        const uc_err error = uc_reg_write(impl_->uc, reg, &value);
-        if(error != UC_ERR_OK) return Result<void>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_write(core)", error));
+    std::array<int, 13 + 5> write_regs{};
+    std::array<void*, 13 + 5> write_vals{};
+    std::array<std::uint32_t, 5> core_values{
+        context.sp, context.lr, pc, context.cpsr, context.fpscr};
+    for(std::size_t i = 0; i < context.r.size(); ++i) {
+        write_regs[i] = general_registers[i];
+        write_vals[i] = const_cast<std::uint32_t*>(&context.r[i]);
     }
+    for(std::size_t i = 0; i < 5; ++i) {
+        write_regs[13 + i] = core_register_ids[i];
+        write_vals[13 + i] = &core_values[i];
+    }
+    uc_err error = uc_reg_write_batch(
+        impl_->uc, write_regs.data(), write_vals.data(), static_cast<int>(write_regs.size()));
+    if(error != UC_ERR_OK) return Result<void>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_write_batch(core)", error));
 
+    std::array<int, 32> fp_regs{};
+    std::array<void*, 32> fp_vals{};
     for(std::size_t i = 0; i < context.s.size(); ++i) {
-        const uc_err error = uc_reg_write(impl_->uc, fp_register(i), &context.s[i]);
-        if(error != UC_ERR_OK) return Result<void>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_write(fp)", error));
+        fp_regs[i] = fp_register(i);
+        fp_vals[i] = const_cast<std::uint32_t*>(&context.s[i]);
     }
+    error = uc_reg_write_batch(
+        impl_->uc, fp_regs.data(), fp_vals.data(), static_cast<int>(context.s.size()));
+    if(error != UC_ERR_OK) return Result<void>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_write_batch(fp)", error));
 
     return Result<void>::success();
 }
 
 Result<CpuContext> UnicornCpuEngine::capture() const {
     CpuContext context;
+    std::array<int, 13 + 5> read_regs{};
+    std::array<void*, 13 + 5> read_vals{};
     for(std::size_t i = 0; i < context.r.size(); ++i) {
-        const uc_err error = uc_reg_read(impl_->uc, general_registers[i], &context.r[i]);
-        if(error != UC_ERR_OK) {
-            return Result<CpuContext>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_read(general)", error));
-        }
+        read_regs[i] = general_registers[i];
+        read_vals[i] = &context.r[i];
     }
-
-    const std::pair<int, std::uint32_t*> core_registers[] = {
-        {UC_ARM_REG_SP, &context.sp},
-        {UC_ARM_REG_LR, &context.lr},
-        {UC_ARM_REG_PC, &context.pc},
-        {UC_ARM_REG_CPSR, &context.cpsr},
-        {UC_ARM_REG_FPSCR, &context.fpscr},
-    };
-    for(const auto& [reg, output] : core_registers) {
-        const uc_err error = uc_reg_read(impl_->uc, reg, output);
-        if(error != UC_ERR_OK) {
-            return Result<CpuContext>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_read(core)", error));
-        }
+    for(std::size_t i = 0; i < 5; ++i) {
+        read_regs[13 + i] = core_register_ids[i];
+    }
+    read_vals[13 + 0] = &context.sp;
+    read_vals[13 + 1] = &context.lr;
+    read_vals[13 + 2] = &context.pc;
+    read_vals[13 + 3] = &context.cpsr;
+    read_vals[13 + 4] = &context.fpscr;
+    uc_err error = uc_reg_read_batch(
+        impl_->uc, read_regs.data(), read_vals.data(), static_cast<int>(read_regs.size()));
+    if(error != UC_ERR_OK) {
+        return Result<CpuContext>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_read_batch(core)", error));
     }
     context.pc &= ~1u;
 
+    std::array<int, 32> fp_regs{};
+    std::array<void*, 32> fp_vals{};
     for(std::size_t i = 0; i < context.s.size(); ++i) {
-        const uc_err error = uc_reg_read(impl_->uc, fp_register(i), &context.s[i]);
-        if(error != UC_ERR_OK) {
-            return Result<CpuContext>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_read(fp)", error));
-        }
+        fp_regs[i] = fp_register(i);
+        fp_vals[i] = &context.s[i];
+    }
+    error = uc_reg_read_batch(
+        impl_->uc, fp_regs.data(), fp_vals.data(), static_cast<int>(context.s.size()));
+    if(error != UC_ERR_OK) {
+        return Result<CpuContext>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_read_batch(fp)", error));
     }
 
     return Result<CpuContext>::success(std::move(context));
@@ -655,6 +689,7 @@ Result<RunOutcome> UnicornCpuEngine::run_slice(RunBudget budget) {
     start_pc &= ~1u;
 
     impl_->instructions_executed = 0;
+    impl_->budget_limit = budget.max_instructions;
     impl_->last_hook_pc = start_pc;
     impl_->api_thunk_hit = false;
     impl_->api_thunk_hit_pc = 0;
@@ -667,7 +702,7 @@ Result<RunOutcome> UnicornCpuEngine::run_slice(RunBudget budget) {
         start_pc | 1u,
         budget.has_stop_pc ? stop_pc : 0,
         0,
-        static_cast<std::size_t>(budget.max_instructions));
+        0);
 
     auto captured = capture();
     RunOutcome outcome;
@@ -686,6 +721,17 @@ Result<RunOutcome> UnicornCpuEngine::run_slice(RunBudget budget) {
         } else {
             outcome.reason = RunStopReason::BudgetExhausted;
         }
+        return Result<RunOutcome>::success(outcome);
+    }
+
+    // Backup thunk detection: the block hook intercepts thunk entries before
+    // execution, but if execution ever reaches the udf inside a thunk anyway,
+    // the invalid-instruction fault is itself the exact signal — unicorn
+    // reports pc at the faulting instruction, which is the thunk entry.
+    if(error == UC_ERR_INSN_INVALID && impl_->api_thunk_size != 0 &&
+       outcome.pc >= impl_->api_thunk_base.value &&
+       outcome.pc < static_cast<std::uint64_t>(impl_->api_thunk_base.value) + impl_->api_thunk_size) {
+        outcome.reason = RunStopReason::ApiThunkHit;
         return Result<RunOutcome>::success(outcome);
     }
 
