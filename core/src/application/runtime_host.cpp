@@ -475,8 +475,11 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
                 }
                 if(thread->blocked) continue;
             }
-            if(!thread->started || thread->context.pc == 0) {
-                // Initialize the thread context on first execution.
+            if(!thread->context_initialized) {
+                // Initialize the thread context on first execution. This must
+                // not be keyed on context.pc: a faulted-to-null thread has
+                // pc == 0 too, and re-initializing it silently restarted
+                // crashed threads in an invisible loop.
                 if(thread->stack_ptr == 0) {
                     auto allocation = impl_->session->heap().allocate(
                         std::max<std::uint32_t>(thread->stack_size, 1024), 8);
@@ -488,10 +491,19 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
                 thread->context.sp = (thread->stack_ptr +
                     static_cast<std::uint32_t>(std::max<std::uint32_t>(thread->stack_size, 1024))) & ~7u;
                 thread->context.r[0] = thread->context_arg;
-                thread->started = true;
+                thread->context_initialized = true;
             }
             auto sliced = impl_->session->run_context_slice(thread->context, 1500);
-            if(!sliced) continue;
+            if(!sliced) {
+                // A guest thread fault is a real defect signal (null jumps,
+                // corrupted frames, emulation gaps). Swallowing it hid the
+                // crash class behind infinite silent re-execution; surface it
+                // and retire the thread instead.
+                fprintf(stderr, "[thread] fault in '%s': %s\n",
+                    thread->name.c_str(), sliced.error().message.c_str());
+                thread->finished = true;
+                continue;
+            }
             if(sliced.value().status == RuntimeSliceStatus::Finished) {
                 thread->finished = true;
                 thread->return_value = static_cast<std::int32_t>(sliced.value().return_value.value_or(0));

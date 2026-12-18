@@ -42,6 +42,18 @@ void FuriService::mark_thread_blocked(std::shared_ptr<ThreadObject> thread, Wait
 
 void FuriService::wake_thread(std::shared_ptr<ThreadObject> thread, std::uint32_t result) {
     thread->context.r[0] = result;
+    // The resume point is the return address captured at the blocking thunk
+    // entry; it is always a nonzero guest code address when the capture chain
+    // is intact. Resuming at pc=0 would surface as a cryptic null-fetch fault
+    // far from the corruption that caused it, so fail loudly here instead.
+    if(thread->context.lr == 0) {
+        fprintf(stderr, "[thread] '%s' woke with lr=0 — captured context corrupted, retiring thread\n",
+            thread->name.c_str());
+        thread->finished = true;
+        thread->blocked = false;
+        thread->wait = std::nullopt;
+        return;
+    }
     thread->context.pc = thread->context.lr;
     thread->blocked = false;
     thread->wait = std::nullopt;

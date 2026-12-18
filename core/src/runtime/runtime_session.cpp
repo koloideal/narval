@@ -387,6 +387,14 @@ Result<bool> RuntimeSession::pump_guest_work(std::uint64_t max_instructions) {
             // main-context wake_blocked path — re-entering the thunk would
             // re-execute the api and, for non-idempotent calls like
             // dialog_file_browser_show, spawn the object graph a second time.
+            // lr is the thunk-entry return address and must be nonzero; a zero
+            // here means the captured context was corrupted while suspended
+            // and resuming would fault at pc=0 far from the cause.
+            if(callback_context.lr == 0) {
+                fprintf(stderr, "[work] '%s' resume with lr=0 — suspended context corrupted, dropping item\n",
+                    item->debug_name.c_str());
+                return Result<bool>::success(true);
+            }
             callback_context.pc = callback_context.lr;
         }
         if(!item->saved_stack.empty()) {
@@ -503,6 +511,10 @@ void RuntimeSession::enqueue_guest_work(GuestWorkItem item) {
 Result<void> RuntimeSession::wake_blocked(std::uint32_t result_override) {
     if(!blocked_) {
         return Result<void>::failure(runtime_error(ErrorCode::InvalidArgument, "runtime context is not blocked"));
+    }
+    if(context_.lr == 0) {
+        return Result<void>::failure(runtime_error(ErrorCode::InvalidArgument,
+            "blocked context has lr=0 — captured state corrupted, refusing to resume at pc=0"));
     }
     context_.r[0] = result_override;
     context_.pc = context_.lr;

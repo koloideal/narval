@@ -62,6 +62,7 @@ public:
         CpuContext context;
         std::uint32_t stack_ptr = 0;
         bool started = false;
+        bool context_initialized = false;
         bool finished = false;
         bool blocked = false;
         std::optional<WaitDescriptor> wait;
