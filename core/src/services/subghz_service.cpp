@@ -357,32 +357,34 @@ Result<void> SubGhzService::worker_set_filter(ApiInvocation& invocation) {
 }
 
 Result<void> SubGhzService::blocks_add_bit(ApiInvocation& invocation) {
-    // SubGhzBlockDecoder { uint64 decode_data; uint32 decode_count_bit; ... }
-    // — firmware math.c semantics: shift in one bit, bump the count.
+    // Firmware lib/subghz/blocks/decoder.h layout (verified):
+    //   uint32_t parser_step     @0
+    //   uint32_t te_last         @4
+    //   uint64_t decode_data     @8   (8-aligned)
+    //   uint8_t  decode_count_bit @16 (1 byte)
+    // decoder.c semantics: shift the bit into decode_data, bump the byte
+    // count. Reading decode_data at the struct start corrupts parser_step
+    // and te_last on every writeback — the layout mistake this fixes.
     auto decoder_ptr = invocation.arg32(0);
     auto bit = invocation.arg32(1);
     if(decoder_ptr && decoder_ptr.value() != 0 && bit) {
-        auto data_bytes = invocation.memory().read(GuestPtr{decoder_ptr.value()}, 12);
+        auto data_bytes = invocation.memory().read(GuestPtr{decoder_ptr.value()}, 17);
         if(data_bytes) {
-            auto rd32 = [&data_bytes](std::size_t off) {
-                std::uint32_t v = 0;
-                for(int i = 0; i < 4; ++i) {
-                    v |= static_cast<std::uint32_t>(data_bytes.value()[off + i]) << (8u * i);
-                }
-                return v;
-            };
-            std::uint64_t decode_data = static_cast<std::uint64_t>(rd32(0)) |
-                (static_cast<std::uint64_t>(rd32(4)) << 32u);
-            std::uint32_t count = rd32(8);
-            decode_data = (decode_data << 1u) | (bit.value() & 1u);
-            count += 1;
-            std::vector<std::byte> out(12, std::byte{0});
-            for(int i = 0; i < 4; ++i) {
-                out[i] = static_cast<std::byte>((decode_data >> (8u * i)) & 0xffu);
-                out[4 + i] = static_cast<std::byte>((decode_data >> (32u + 8u * i)) & 0xffu);
-                out[8 + i] = static_cast<std::byte>((count >> (8u * i)) & 0xffu);
+            const auto& b = data_bytes.value();
+            std::uint64_t decode_data = 0;
+            for(int i = 0; i < 8; ++i) {
+                decode_data |= static_cast<std::uint64_t>(b[8 + i]) << (8u * i);
             }
-            (void)invocation.memory().write(GuestPtr{decoder_ptr.value()}, out);
+            decode_data = (decode_data << 1u) | (bit.value() & 1u);
+            const std::uint32_t count = static_cast<std::uint32_t>(b[16]) + 1u;
+            std::vector<std::byte> out(9, std::byte{0});
+            for(int i = 0; i < 8; ++i) {
+                out[i] = static_cast<std::byte>((decode_data >> (8u * i)) & 0xffu);
+            }
+            out[8] = static_cast<std::byte>(count & 0xffu);
+            // decode_data bytes land at +8..+15, count byte at +16 — write
+            // the contiguous tail in one go, parser_step/te_last untouched.
+            (void)invocation.memory().write(GuestPtr{decoder_ptr.value() + 8}, out);
         }
     }
     invocation.set_result_u32(0);

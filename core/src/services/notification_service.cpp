@@ -109,12 +109,17 @@ Result<void> NotificationService::notification_internal_message(ApiInvocation& i
         auto message_ptr = invocation.memory().read_u32(
             GuestPtr{sequence_ptr.value() + static_cast<std::uint32_t>(index * 4)});
         if(!message_ptr || message_ptr.value() == 0) break;
-        auto type = invocation.memory().read_u32(GuestPtr{message_ptr.value()});
-        if(!type) break;
-        if(type.value() < kTypeLedRed || type.value() > kTypeLedBlue) continue;
+        // NotificationMessage.type is a 1-byte short enum at offset 0; the
+        // data union sits 4-aligned at +4. A u32 read drags padding bytes
+        // into the value — zero-initialized .rodata sequences survive, but
+        // stack-built messages misroute (4.2.13).
+        auto type_byte = invocation.memory().read(GuestPtr{message_ptr.value()}, 1);
+        if(!type_byte) break;
+        const std::uint32_t type = static_cast<std::uint32_t>(type_byte.value()[0]);
+        if(type < kTypeLedRed || type > kTypeLedBlue) continue;
         auto raw = invocation.memory().read(GuestPtr{message_ptr.value() + 4}, 1);
         if(!raw) break;
-        led_internal_[type.value() - kTypeLedRed] = static_cast<std::uint8_t>(raw.value()[0]);
+        led_internal_[type - kTypeLedRed] = static_cast<std::uint8_t>(raw.value()[0]);
     }
     return Result<void>::success();
 }
@@ -184,10 +189,11 @@ Result<void> NotificationService::notification_message(ApiInvocation& invocation
             GuestPtr{sequence_ptr.value() + static_cast<std::uint32_t>(index * 4)});
         if(!message_ptr || message_ptr.value() == 0) break;
 
-        auto type = invocation.memory().read_u32(GuestPtr{message_ptr.value()});
-        if(!type) break;
+        auto type_byte = invocation.memory().read(GuestPtr{message_ptr.value()}, 1);
+        if(!type_byte) break;
+        const std::uint32_t type = static_cast<std::uint32_t>(type_byte.value()[0]);
 
-        switch(type.value()) {
+        switch(type) {
         case kTypeVibro: {
             auto raw = invocation.memory().read(GuestPtr{message_ptr.value() + 4}, 1);
             if(!raw) break;
@@ -219,7 +225,7 @@ Result<void> NotificationService::notification_message(ApiInvocation& invocation
         case kTypeLedBlue: {
             auto raw = invocation.memory().read(GuestPtr{message_ptr.value() + 4}, 1);
             if(!raw) break;
-            led_values[type.value() - kTypeLedRed] = static_cast<std::uint8_t>(raw.value()[0]);
+            led_values[type - kTypeLedRed] = static_cast<std::uint8_t>(raw.value()[0]);
             led_active = true;
             led_touched = true;
             break;
@@ -232,7 +238,7 @@ Result<void> NotificationService::notification_message(ApiInvocation& invocation
             if(!timing || !color) break;
             LedStep step;
             step.at_ms = cursor;
-            step.kind = type.value() == kTypeLedBlinkStart ? LedStep::Kind::BlinkStart : LedStep::Kind::BlinkColor;
+            step.kind = type == kTypeLedBlinkStart ? LedStep::Kind::BlinkStart : LedStep::Kind::BlinkColor;
             step.on_ms = static_cast<std::uint16_t>(timing.value() & 0xFFFF);
             step.period_ms = static_cast<std::uint16_t>(timing.value() >> 16);
             step.color_mask = static_cast<std::uint8_t>(color.value()[0]);

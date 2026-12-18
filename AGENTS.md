@@ -216,6 +216,14 @@ Loader pipeline
 12. `view_stack_input` в прошивке опускает событие по стеку сверху вниз, пока кто-то не consumed;
     у самого стека нет pop-on-back логики. Host-backed module views участвуют в propagation
     синхронно, guest views — через continuation в input result meta.
+13. Ширина доступа к guest-объектам сверяется с типом в заголовке прошивки, а не с удобным u32.
+    Прошивка собрана с `-fshort-enums`: enum-объекты в guest memory — 1 байт, если enum
+    вмещается, а не 4. bool — тоже 1 байт. Подтверждённый прецедент: `furi_string_utf8_decode`
+    читал `FuriStringUTF8State*` как u32 — wide access подхватывал байты соседнего unicode
+    в значение state (машина мгновенно уходила в ERROR) и затирал чужое поле на writeback;
+    кадр hangman.fap держит state по невыравненному адресу в байте ниже 4-выровненного u32.
+    То же касается полей bool/enum внутри materialized struct: 4-байтовое допущение сдвигает
+    все последующие поля (см. 4.4.2 про точные C-layout'ы).
 
 ### 4.3.0 CPU hook cost decision (измерено 2025-12)
 

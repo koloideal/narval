@@ -87,12 +87,16 @@ Result<void> FuriService::hal_serial_control_acquire(ApiInvocation& invocation) 
         }
         serial_handle_ptr_ = allocation.value().value;
     }
+    // Firmware furi_hal_serial_types_i.h: struct { FuriHalSerialId id; bool
+    // in_use; } — the enum is a 1-byte object under -fshort-enums, bool sits
+    // at offset 1. A u32 id write spills over in_use, and an in_use write at
+    // offset 4 lands outside the object entirely: the guest always read
+    // in_use == false and re-acquired a UART it already owned.
     const std::uint32_t id = serial_id ? serial_id.value() : 0;
-    std::vector<std::byte> body(8, std::byte{0});
-    for(int i = 0; i < 4; ++i) {
-        body[i] = static_cast<std::byte>((id >> (8u * i)) & 0xffu);
-    }
-    body[4] = std::byte{1};
+    const std::vector<std::byte> body{
+        static_cast<std::byte>(id & 0xffu),
+        std::byte{1},
+    };
     (void)invocation.memory().write(GuestPtr{serial_handle_ptr_}, body);
     invocation.set_result_u32(serial_handle_ptr_);
     return Result<void>::success();
