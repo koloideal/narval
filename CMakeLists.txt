@@ -133,8 +133,12 @@ if(BUILD_TESTING)
         tests/test_gui_widgets.cpp
         tests/test_scheduler.cpp
         tests/test_unicorn_cpu_engine.cpp
+        tests/test_host_sync_invoker.cpp
     )
     target_link_libraries(narval_core_tests PRIVATE narval::core GTest::gtest_main)
+    # Test-only seam: application-layer internals (host_sync_invoker.h) live
+    # under core/src and are not part of the installed include tree.
+    target_include_directories(narval_core_tests PRIVATE ${CMAKE_SOURCE_DIR}/core/src)
     target_compile_options(narval_core_tests PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_definitions(narval_core_tests PRIVATE NARVAL_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")
     gtest_discover_tests(narval_core_tests)
