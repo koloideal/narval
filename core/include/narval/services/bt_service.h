@@ -12,6 +12,7 @@
 #include <narval/memory/guest_memory.h>
 #include <narval/memory/handle_table.h>
 #include <narval/runtime/guest_work_queue.h>
+#include <narval/runtime/guest_invoker.h>
 
 namespace narval {
 
@@ -64,8 +65,35 @@ public:
         virtual void update_flow_credit(std::uint32_t bytes) = 0;
         virtual void set_rpc_active(bool active) = 0;
         virtual void disconnect() = 0;
+
+        // Generic gatt server surface — the dynamic-services half of the
+        // firmware ble model. Extra-service profiles (hid, custom gatt)
+        // register services and characteristics at runtime; the bridge
+        // materializes them in the android peripheral. Default no-ops keep
+        // serial-only bridges valid: a peripheral that never materializes
+        // custom services is the correct empty backend for them.
+        virtual void gatt_reset() {}
+        virtual void gatt_add_service(
+            const std::vector<std::uint8_t>& uuid, std::uint16_t svc_handle) {
+            (void)uuid; (void)svc_handle;
+        }
+        virtual void gatt_add_characteristic(
+            std::uint16_t svc_handle,
+            std::uint16_t char_handle,
+            const std::vector<std::uint8_t>& uuid,
+            std::uint8_t properties,
+            bool notify_capable,
+            const std::vector<std::uint8_t>& initial_value) {
+            (void)svc_handle; (void)char_handle; (void)uuid;
+            (void)properties; (void)notify_capable; (void)initial_value;
+        }
+        virtual void gatt_update_characteristic(
+            std::uint16_t char_handle, const std::vector<std::uint8_t>& value) {
+            (void)char_handle; (void)value;
+        }
     };
     void set_bridge(std::shared_ptr<BleSerialBridge> bridge);
+    void set_guest_invoker(GuestInvoker* invoker) { invoker_ = invoker; }
 
     // Bridge injection entry points: binder-thread safe, field state only.
     void notify_central_connected(std::uint16_t mtu);
@@ -109,6 +137,29 @@ private:
     Result<void> serial_notify_buffer_is_empty(ApiInvocation& invocation);
     Result<void> serial_set_rpc_active(ApiInvocation& invocation);
     Result<void> bt_disconnect_impl(ApiInvocation& invocation);
+    Result<void> gatt_service_add(ApiInvocation& invocation);
+    Result<void> gatt_characteristic_init(ApiInvocation& invocation);
+    Result<void> gatt_characteristic_update(ApiInvocation& invocation);
+
+    // Captured gatt server model: what the guest registered through the
+    // ble_gatt_* api, mirrored service-for-service with the firmware layout.
+    struct GattCharacteristic {
+        std::uint16_t svc_handle = 0;
+        std::uint16_t char_handle = 0;
+        std::uint16_t descriptor_handle = 0;
+        std::uint32_t params_copy = 0;  // guest ptr to the malloc'd copy
+        std::vector<std::uint8_t> uuid;
+        std::uint8_t properties = 0;
+        bool data_is_callback = false;
+        std::uint32_t data_source = 0;   // fixed.ptr or callback.fn
+        std::uint32_t data_length_or_context = 0;
+    };
+
+    // Reads the current value of a characteristic honouring the firmware
+    // data-source contract: fixed ptr (+ optional source override) or the
+    // guest callback invoked synchronously. Empty optional when unreadable.
+    void gatt_reset_state();
+    std::uint16_t gatt_alloc_handle();
 
     void publish_credit();
     void fire_status_changed(GuestMemory& memory, std::uint32_t status);
@@ -118,6 +169,10 @@ private:
     GuestWorkQueue* work_queue_;
     std::shared_ptr<BleSerialBridge> bridge_;
     SerialState serial_;
+    GuestInvoker* invoker_ = nullptr;
+    std::uint16_t next_gatt_handle_ = 1;
+    std::vector<std::pair<std::vector<std::uint8_t>, std::uint16_t>> gatt_services_;
+    std::vector<GattCharacteristic> gatt_characteristics_;
     bool advertising_ = false;
     std::uint32_t status_callback_ = 0;
     std::uint32_t status_context_ = 0;

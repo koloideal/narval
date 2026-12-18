@@ -54,6 +54,32 @@ public:
         std::cout << "ble: rpc active " << (active ? 1 : 0) << "\n";
     }
     void disconnect() override { std::cout << "ble: disconnect\n"; }
+    void gatt_reset() override { std::cout << "ble: gatt reset\n"; }
+    void gatt_add_service(
+        const std::vector<std::uint8_t>& uuid, std::uint16_t svc_handle) override {
+        std::cout << "ble: gatt svc handle=" << svc_handle << " uuid=";
+        for(std::uint8_t b : uuid) std::printf("%02x", b);
+        std::printf("\n");
+    }
+    void gatt_add_characteristic(
+        std::uint16_t svc_handle,
+        std::uint16_t char_handle,
+        const std::vector<std::uint8_t>& uuid,
+        std::uint8_t properties,
+        bool notify_capable,
+        const std::vector<std::uint8_t>& initial_value) override {
+        (void)initial_value;
+        std::cout << "ble: gatt char svc=" << svc_handle << " handle=" << char_handle
+                  << " uuid=";
+        for(std::uint8_t b : uuid) std::printf("%02x", b);
+        std::printf(" props=%02x notify=%d\n", properties, notify_capable ? 1 : 0);
+    }
+    void gatt_update_characteristic(
+        std::uint16_t char_handle, const std::vector<std::uint8_t>& value) override {
+        std::cout << "ble: gatt update char=" << char_handle << " len=" << value.size() << ":";
+        for(std::uint8_t b : value) std::printf(" %02x", b);
+        std::printf("\n");
+    }
     std::size_t tx_chunks = 0;
 };
 

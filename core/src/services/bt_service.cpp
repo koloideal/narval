@@ -44,11 +44,11 @@ Result<void> BtService::register_handlers(ApiDispatcher& dispatcher) {
         {"bt_keys_storage_set_storage_path", &BtService::nop},
         {"ble_event_dispatcher_register_svc_handler", &BtService::nop},
         {"ble_event_dispatcher_unregister_svc_handler", &BtService::nop},
-        {"ble_gatt_service_add", &BtService::return_true},
+        {"ble_gatt_service_add", &BtService::gatt_service_add},
         {"ble_gatt_service_delete", &BtService::return_true},
-        {"ble_gatt_characteristic_init", &BtService::return_true},
+        {"ble_gatt_characteristic_init", &BtService::gatt_characteristic_init},
         {"ble_gatt_characteristic_delete", &BtService::return_true},
-        {"ble_gatt_characteristic_update", &BtService::return_true},
+        {"ble_gatt_characteristic_update", &BtService::gatt_characteristic_update},
         {"ble_svc_battery_start", &BtService::return_true},
         {"ble_svc_battery_stop", &BtService::nop},
         {"ble_svc_dev_info_start", &BtService::return_true},
@@ -372,6 +372,239 @@ Result<void> BtService::serial_set_rpc_active(ApiInvocation& invocation) {
 Result<void> BtService::bt_disconnect_impl(ApiInvocation& invocation) {
     if(bridge_) bridge_->disconnect();
     invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+// --------------------------------------------------------------- gatt hle
+//
+// Firmware model (targets/f7/ble_glue/furi_ble/gatt.c): the application owns
+// service registration entirely — extra-service profile code is compiled into
+// the fap and drives ble_gatt_service_add/characteristic_init/update directly
+// against the aci layer. Narval captures that registration into a mirrored
+// model and forwards it to the bridge, which materializes real services in
+// the android peripheral. Layout facts verified against the static params
+// tables inside hid_ble.fap: BleGattCharacteristicParams is exactly 36 bytes,
+// uuid16 little-endian at +0x10, bitfield byte at +0x20 packing
+// data_prop_type bits0-1 / is_variable bits2-3 / uuid_type bits4-5 in arm
+// little-endian bit order, then properties/security/mask at +0x21..+0x23.
+
+namespace {
+constexpr std::uint32_t gatt_char_params_size = 36;
+constexpr std::uint32_t gatt_instance_size = 8;
+constexpr std::uint8_t uuid_type_16 = 1;
+} // namespace
+
+std::uint16_t BtService::gatt_alloc_handle() {
+    const std::uint16_t handle = next_gatt_handle_;
+    // Firmware strides handles by attribute count; narval only needs them
+    // unique and stable — a fixed stride of 8 keeps services visually
+    // separated in traces without ever colliding.
+    next_gatt_handle_ = static_cast<std::uint16_t>(next_gatt_handle_ + 8);
+    return handle;
+}
+
+Result<void> BtService::gatt_service_add(ApiInvocation& invocation) {
+    // (uuid_type, uuid_ptr, service_type, max_attr_records, out_svc_handle)
+    const std::uint32_t uuid_type = (invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0);
+    const std::uint32_t uuid_ptr = (invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0);
+    const std::uint32_t out_handle = (invocation.arg32(4).has_value() ? invocation.arg32(4).value() : 0);
+    const std::size_t uuid_len = uuid_type == uuid_type_16 ? 2 : 16;
+    std::vector<std::uint8_t> uuid(uuid_len, 0);
+    if(uuid_ptr != 0) {
+        auto bytes = invocation.memory().read(GuestPtr{uuid_ptr}, uuid_len);
+        if(bytes) {
+            for(std::size_t i = 0; i < uuid_len; ++i) {
+                uuid[i] = static_cast<std::uint8_t>(bytes.value()[i]);
+            }
+        }
+    }
+    const std::uint16_t svc_handle = gatt_alloc_handle();
+    if(out_handle != 0) {
+        // The out-param write is the whole contract — hid profiles malloc
+        // their struct and read svc_handle back out of it.
+        const std::vector<std::byte> handle_bytes = {
+            static_cast<std::byte>(svc_handle & 0xff),
+            static_cast<std::byte>((svc_handle >> 8) & 0xff),
+        };
+        (void)invocation.memory().write(GuestPtr{out_handle}, handle_bytes);
+    }
+    gatt_services_.emplace_back(uuid, svc_handle);
+    if(bridge_) bridge_->gatt_add_service(uuid, svc_handle);
+    invocation.set_result_u32(1);
+    return Result<void>::success();
+}
+
+Result<void> BtService::gatt_characteristic_init(ApiInvocation& invocation) {
+    // (svc_handle, params_ptr, out_instance) — void return in firmware.
+    // Firmware malloc-copies the params because callers pass stack memory;
+    // the copy is what instance->characteristic references forever after,
+    // and update reads the data source out of the copy. Replicated exactly:
+    // the copy lives in the guest heap, the instance is the firmware layout
+    // {characteristic ptr, handle u16, descriptor_handle u16}.
+    const std::uint32_t svc_handle = (invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0) & 0xffffu;
+    const std::uint32_t params_ptr = (invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0);
+    const std::uint32_t out_instance = (invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0);
+    if(params_ptr == 0 || out_instance == 0) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    auto params = invocation.memory().read(GuestPtr{params_ptr}, gatt_char_params_size);
+    if(!params) return Result<void>::failure(params.error());
+
+    auto read32 = [&](std::size_t off) {
+        return static_cast<std::uint32_t>(static_cast<std::uint8_t>(params.value()[off])) |
+               (static_cast<std::uint32_t>(static_cast<std::uint8_t>(params.value()[off + 1])) << 8) |
+               (static_cast<std::uint32_t>(static_cast<std::uint8_t>(params.value()[off + 2])) << 16) |
+               (static_cast<std::uint32_t>(static_cast<std::uint8_t>(params.value()[off + 3])) << 24);
+    };
+    const std::uint32_t data_source = read32(0x08);
+    const std::uint32_t data_aux = read32(0x0c);
+    const std::uint8_t bitfields = static_cast<std::uint8_t>(params.value()[0x20]);
+    const std::uint8_t data_prop_type = bitfields & 0x3;
+    const std::uint8_t uuid_type = (bitfields >> 4) & 0x3;
+    const std::uint8_t properties = static_cast<std::uint8_t>(params.value()[0x21]);
+
+    const std::size_t uuid_len = uuid_type == uuid_type_16 ? 2 : 16;
+    std::vector<std::uint8_t> uuid(uuid_len, 0);
+    for(std::size_t i = 0; i < uuid_len; ++i) {
+        uuid[i] = static_cast<std::uint8_t>(params.value()[0x10 + i]);
+    }
+
+    auto copy_ptr = heap_->allocate(gatt_char_params_size);
+    if(!copy_ptr) return Result<void>::failure(copy_ptr.error());
+    (void)invocation.memory().write(copy_ptr.value(), params.value());
+
+    const std::uint16_t char_handle = gatt_alloc_handle();
+    const std::uint16_t desc_handle = gatt_alloc_handle();
+    std::vector<std::byte> instance(gatt_instance_size, std::byte{0});
+    const std::uint32_t copy_value = copy_ptr.value().value;
+    for(std::size_t i = 0; i < 4; ++i) {
+        instance[i] = static_cast<std::byte>((copy_value >> (i * 8)) & 0xff);
+    }
+    instance[4] = static_cast<std::byte>(char_handle & 0xff);
+    instance[5] = static_cast<std::byte>((char_handle >> 8) & 0xff);
+    instance[6] = static_cast<std::byte>(desc_handle & 0xff);
+    instance[7] = static_cast<std::byte>((desc_handle >> 8) & 0xff);
+    (void)invocation.memory().write(GuestPtr{out_instance}, instance);
+
+    GattCharacteristic captured;
+    captured.svc_handle = static_cast<std::uint16_t>(svc_handle);
+    captured.char_handle = char_handle;
+    captured.descriptor_handle = desc_handle;
+    captured.params_copy = copy_value;
+    captured.uuid = uuid;
+    captured.properties = properties;
+    captured.data_is_callback = data_prop_type == 1;
+    captured.data_source = data_source;
+    captured.data_length_or_context = data_aux;
+    gatt_characteristics_.push_back(captured);
+
+    if(bridge_) {
+        // CHAR_PROP_NOTIFY is 0x10 in the ble stack bit assignments.
+        const bool notify_capable = (properties & 0x10) != 0;
+        bridge_->gatt_add_characteristic(
+            static_cast<std::uint16_t>(svc_handle), char_handle, uuid, properties,
+            notify_capable, {});
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> BtService::gatt_characteristic_update(ApiInvocation& invocation) {
+    // (svc_handle, instance_ptr, source): source overrides the fixed ptr /
+    // callback context when nonzero — firmware contract. The instance's
+    // first field is the params copy written at init time.
+    const std::uint32_t instance_ptr = (invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0);
+    const std::uint32_t source = (invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0);
+    if(instance_ptr == 0) {
+        invocation.set_result_u32(1);
+        return Result<void>::success();
+    }
+    auto inst = invocation.memory().read(GuestPtr{instance_ptr}, gatt_instance_size);
+    if(!inst) return Result<void>::failure(inst.error());
+    const std::uint32_t params_copy =
+        static_cast<std::uint32_t>(static_cast<std::uint8_t>(inst.value()[0])) |
+        (static_cast<std::uint32_t>(static_cast<std::uint8_t>(inst.value()[1])) << 8) |
+        (static_cast<std::uint32_t>(static_cast<std::uint8_t>(inst.value()[2])) << 16) |
+        (static_cast<std::uint32_t>(static_cast<std::uint8_t>(inst.value()[3])) << 24);
+    const std::uint16_t char_handle =
+        static_cast<std::uint16_t>(static_cast<std::uint8_t>(inst.value()[4])) |
+        static_cast<std::uint16_t>(static_cast<std::uint8_t>(inst.value()[5]) << 8);
+
+    auto params = invocation.memory().read(GuestPtr{params_copy}, gatt_char_params_size);
+    if(!params) {
+        invocation.set_result_u32(1);
+        return Result<void>::success();
+    }
+    auto pread32 = [&](std::size_t off) {
+        return static_cast<std::uint32_t>(static_cast<std::uint8_t>(params.value()[off])) |
+               (static_cast<std::uint32_t>(static_cast<std::uint8_t>(params.value()[off + 1])) << 8) |
+               (static_cast<std::uint32_t>(static_cast<std::uint8_t>(params.value()[off + 2])) << 16) |
+               (static_cast<std::uint32_t>(static_cast<std::uint8_t>(params.value()[off + 3])) << 24);
+    };
+    const std::uint8_t bitfields = static_cast<std::uint8_t>(params.value()[0x20]);
+    const std::uint8_t data_prop_type = bitfields & 0x3;
+
+    std::vector<std::uint8_t> value;
+    if(data_prop_type == 0) {
+        // Fixed: source override wins, else the registered ptr.
+        const std::uint32_t data_ptr = source != 0 ? source : pread32(0x08);
+        const std::uint32_t data_len = pread32(0x0c) & 0xffffu;
+        if(data_ptr != 0 && data_len != 0 && data_len <= 512) {
+            auto bytes = invocation.memory().read(GuestPtr{data_ptr}, data_len);
+            if(bytes) {
+                value.reserve(data_len);
+                for(std::size_t i = 0; i < data_len; ++i) {
+                    value.push_back(static_cast<std::uint8_t>(bytes.value()[i]));
+                }
+            }
+        }
+    } else if(data_prop_type == 1 && invoker_ != nullptr) {
+        // Callback: fn(context, &data_out, &len_out) — firmware calls it on
+        // the ble thread; narval invokes synchronously on the runtime thread,
+        // same reentrancy posture as the bt_profile constructor invoke.
+        const std::uint32_t context = source != 0 ? source : pread32(0x0c);
+        const std::uint32_t callback = pread32(0x08);
+        if(callback != 0) {
+            auto scratch = heap_->allocate(8);
+            if(scratch) {
+                const std::uint32_t out_ptr = scratch.value().value;
+                const std::uint32_t out_len = scratch.value().value + 4;
+                auto result = invoker_->invoke_sync(
+                    callback, {context, out_ptr, out_len, 0}, 3);
+                if(result) {
+                    auto out = invocation.memory().read(GuestPtr{out_ptr}, 8);
+                    if(out) {
+                        const std::uint32_t data_ptr =
+                            static_cast<std::uint32_t>(static_cast<std::uint8_t>(out.value()[0])) |
+                            (static_cast<std::uint32_t>(static_cast<std::uint8_t>(out.value()[1])) << 8) |
+                            (static_cast<std::uint32_t>(static_cast<std::uint8_t>(out.value()[2])) << 16) |
+                            (static_cast<std::uint32_t>(static_cast<std::uint8_t>(out.value()[3])) << 24);
+                        const std::uint32_t data_len =
+                            static_cast<std::uint32_t>(static_cast<std::uint8_t>(out.value()[4])) |
+                            (static_cast<std::uint32_t>(static_cast<std::uint8_t>(out.value()[5])) << 8);
+                        if(data_ptr != 0 && data_len != 0 && data_len <= 512) {
+                            auto bytes = invocation.memory().read(GuestPtr{data_ptr}, data_len);
+                            if(bytes) {
+                                value.reserve(data_len);
+                                for(std::size_t i = 0; i < data_len; ++i) {
+                                    value.push_back(static_cast<std::uint8_t>(bytes.value()[i]));
+                                }
+                            }
+                        }
+                    }
+                }
+                heap_->free(scratch.value());
+            }
+        }
+    }
+
+    if(bridge_ && !value.empty()) {
+        bridge_->gatt_update_characteristic(char_handle, value);
+    }
+    // Firmware returns true even with no central — the value updates locally
+    // and the notification simply has nowhere to go, same truth as serial tx.
+    invocation.set_result_u32(1);
     return Result<void>::success();
 }
 
