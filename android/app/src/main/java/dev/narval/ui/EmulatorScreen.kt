@@ -281,13 +281,20 @@ fun EmulatorScreen(
     }
     val irBlaster = remember { dev.narval.runtime.IrBlaster(effectContext) }
     val nfcReader = remember { dev.narval.runtime.NfcReader { runtime } }
+    val blePeripheral = remember { dev.narval.runtime.BlePeripheral { runtime } }
     // Forward frames to the real card in the field; cleared with the screen.
     LaunchedEffect(runtime) {
         runtime.registerNfcBridge(nfcReader)
     }
+    // Same pairing for the ble serial profile: the host calls through the
+    // registered object for advertising and indications while the screen lives.
+    LaunchedEffect(runtime) {
+        runtime.registerBleBridge(blePeripheral)
+    }
     DisposableEffect(Unit) {
         onDispose {
             runtime.registerNfcBridge(null)
+            runtime.registerBleBridge(null)
             effectPlayer?.close()
         }
     }
@@ -308,6 +315,38 @@ fun EmulatorScreen(
             nfcActivity?.let { nfcReader.enable(it) }
         }
         onDispose { nfcActivity?.let { nfcReader.disable(it) } }
+    }
+
+    // Ble peripheral lifecycle mirrors the nfc one, with the api 31+ runtime
+    // permission pair on top: nothing else in the shell requests dangerous
+    // permissions, so the enable is gated on grant state and the bridge
+    // honestly stays inert when the user declines.
+    var blePermissionsGranted by remember {
+        mutableStateOf(dev.narval.runtime.BlePeripheral.hasPermissions(nfcLocalContext))
+    }
+    val blePermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        blePermissionsGranted = dev.narval.runtime.BlePeripheral.hasPermissions(nfcLocalContext)
+    }
+    LaunchedEffect(runtime, settings?.bluetoothEnabled) {
+        val needed = dev.narval.runtime.BlePeripheral.requiredPermissions()
+        if(settings?.bluetoothEnabled != false && needed.isNotEmpty() &&
+            !dev.narval.runtime.BlePeripheral.hasPermissions(nfcLocalContext)) {
+            blePermissionLauncher.launch(needed)
+        }
+    }
+    DisposableEffect(runtime, settings?.bluetoothEnabled, blePermissionsGranted) {
+        if(settings?.bluetoothEnabled != false && blePermissionsGranted) {
+            nfcActivity?.let { blePeripheral.enable(it) }
+        } else if(!blePermissionsGranted &&
+            dev.narval.runtime.BlePeripheral.requiredPermissions().isNotEmpty()) {
+            dev.narval.diagnostics.NarvalLog.i(
+                "ble",
+                "permissions not granted — ble peripheral staying inert",
+            )
+        }
+        onDispose { nfcActivity?.let { blePeripheral.disable(it) } }
     }
 
     LaunchedEffect(runtime) {

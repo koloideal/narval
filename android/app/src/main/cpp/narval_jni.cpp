@@ -95,6 +95,135 @@ std::vector<std::uint8_t> kotlin_nfc_isodep_transceive(const std::vector<std::ui
     return kotlin_nfc_call(g_nfc_isodep_method, tx);
 }
 
+// Kotlin-side ble peripheral, registered alongside the nfc bridge: the
+// runtime thread calls in synchronously — send_indication in particular
+// blocks inside Kotlin until the central confirms the indication, which is
+// truthful in the same way live nfc frames are. The mutex is held for the
+// whole call (an in-flight indication can take seconds), mirroring the
+// card round-trip holding pattern of the nfc bridge.
+std::mutex ble_bridge_mutex;
+jobject g_ble_bridge = nullptr;
+jmethodID g_ble_start_advertising_method = nullptr;
+jmethodID g_ble_stop_advertising_method = nullptr;
+jmethodID g_ble_send_indication_method = nullptr;
+jmethodID g_ble_update_flow_credit_method = nullptr;
+jmethodID g_ble_set_rpc_active_method = nullptr;
+jmethodID g_ble_disconnect_method = nullptr;
+
+struct KotlinJniEnv {
+    JNIEnv* env = nullptr;
+    bool detach = false;
+    bool ok = false;
+};
+
+KotlinJniEnv attach_env() {
+    KotlinJniEnv out;
+    if(g_vm == nullptr) return out;
+    const jint state = g_vm->GetEnv(reinterpret_cast<void**>(&out.env), JNI_VERSION_1_6);
+    if(state == JNI_EDETACHED) {
+        if(g_vm->AttachCurrentThread(&out.env, nullptr) != JNI_OK) return out;
+        out.detach = true;
+    } else if(state != JNI_OK) {
+        return out;
+    }
+    out.ok = out.env != nullptr;
+    return out;
+}
+
+void clear_exception(JNIEnv* env) {
+    // A pending exception would propagate into whatever java frame the
+    // thread returns to — the bridge degrades to inert instead.
+    if(env->ExceptionCheck()) env->ExceptionClear();
+}
+
+// Host bridge port implementation forwarding to the registered Kotlin
+// BlePeripheral object. Stateless — every call re-resolves the global ref
+// under the mutex, so unregistration mid-flight degrades cleanly.
+class KotlinBleSerialBridge : public narval::BtService::BleSerialBridge {
+public:
+    void start_advertising() override {
+        std::lock_guard bridge_lock(ble_bridge_mutex);
+        auto jni = attach_env();
+        if(!jni.ok || g_ble_bridge == nullptr || g_ble_start_advertising_method == nullptr) return;
+        jni.env->CallVoidMethod(g_ble_bridge, g_ble_start_advertising_method);
+        clear_exception(jni.env);
+        if(jni.detach) g_vm->DetachCurrentThread();
+    }
+
+    void stop_advertising() override {
+        std::lock_guard bridge_lock(ble_bridge_mutex);
+        auto jni = attach_env();
+        if(!jni.ok || g_ble_bridge == nullptr || g_ble_stop_advertising_method == nullptr) return;
+        jni.env->CallVoidMethod(g_ble_bridge, g_ble_stop_advertising_method);
+        clear_exception(jni.env);
+        if(jni.detach) g_vm->DetachCurrentThread();
+    }
+
+    bool send_indication(const std::vector<std::uint8_t>& chunk) override {
+        std::lock_guard bridge_lock(ble_bridge_mutex);
+        auto jni = attach_env();
+        if(!jni.ok || g_ble_bridge == nullptr || g_ble_send_indication_method == nullptr) return false;
+        jbyteArray bytes = jni.env->NewByteArray(static_cast<jsize>(chunk.size()));
+        if(bytes == nullptr) {
+            clear_exception(jni.env);
+            if(jni.detach) g_vm->DetachCurrentThread();
+            return false;
+        }
+        std::vector<jbyte> raw(chunk.size());
+        for(std::size_t i = 0; i < chunk.size(); ++i) raw[i] = static_cast<jbyte>(chunk[i]);
+        jni.env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(raw.size()), raw.data());
+        const jboolean sent = jni.env->CallBooleanMethod(
+            g_ble_bridge, g_ble_send_indication_method, bytes);
+        clear_exception(jni.env);
+        jni.env->DeleteLocalRef(bytes);
+        if(jni.detach) g_vm->DetachCurrentThread();
+        return sent == JNI_TRUE;
+    }
+
+    void update_flow_credit(std::uint32_t bytes) override {
+        std::lock_guard bridge_lock(ble_bridge_mutex);
+        auto jni = attach_env();
+        if(!jni.ok || g_ble_bridge == nullptr || g_ble_update_flow_credit_method == nullptr) return;
+        jni.env->CallVoidMethod(
+            g_ble_bridge, g_ble_update_flow_credit_method, static_cast<jint>(bytes));
+        clear_exception(jni.env);
+        if(jni.detach) g_vm->DetachCurrentThread();
+    }
+
+    void set_rpc_active(bool active) override {
+        std::lock_guard bridge_lock(ble_bridge_mutex);
+        auto jni = attach_env();
+        if(!jni.ok || g_ble_bridge == nullptr || g_ble_set_rpc_active_method == nullptr) return;
+        jni.env->CallVoidMethod(
+            g_ble_bridge, g_ble_set_rpc_active_method, active ? JNI_TRUE : JNI_FALSE);
+        clear_exception(jni.env);
+        if(jni.detach) g_vm->DetachCurrentThread();
+    }
+
+    void disconnect() override {
+        std::lock_guard bridge_lock(ble_bridge_mutex);
+        auto jni = attach_env();
+        if(!jni.ok || g_ble_bridge == nullptr || g_ble_disconnect_method == nullptr) return;
+        jni.env->CallVoidMethod(g_ble_bridge, g_ble_disconnect_method);
+        clear_exception(jni.env);
+        if(jni.detach) g_vm->DetachCurrentThread();
+    }
+};
+
+void release_ble_bridge_ref(JNIEnv* env) {
+    std::lock_guard bridge_lock(ble_bridge_mutex);
+    if(g_ble_bridge != nullptr) {
+        env->DeleteGlobalRef(g_ble_bridge);
+        g_ble_bridge = nullptr;
+        g_ble_start_advertising_method = nullptr;
+        g_ble_stop_advertising_method = nullptr;
+        g_ble_send_indication_method = nullptr;
+        g_ble_update_flow_credit_method = nullptr;
+        g_ble_set_rpc_active_method = nullptr;
+        g_ble_disconnect_method = nullptr;
+    }
+}
+
 std::shared_ptr<RuntimeEntry> find(jlong handle) {
     std::lock_guard lock(registry_mutex);
     auto it = registry.find(handle);
@@ -269,6 +398,12 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeDestroy(JNI
             g_nfc_transceive_method = nullptr;
             g_nfc_isodep_method = nullptr;
         }
+    }
+    // Same backstop for the ble peripheral bridge: its global ref is
+    // exactly as dead as the nfc one once no host can call through it.
+    if(g_vm != nullptr &&
+       g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK && env != nullptr) {
+        release_ble_bridge_ref(env);
     }
 }
 
@@ -490,6 +625,125 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeInjectNfcTa
         proto_list, uid_bytes,
         static_cast<std::uint16_t>(atqa), static_cast<std::uint8_t>(sak),
         memory_bytes, version_bytes, signature_bytes, historical_bytes);
+}
+
+JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeRegisterBleBridge(
+    JNIEnv* env,
+    jobject,
+    jlong handle,
+    jobject bridge) {
+    // Same registration shape as the nfc bridge: the global ref bookkeeping
+    // runs before the entry lookup because the null registration releasing
+    // the ref usually arrives after the entry is already destroyed.
+    bool methods_resolved = false;
+    {
+        std::lock_guard bridge_lock(ble_bridge_mutex);
+        if(g_ble_bridge != nullptr) env->DeleteGlobalRef(g_ble_bridge);
+        g_ble_bridge = bridge != nullptr ? env->NewGlobalRef(bridge) : nullptr;
+        g_ble_start_advertising_method = nullptr;
+        g_ble_stop_advertising_method = nullptr;
+        g_ble_send_indication_method = nullptr;
+        g_ble_update_flow_credit_method = nullptr;
+        g_ble_set_rpc_active_method = nullptr;
+        g_ble_disconnect_method = nullptr;
+        if(g_ble_bridge != nullptr) {
+            jclass cls = env->GetObjectClass(g_ble_bridge);
+            g_ble_start_advertising_method = env->GetMethodID(cls, "startAdvertising", "()V");
+            g_ble_stop_advertising_method = env->GetMethodID(cls, "stopAdvertising", "()V");
+            g_ble_send_indication_method = env->GetMethodID(cls, "sendIndication", "([B)Z");
+            g_ble_update_flow_credit_method = env->GetMethodID(cls, "updateFlowCredit", "(I)V");
+            g_ble_set_rpc_active_method = env->GetMethodID(cls, "setRpcActive", "(Z)V");
+            g_ble_disconnect_method = env->GetMethodID(cls, "disconnect", "()V");
+            // A pending NoSuchMethodError would propagate into the caller's
+            // Java frame on return — the bridge simply stays disabled instead.
+            if(env->ExceptionCheck()) env->ExceptionClear();
+            env->DeleteLocalRef(cls);
+            methods_resolved = g_ble_start_advertising_method != nullptr &&
+                g_ble_stop_advertising_method != nullptr &&
+                g_ble_send_indication_method != nullptr &&
+                g_ble_update_flow_credit_method != nullptr &&
+                g_ble_set_rpc_active_method != nullptr &&
+                g_ble_disconnect_method != nullptr;
+        }
+    }
+    auto entry = find(handle);
+    if(!entry) return;
+    std::lock_guard lock(entry->mutex);
+    if(bridge != nullptr && methods_resolved) {
+        entry->host->set_ble_bridge(std::make_shared<KotlinBleSerialBridge>());
+    } else {
+        entry->host->set_ble_bridge(nullptr);
+    }
+}
+
+// Ble injection entry points. Unlike every other native function here these
+// deliberately do NOT take entry->mutex: they arrive on binder threads, and
+// the pump thread can be blocked inside send_indication — holding the pump
+// mutex — waiting for exactly the onNotificationSent callback that delivers
+// nativeBleTxConfirmed. Taking the pump mutex here would deadlock the pair.
+// The host-side notify_* entry points are internally synchronized and record
+// field state only; materialization into guest memory happens in the pump
+// on the runtime thread. The shared_ptr from find() keeps the host alive
+// for the duration of the call even if destroy is racing us.
+
+JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeBleConnected(
+    JNIEnv*,
+    jobject,
+    jlong handle,
+    jint mtu) {
+    auto entry = find(handle);
+    if(!entry) return;
+    entry->host->ble_central_connected(static_cast<std::uint16_t>(mtu));
+}
+
+JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeBleDisconnected(
+    JNIEnv*,
+    jobject,
+    jlong handle) {
+    auto entry = find(handle);
+    if(!entry) return;
+    entry->host->ble_central_disconnected();
+}
+
+JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeBleMtuChanged(
+    JNIEnv*,
+    jobject,
+    jlong handle,
+    jint mtu) {
+    auto entry = find(handle);
+    if(!entry) return;
+    entry->host->ble_mtu_changed(static_cast<std::uint16_t>(mtu));
+}
+
+JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeBleRx(
+    JNIEnv* env,
+    jobject,
+    jlong handle,
+    jbyteArray bytes) {
+    auto entry = find(handle);
+    if(!entry || bytes == nullptr) return;
+    const jsize count = env->GetArrayLength(bytes);
+    std::vector<std::uint8_t> out(static_cast<std::size_t>(count));
+    env->GetByteArrayRegion(bytes, 0, count, reinterpret_cast<jbyte*>(out.data()));
+    entry->host->ble_serial_rx(out);
+}
+
+JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeBleTxConfirmed(
+    JNIEnv*,
+    jobject,
+    jlong handle) {
+    auto entry = find(handle);
+    if(!entry) return;
+    entry->host->ble_tx_confirmed();
+}
+
+JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeBleRpcReset(
+    JNIEnv*,
+    jobject,
+    jlong handle) {
+    auto entry = find(handle);
+    if(!entry) return;
+    entry->host->ble_rpc_reset();
 }
 
 JNIEXPORT jlongArray JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativePollIr(

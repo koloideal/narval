@@ -62,6 +62,30 @@ class NarvalRuntime(storagePath: String) {
     fun registerNfcBridge(bridge: Any?) = nativeRegisterNfcBridge(handle, bridge)
 
     /**
+     * Registers the ble peripheral object implementing the flipper serial
+     * gatt profile against the real radio, or clears it with null. The
+     * object must expose startAdvertising/stopAdvertising/sendIndication/
+     * updateFlowCredit/setRpcActive/disconnect — see BlePeripheral.
+     */
+    fun registerBleBridge(bridge: Any?) = nativeRegisterBleBridge(handle, bridge)
+
+    // Ble injection entry points, called from gatt binder callbacks by the
+    // registered BlePeripheral. Each one records field state host-side only;
+    // guest-visible effects materialize on the runtime thread in the pump.
+
+    fun bleConnected(mtu: Int) = nativeBleConnected(handle, mtu)
+
+    fun bleDisconnected() = nativeBleDisconnected(handle)
+
+    fun bleMtuChanged(mtu: Int) = nativeBleMtuChanged(handle, mtu)
+
+    fun bleRx(bytes: ByteArray) = nativeBleRx(handle, bytes)
+
+    fun bleTxConfirmed() = nativeBleTxConfirmed(handle)
+
+    fun bleRpcReset() = nativeBleRpcReset(handle)
+
+    /**
      * Notifies the runtime that a real nfc tag entered the phone's field.
      * Protocol ids use the flipper enum ordering (iso14443-3a = 0).
      */
@@ -129,6 +153,13 @@ private external fun nativePollEffect(handle: Long): FloatArray?
 private external fun nativeLedColor(handle: Long): Int
 private external fun nativePollIr(handle: Long): LongArray?
 private external fun nativeRegisterNfcBridge(handle: Long, bridge: Any?)
+private external fun nativeRegisterBleBridge(handle: Long, bridge: Any?)
+private external fun nativeBleConnected(handle: Long, mtu: Int)
+private external fun nativeBleDisconnected(handle: Long)
+private external fun nativeBleMtuChanged(handle: Long, mtu: Int)
+private external fun nativeBleRx(handle: Long, bytes: ByteArray)
+private external fun nativeBleTxConfirmed(handle: Long)
+private external fun nativeBleRpcReset(handle: Long)
 private external fun nativeInjectNfcTag(
         handle: Long,
         protocols: IntArray,

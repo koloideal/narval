@@ -694,27 +694,62 @@ detected exec` / `[work] nfc poller ready exec` в реальных corpus-пр�
 5. biovault hang investigation: ex-callback не завершается — либо приложение
    ждёт собственную machinery, либо ABI-нюанс ex-mode; не блокирует остальное
 
-### 4.5.2.3 Bluetooth — correct empty backend
+### 4.5.2.3 Bluetooth — serial profile с живым android peripheral
 
 **Покрытие (67/1010 приложений импортируют bt/ble символы).**
 - radio lifecycle: `furi_hal_bt_init/start_advertising/stop_advertising` —
-  advertising transitions truthful (state хранится), extra_beacon accepts
-- status: `bt_set_status_changed_callback` принимается; empty backend не
-  fire'ит потому что единственный переход (advertising start) происходит до
-  регистрации callback'а, а central никогда не подключается — семантика
-  точно как у реального flipper, к которому никто не парится
+  advertising transitions truthful (state хранится), extra_beacon accepts;
+  с живым мостом старт/стоп advertising доезжают до настоящего радио
+- status: `bt_set_status_changed_callback` fire'ит Connected/Advertising
+  на реальные transition'ы централа через pump (раньше молчал всегда —
+  семантика flipper'а, к которому никто не парится, без моста остаётся той же)
 - GATT: service/characteristic add/delete/init/update — accept-true;
-  svc handlers никогда не выполняются потому что нет peer'ов. Это честно:
-  на реальном железе без подключения они тоже не выполняются
-- profiles: `ble_profile_serial` возвращает настоящий handle,
-  event callback принимается и молчит
+  svc handlers никогда не выполняются потому что custom gatt-профили
+  не материализуются. Это честно: narval материализует только serial
+- profiles: `ble_profile_serial` возвращает настоящий handle
 - keys storage path setters — accepts (нет bonding — нечего хранить)
 
-**Что android может реально (следующие срезы, не начаты):**
-- BLE peripheral mode: advertising + GATT server — технически доступно,
-  мост за `furi_hal_bt_start_advertising` правдоподобен для кастомных
-  GATT-профилей. serial profile (flipper companion protocol) — глубокая
-  интеграция pairing model, месяцы
+**Serial slice — живой end-to-end через android ble peripheral:**
+host-side `BtService` (correct empty backend без моста) + android
+`BlePeripheral` (Kotlin GATT server + advertiser) + jni-мост за портом
+`BtService::BleSerialBridge` (start/stop advertising, send_indication
+блокирующий до ack централа, update_flow_credit, set_rpc_active,
+disconnect). Сервис-uuid flipper serial profile
+(8fe5b3d5-...-7acc60fe0000) рекламится с connectable=true; rx/tx/flow
+control/rpc status characteristics с encrypted permissions и точной
+firmware-семантикой credit'ов (BE uint32, decrement-only, refill через
+notify_buffer_is_empty).
+
+**Модель потоков — критичная, отличается от всех остальных jni-входов:**
+inbound binder-callbacks (onConnectionStateChange/onMtuChanged/
+onCharacteristicWriteRequest/onNotificationSent) НЕ берут pump-mutex —
+pump thread может сам блокироваться внутри `sendIndication` в ожидании
+ровно того onNotificationSent, который доставляет tx-confirm; вложение
+мьютексов было бы взаимной блокировкой. Binder-нити только вызывают
+native inject-функции, которые пишут field state под собственным
+inject-мьютексом BtService; материализация в guest memory — на runtime
+thread в pump, как у nfc. Outbound наоборот держит bridge-мьютекс на всю
+длительность blocking send (до 2s worst-case timeout) — зеркало
+nfc card round-trip паттерна.
+
+**Android-мост детали:** один централ (serial profile single-link —
+второй честно disconnect'ится); mtu default 23 до onMtuChanged;
+indication сериализованы строго по одной в полете; timeout ~2s → false,
+failed indication НЕ fire'ит tx_confirmed (фабрикация data-sent запрещена);
+timeout/decline permission/advertising-unsupported → лог + инертность,
+как у nfc. Permissions api 31+: BLUETOOTH_ADVERTISE/CONNECT — единственный
+runtime permission flow в shell, живёт в EmulatorScreen; при отказе мост
+инертен и логирует правду. Lifecycle enable/disable привязан к экрану
+эмулятора и настройке bluetoothEnabled; disable будит застрявший
+sendIndication с failure.
+
+**Осознанные гэпы:**
+- custom gatt-профили приложений (svc api за `ble_svc_*`) не материализуются
+  в android gatt server — только firmware serial profile; accept-true без
+  материализации это truthful negative уровня прошивки без peer'ов, но
+  приложения с собственными профилями фактически не видны радио — gap
+- pairing/bonding модель — android управляет сам через encrypted
+  permissions; keys storage в narval остаётся пустым
 - HID-over-GATT — отдельный большой профиль, не оценивался
 
 ### 4.5.2.4 Plugin loading (.fal) — живая загрузка плагинов

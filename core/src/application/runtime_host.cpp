@@ -595,6 +595,34 @@ void RuntimeHost::notify_nfc_card_removed() {
     if(impl_ && impl_->nfc) impl_->nfc->notify_card_removed();
 }
 
+void RuntimeHost::set_ble_bridge(std::shared_ptr<BtService::BleSerialBridge> bridge) {
+    if(impl_ && impl_->bt) impl_->bt->set_bridge(std::move(bridge));
+}
+
+void RuntimeHost::ble_central_connected(std::uint16_t mtu) {
+    if(impl_ && impl_->bt) impl_->bt->notify_central_connected(mtu);
+}
+
+void RuntimeHost::ble_central_disconnected() {
+    if(impl_ && impl_->bt) impl_->bt->notify_central_disconnected();
+}
+
+void RuntimeHost::ble_mtu_changed(std::uint16_t mtu) {
+    if(impl_ && impl_->bt) impl_->bt->notify_mtu_changed(mtu);
+}
+
+void RuntimeHost::ble_serial_rx(const std::vector<std::uint8_t>& bytes) {
+    if(impl_ && impl_->bt) impl_->bt->notify_serial_rx(bytes);
+}
+
+void RuntimeHost::ble_tx_confirmed() {
+    if(impl_ && impl_->bt) impl_->bt->notify_tx_confirmed();
+}
+
+void RuntimeHost::ble_rpc_reset() {
+    if(impl_ && impl_->bt) impl_->bt->notify_rpc_reset();
+}
+
 std::optional<IrTransmission> RuntimeHost::poll_ir_transmission() {
     if(!impl_ || !impl_->infrared) return std::nullopt;
     return impl_->infrared->poll_transmission();

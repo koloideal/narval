@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <memory>
 #include <narval/api/api_catalog.h>
+#include <narval/services/bt_service.h>
 #include <narval/services/infrared_service.h>
 #include <narval/services/nfc_service.h>
 #include <narval/services/notification_service.h>
@@ -81,6 +82,20 @@ public:
     // NfcService::set_transceive_bridge for the contract.
     void set_nfc_transceive_bridge(NfcService::TransceiveBridge bridge);
     void set_nfc_iso_dep_bridge(NfcService::TransceiveBridge bridge);
+
+    // Live ble peripheral bridge for the serial gatt profile; see
+    // BtService::BleSerialBridge for the contract. The notify_* forwards
+    // are binder-thread safe by design — they record field state only and
+    // must never be funnelled through the pump mutex, because the pump can
+    // itself block inside BleSerialBridge::send_indication waiting for the
+    // confirmation these calls deliver.
+    void set_ble_bridge(std::shared_ptr<BtService::BleSerialBridge> bridge);
+    void ble_central_connected(std::uint16_t mtu);
+    void ble_central_disconnected();
+    void ble_mtu_changed(std::uint16_t mtu);
+    void ble_serial_rx(const std::vector<std::uint8_t>& bytes);
+    void ble_tx_confirmed();
+    void ble_rpc_reset();
 
     bool loaded() const;
     bool finished() const;

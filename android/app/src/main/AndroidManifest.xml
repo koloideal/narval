@@ -9,6 +9,15 @@
          the emulator. Normal-level, granted at install time. -->
     <uses-permission android:name="android.permission.NFC" />
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
+    <!-- Ble peripheral bridge for the flipper serial gatt profile. The
+         legacy pair covers api <= 30 as install-time normal permissions;
+         api 31+ splits them into the dangerous advertise/connect pair that
+         the emulator screen requests at runtime. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <!-- Guest notification effects and the force-exit buzz both vibrate. -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
