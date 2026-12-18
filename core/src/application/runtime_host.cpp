@@ -202,7 +202,7 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
     auto lfrfid_registered = impl_->lfrfid->register_handlers(impl_->dispatcher);
     if(!lfrfid_registered) return lfrfid_registered;
 
-    impl_->bt = std::make_unique<BtService>(impl_->handles);
+    impl_->bt = std::make_unique<BtService>(impl_->handles, impl_->session->heap(), impl_->work_queue);
     auto bt_registered = impl_->bt->register_handlers(impl_->dispatcher);
     if(!bt_registered) return bt_registered;
 
@@ -330,6 +330,11 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
         impl_->session->image(),
         impl_->engine->memory());
     if(!lfrfid_populated) return lfrfid_populated;
+
+    auto bt_populated = impl_->bt->populate_variables(
+        impl_->session->image(),
+        impl_->engine->memory());
+    if(!bt_populated) return bt_populated;
 
     return Result<void>::success();
 #else
@@ -467,6 +472,7 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
     // dispatcher, so the service pump runs unconditionally on every slice.
     if(impl_->nfc && impl_->engine) {
         impl_->nfc->pump(impl_->engine->memory(), impl_->time_ms);
+        if(impl_->bt) impl_->bt->pump(impl_->engine->memory(), impl_->time_ms);
     }
 
     if(impl_->session->blocked()) {

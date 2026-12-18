@@ -234,7 +234,7 @@ Result<ApiCatalog> build_runtime_catalog() {
     registered = infrared.register_handlers(dispatcher);
     if(!registered) return Result<ApiCatalog>::failure(registered.error());
 
-    BtService bt{handles};
+    BtService bt{handles, heap, work_queue};
     registered = bt.register_handlers(dispatcher);
     if(!registered) return Result<ApiCatalog>::failure(registered.error());
 
