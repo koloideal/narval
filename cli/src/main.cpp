@@ -19,6 +19,7 @@
 #include <narval/services/gui_service.h>
 #include <narval/application/runtime_catalog.h>
 #include <narval/application/runtime_host.h>
+#include <narval/services/bt_service.h>
 #include <narval/services/input_hardware_service.h>
 #include <narval/runtime/guest_work_queue.h>
 #include <narval/services/libc_service.h>
@@ -31,6 +32,36 @@
 #include <vector>
 
 namespace {
+
+// Mock BLE central for headless serial-bridge verification: captures what the
+// guest transmits (send_indication is the observable TX path) and accepts
+// scripted injections through the host notify_* surface.
+class CliBleMockBridge : public narval::BtService::BleSerialBridge {
+public:
+    void start_advertising() override { std::cout << "ble: advertising started\n"; }
+    void stop_advertising() override { std::cout << "ble: advertising stopped\n"; }
+    bool send_indication(const std::vector<std::uint8_t>& chunk) override {
+        std::cout << "ble: indication tx " << chunk.size() << " bytes:";
+        for(std::uint8_t b : chunk) std::printf(" %02x", b);
+        std::printf("\n");
+        tx_chunks += 1;
+        return true;
+    }
+    void update_flow_credit(std::uint32_t bytes) override {
+        std::cout << "ble: flow credit " << bytes << "\n";
+    }
+    void set_rpc_active(bool active) override {
+        std::cout << "ble: rpc active " << (active ? 1 : 0) << "\n";
+    }
+    void disconnect() override { std::cout << "ble: disconnect\n"; }
+    std::size_t tx_chunks = 0;
+};
+
+int env_int(const char* name, int fallback) {
+    if(const char* v = std::getenv(name)) return std::max(0, std::atoi(v));
+    return fallback;
+}
+
 
 using narval::ApiCatalog;
 using narval::ApiResolutionMode;
@@ -433,6 +464,8 @@ int command_run(const std::string& path, bool trace) {
         }
         bool nfc_injected = false;
         bool isodep_bridge_installed = false;
+        bool ble_bridge_installed = false;
+        std::shared_ptr<CliBleMockBridge> ble_mock;
         std::uint64_t total_instructions = 0;
         // NARVAL_SLICES=<n> extends the run past the default 60 slices
         // (10 ms of virtual time each) for apps whose interesting state
@@ -461,6 +494,36 @@ int command_run(const std::string& path, bool trace) {
                     return response;
                 });
                 std::cout << "nfc: mock iso-dep bridge installed\n";
+            }
+            if(!ble_bridge_installed && std::getenv("NARVAL_BLE_MOCK") != nullptr) {
+                ble_bridge_installed = true;
+                ble_mock = std::make_shared<CliBleMockBridge>();
+                host->set_ble_bridge(ble_mock);
+                std::cout << "ble: mock bridge installed\n";
+            }
+            if(ble_mock) {
+                const int connect_at = env_int("NARVAL_BLE_CONNECT_AT", -1);
+                if(connect_at >= 0 && slice == connect_at) {
+                    host->ble_central_connected(512);
+                    std::cout << "ble: central connected mtu=512\n";
+                }
+                const int rx_at = env_int("NARVAL_BLE_RX_AT", -1);
+                if(rx_at >= 0 && slice == rx_at) {
+                    // Default payload exercises the DataReceived callback chain;
+                    // NARVAL_BLE_RX_HEX overrides for protocol-shaped probes.
+                    std::vector<std::uint8_t> payload{0x01, 0x02, 0x03, 0x04};
+                    if(const char* hex = std::getenv("NARVAL_BLE_RX_HEX")) {
+                        payload.clear();
+                        for(std::string hexs{hex}; hexs.size() >= 2; hexs.erase(0, 2)) {
+                            payload.push_back(static_cast<std::uint8_t>(std::stoul(hexs.substr(0, 2), nullptr, 16)));
+                        }
+                    }
+                    host->ble_serial_rx(payload);
+                    std::cout << "ble: injected rx " << payload.size() << " bytes\n";
+                }
+                if(ble_mock->tx_chunks > 0 && std::getenv("NARVAL_BLE_AUTOCONFIRM") != nullptr) {
+                    host->ble_tx_confirmed();
+                }
             }
             if(!nfc_injected && nfc_inject_slice >= 0 && slice >= nfc_inject_slice) {
                 nfc_injected = true;
@@ -581,6 +644,8 @@ int command_run(const std::string& path, bool trace) {
 #endif
 
 } // namespace
+
+
 
 int main(int argc, char** argv) {
     if(argc < 2) {

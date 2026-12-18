@@ -666,7 +666,7 @@ scanner enrichment).
   самый специфичный (последний в массиве). Расширять отчёт только вместе с
   реализацией соответствующих poller chains
 - mf_ultralight data objects — opaque containers, не memory structs. mf_classic ВЫШЕЛ из этого гэпа (2025-12-18): data object — точный firmware struct
-  в guest memory (layout mf_classic.h: iso3a ptr@0, type@4 enum 4 байта, block_read_mask[8]@8,
+  в guest memory (layout mf_classic.h: iso3a ptr@0, type@4 enum 1 байт + padding, block_read_mask[8]@8,
   key_a_mask u64@40, key_b_mask@48, block[256]x16@56, sizeof=4152), pure-data surface реализован
   полностью: geometry helpers (секторная геометрия берёт ТОЛЬКО sector/block в r0 — type-параметра
   не было никогда, проверено дизассемблированием metroflip call-site + исходником рефакторинга
