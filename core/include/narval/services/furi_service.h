@@ -285,6 +285,7 @@ private:
     Result<void> thread_free(ApiInvocation& invocation);
     Result<void> thread_start(ApiInvocation& invocation);
     Result<void> thread_join(ApiInvocation& invocation);
+    Result<void> thread_get_return_code(ApiInvocation& invocation);
     Result<void> thread_get_id(ApiInvocation& invocation);
     Result<void> thread_set_name(ApiInvocation& invocation);
     Result<void> thread_get_state(ApiInvocation& invocation);

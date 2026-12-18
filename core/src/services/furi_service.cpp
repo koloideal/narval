@@ -110,6 +110,7 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_thread_free", &FuriService::thread_free},
         {"furi_thread_start", &FuriService::thread_start},
         {"furi_thread_join", &FuriService::thread_join},
+        {"furi_thread_get_return_code", &FuriService::thread_get_return_code},
         {"furi_thread_get_id", &FuriService::thread_get_id},
         {"furi_thread_set_name", &FuriService::thread_set_name},
         {"furi_thread_get_state", &FuriService::thread_get_state},

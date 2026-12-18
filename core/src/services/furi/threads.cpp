@@ -108,6 +108,14 @@ Result<void> FuriService::thread_join(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+Result<void> FuriService::thread_get_return_code(ApiInvocation& invocation) {
+    auto handle = arg(invocation, 0);
+    if(!handle) return Result<void>::failure(handle.error());
+    auto thread = handles_->get<ThreadObject>(handle.value());
+    invocation.set_result_u32(static_cast<std::uint32_t>(thread ? thread->return_value : 0));
+    return Result<void>::success();
+}
+
 Result<void> FuriService::thread_get_id(ApiInvocation& invocation) {
     invocation.set_result_u32(1);
     return Result<void>::success();
