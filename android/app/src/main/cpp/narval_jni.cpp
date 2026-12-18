@@ -321,6 +321,9 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeInjectInput
     jint type) {
     auto entry = find(handle);
     if(!entry) return;
+    // The enum casts below are only meaningful inside the firmware ranges —
+    // reject out-of-range values at the boundary instead of casting blindly.
+    if(key < 0 || key > 5 || type < 0 || type > 4) return;
     {
         // Input diagnostics: one line per physical edge — the tap-vs-hold
         // synthesis bugs reported against menu navigation need the exact
