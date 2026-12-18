@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 
 namespace narval {
@@ -64,6 +65,19 @@ Result<GuestPtr> GuestHeap::allocate(std::size_t size, std::size_t alignment) {
             it->free = false;
             blocks_.insert(std::next(it), Block{remaining_offset, remaining_size, true});
         }
+        // Zero-fill every allocation, not just fresh pages (invariant 4.1.12 —
+        // measured decision: zeroed heap is empirically closer to hardware than
+        // any uniform garbage). Fresh unicorn pages are already zero, but a
+        // recycled free-list block carries stale guest bytes — and apps do read
+        // uninitialized malloc memory on hardware, where pointer-shaped slots
+        // happen to be zero or valid stale pointers. blackjack evidence: a
+        // recycled node slot held ASCII of a previously freed string and the
+        // app jumped into it as a callback pointer.
+        const std::vector<std::byte> zeros(size, std::byte{0});
+        auto zeroed = memory_.write(GuestPtr{static_cast<std::uint32_t>(aligned_start)}, zeros);
+        if(!zeroed) {
+            return Result<GuestPtr>::failure(zeroed.error());
+        }
         return Result<GuestPtr>::success(GuestPtr{static_cast<std::uint32_t>(aligned_start)});
     }
 
@@ -75,15 +89,7 @@ Result<GuestPtr> GuestHeap::allocate_zeroed(std::size_t count, std::size_t size)
         return Result<GuestPtr>::failure(heap_error(ErrorCode::InvalidArgument, "zeroed allocation size overflows"));
     }
     const std::size_t total = count * size;
-    auto allocated = allocate(total, 8);
-    if(!allocated) return allocated;
-    const std::vector<std::byte> zeros(total == 0 ? 1 : total, std::byte{0});
-    auto written = memory_.write(allocated.value(), zeros);
-    if(!written) {
-        (void)free(allocated.value());
-        return Result<GuestPtr>::failure(written.error());
-    }
-    return allocated;
+    return allocate(total, 8);
 }
 
 Result<void> GuestHeap::free(GuestPtr address) {

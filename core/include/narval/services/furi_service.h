@@ -8,6 +8,7 @@
 #include <narval/memory/guest_heap.h>
 #include <narval/memory/guest_memory.h>
 #include <narval/memory/handle_table.h>
+#include <narval/runtime/guest_invoker.h>
 #include <narval/domain/input_types.h>
 #include <narval/runtime/guest_work_queue.h>
 #include <narval/runtime/execution_context.h>
@@ -46,6 +47,7 @@ public:
     // GPIO read/write helpers route through the shared peripheral register
     // model so furi_hal_gpio_* and raw MMIO stay coherent.
     void set_peripherals(PeripheralService* peripherals) { peripherals_ = peripherals; }
+    void set_guest_invoker(GuestInvoker* invoker) { invoker_ = invoker; }
 
     struct StreamBufferObject {
         std::vector<std::uint8_t> buffer;
@@ -464,6 +466,7 @@ private:
     // return contract (furi/core/kernel.c:39-119).
     std::int32_t kernel_lock_state_ = 0;
     PeripheralService* peripherals_ = nullptr;
+    GuestInvoker* invoker_ = nullptr;
     std::uint32_t input_pubsub_handle_ = 0;
     std::uint32_t power_pubsub_handle_ = 0;
     std::uint32_t power_record_ptr_ = 0;
@@ -473,6 +476,10 @@ private:
     // Records created by the guest itself via furi_record_create: open must
     // hand back the very data pointer it registered (cross-app data sharing).
     std::unordered_map<std::string, std::uint32_t> guest_records_;
+    // Unknown firmware-service records materialize as zeroed guest-memory
+    // structs (apps dereference internal layouts; a handle here is a crash).
+    std::unordered_map<std::string, std::uint32_t> materialized_records_;
+    std::uint32_t filler_record_ptr_ = 0;
     // Cache for materialize_static_string: firmware static strings live for
     // the whole run, so each unique text is allocated exactly once.
     std::unordered_map<std::string, std::uint32_t> static_strings_;

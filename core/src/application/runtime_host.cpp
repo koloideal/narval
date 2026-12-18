@@ -231,6 +231,7 @@ Result<void> RuntimeHost::load_fap(std::span<const std::byte> fap_bytes, FapLoad
         static_cast<HostSyncInvoker*>(impl_->sync_invoker.get())->session = impl_->session.get();
     }
     impl_->gui->set_guest_invoker(impl_->sync_invoker.get());
+    impl_->furi->set_guest_invoker(impl_->sync_invoker.get());
     impl_->infrared->set_guest_invoker(impl_->sync_invoker.get());
 
     // Nested callbacks that block inside api calls resolve their waits through

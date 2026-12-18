@@ -673,9 +673,61 @@ Result<void> FuriService::record_open(ApiInvocation& invocation) {
         invocation.set_result_u32(guest_record->second);
         return Result<void>::success();
     }
-    auto object = std::make_shared<RecordObject>();
-    object->name = name.value();
-    invocation.set_result_u32(handles_->insert(object));
+    // Unknown firmware-service records: apps that open them were built for a
+    // firmware (or fork) where the record exists, and the established pattern
+    // above (power/notification/desktop/bt) is to materialize the struct in
+    // guest memory — settings apps dereference records through internal
+    // layouts and a raw small-integer handle is a crash at the first store
+    // (input_settings wrote the vibro byte to address 0x8). A shared filler
+    // backing keeps every pointer-shaped slot mapped; data writes land in a
+    // real zeroed struct the app owns. Cached per name: same record, same
+    // pointer — firmware identity semantics.
+    // Builtin service records stay opaque handle tokens: nothing in practice
+    // dereferences them (apps pass them back into matching service APIs), and
+    // a guest-memory pointer here demonstrably perturbs value-sensitive app
+    // logic — furious_birds freezes at its splash screen if and only if the
+    // gui record is a heap pointer instead of a small handle; the mechanism
+    // inside the app is unreversed, but the control experiments were clean
+    // (same heap layout, same body content — only the returned magnitude
+    // differs). Materialization below is for fork/service records apps DO
+    // dereference through internal layouts (input_settings precedent).
+    static const char* kTokenRecords[] = {
+        "storage", "gui", "input_events", "loader", "dialogs", "cli",
+        "cli_vcp", "rpc", "expansion", "dolphin",
+    };
+    for(const char* token : kTokenRecords) {
+        if(name.value() == token) {
+            auto object = std::make_shared<RecordObject>();
+            object->name = name.value();
+            invocation.set_result_u32(handles_->insert(object));
+            return Result<void>::success();
+        }
+    }
+    auto materialized = materialized_records_.find(name.value());
+    if(materialized != materialized_records_.end()) {
+        invocation.set_result_u32(materialized->second);
+        return Result<void>::success();
+    }
+    auto record = heap_->allocate(0x100, 4);
+    if(!record) {
+        invocation.set_result_u32(0);
+        return Result<void>::success();
+    }
+    if(filler_record_ptr_ == 0) {
+        auto filler = heap_->allocate(0x100, 4);
+        filler_record_ptr_ = filler ? filler.value().value : 0;
+    }
+    std::vector<std::byte> body(0x100, std::byte{0});
+    if(filler_record_ptr_ != 0) {
+        for(std::uint32_t off = 0; off < 0x100; off += 4) {
+            for(int i = 0; i < 4; ++i) {
+                body[off + i] = static_cast<std::byte>((filler_record_ptr_ >> (8u * i)) & 0xffu);
+            }
+        }
+    }
+    (void)invocation.memory().write(GuestPtr{record.value().value}, body);
+    materialized_records_[name.value()] = record.value().value;
+    invocation.set_result_u32(record.value().value);
     return Result<void>::success();
 }
 
@@ -1007,12 +1059,33 @@ Result<void> FuriService::locale_enum(ApiInvocation& invocation) {
 }
 
 Result<void> FuriService::bt_profile_start(ApiInvocation& invocation) {
+    // Firmware semantics (furi_hal_bt_start_app): the bt service calls
+    // template->start(params) — guest code that allocates and initializes the
+    // real profile struct (BleProfileHid with report buffers and svc handles).
+    // Fabricating a generic struct here leaves every field the inlined profile
+    // accessors dereference as zero, and the first hid_hal_keyboard_press
+    // furi_crashes on the null profile pieces. Invoke the guest constructor
+    // when the template materializes one; fabrication below is the fallback
+    // for templates that are themselves empty backing (serial profile apps
+    // reading the zero-filled variable import).
+    auto template_ptr = arg(invocation, 1);
+    auto params = arg(invocation, 2);
+    if(template_ptr && template_ptr.value() != 0 && invoker_ != nullptr) {
+        auto start_fn = invocation.memory().read_u32(GuestPtr{template_ptr.value()});
+        if(start_fn && start_fn.value() != 0) {
+            auto started = invoker_->invoke_sync(
+                start_fn.value(), {params ? params.value() : 0, 0, 0, 0}, 1);
+            if(started && started.value() != 0) {
+                invocation.set_result_u32(started.value());
+                return Result<void>::success();
+            }
+        }
+    }
     // Returns FuriHalBleProfileBase* — apps furi_check it and deref fields, so
     // it must be real guest memory, not a handle. The base struct's field 0 is
     // `config`: a pointer back to the FuriHalBleProfileTemplate the caller
     // passed — furi_hal_bt_check_profile_type (inlined by apps) verifies
     // profile->config == template, so store the template pointer itself.
-    auto template_ptr = arg(invocation, 1);
     auto allocation = heap_->allocate(0x40, 4);
     if(!allocation) return Result<void>::failure(allocation.error());
     std::vector<std::byte> body(0x40, std::byte{0});
