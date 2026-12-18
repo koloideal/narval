@@ -191,13 +191,18 @@ fun NarvalApp(
         } else {
             dev.narval.diagnostics.NarvalLog.i("run", "exit: ${released.second.file.name}")
         }
-        released.first.stop()
-        released.first.destroy()
+        // Transition the UI first — the entry is already released so nothing
+        // else references it. The stop/join itself can block on a guest NFC
+        // card round-trip and must not stall the main thread.
         state = if (crashError != null) {
             AppState.Error("${released.second.displayName} crashed: $crashError")
         } else {
             AppState.Library
         }
+        Thread {
+            released.first.stop()
+            released.first.destroy()
+        }.start()
     }
 
     androidx.compose.runtime.LaunchedEffect(initialUri) {

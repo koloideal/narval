@@ -244,6 +244,18 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeDestroy(JNI
     }
     entry->stop_requested.store(true);
     if(entry->thread.joinable()) entry->thread.join();
+    // Backstop for the bridge lifetime: a destroyed host can never serve a
+    // transceive again, so retaining the global ref is pure leak.
+    JNIEnv* env = nullptr;
+    if(g_vm != nullptr &&
+       g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK && env != nullptr) {
+        std::lock_guard bridge_lock(nfc_bridge_mutex);
+        if(g_nfc_bridge != nullptr) {
+            env->DeleteGlobalRef(g_nfc_bridge);
+            g_nfc_bridge = nullptr;
+            g_nfc_transceive_method = nullptr;
+        }
+    }
 }
 
 // Zero-copy frame path: expands the packed monochrome bits into a
@@ -316,10 +328,29 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeInjectInput
             ANDROID_LOG_INFO, "narval-input", "inject key=%d type=%d at=%lld",
             static_cast<int>(key), static_cast<int>(type), static_cast<long long>(ms % 100000));
     }
-    std::lock_guard lock(entry->mutex);
-    (void)entry->host->inject_input(
-        static_cast<narval::InputKey>(key),
-        static_cast<narval::InputType>(type));
+    // The pump mutex can be held for a whole NFC card round-trip; a blocking
+    // lock here ANRs the main thread. Retry briefly — input is latency
+    // sensitive but a few pump beats of delay beat a dropped edge, and a
+    // dropped edge beats a frozen UI.
+    bool injected = false;
+    for(int attempt = 0; attempt < 50; ++attempt) {
+        {
+            std::unique_lock lock(entry->mutex, std::try_to_lock);
+            if(lock.owns_lock()) {
+                (void)entry->host->inject_input(
+                    static_cast<narval::InputKey>(key),
+                    static_cast<narval::InputType>(type));
+                injected = true;
+                break;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if(!injected) {
+        __android_log_print(
+            ANDROID_LOG_WARN, "narval-input", "dropped key=%d type=%d: pump busy",
+            static_cast<int>(key), static_cast<int>(type));
+    }
 }
 
 JNIEXPORT jboolean JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeIsFinished(
@@ -328,7 +359,8 @@ JNIEXPORT jboolean JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeIsFinis
     jlong handle) {
     auto entry = find(handle);
     if(!entry) return JNI_TRUE;
-    std::lock_guard lock(entry->mutex);
+    std::unique_lock lock(entry->mutex, std::try_to_lock);
+    if(!lock.owns_lock()) return JNI_FALSE;
     // A dead pump thread counts as finished even when the guest never exited
     // cleanly — otherwise a crashed app freezes the shell on its last frame.
     return (entry->host->finished() || !entry->pump_error.empty()) ? JNI_TRUE : JNI_FALSE;
@@ -355,8 +387,10 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeRegisterNfc
     jobject,
     jlong handle,
     jobject bridge) {
-    auto entry = find(handle);
-    if(!entry) return;
+    // The global ref bookkeeping runs before the entry lookup on purpose:
+    // teardown order is destroy-then-dispose, so the null registration that
+    // releases the ref usually arrives after the entry is already gone —
+    // gating on the entry leaked a global ref per launched app.
     {
         std::lock_guard bridge_lock(nfc_bridge_mutex);
         if(g_nfc_bridge != nullptr) env->DeleteGlobalRef(g_nfc_bridge);
@@ -371,6 +405,8 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeRegisterNfc
             env->DeleteLocalRef(cls);
         }
     }
+    auto entry = find(handle);
+    if(!entry) return;
     std::lock_guard lock(entry->mutex);
     if(bridge != nullptr && g_nfc_transceive_method != nullptr) {
         entry->host->set_nfc_transceive_bridge([](const std::vector<std::uint8_t>& tx) {
