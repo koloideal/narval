@@ -141,3 +141,73 @@ TEST(NfcTxrxTest, UnknownCommandTimesOutLikeRealSilicon) {
     const std::uint32_t error = f.invoke("iso14443_3a_poller_txrx", {0, tx, rx, 1000});
     EXPECT_EQ(error, 7u);
 }
+
+
+TEST(NfcTxrxTest, WriteCommandMutatesCardImageAndReadsBack) {
+    Fixture f;
+    auto heap = narval::GuestHeap::create(f.memory, narval::GuestPtr{0x20000000}, 64 * 1024);
+    ASSERT_TRUE(heap.has_value());
+    narval::VirtualFilesystem vfs{std::filesystem::temp_directory_path() / "narval-test-nfc-write"};
+    narval::FuriService furi{f.handles, heap.value(), f.work_queue};
+    ASSERT_TRUE(furi.register_handlers(f.dispatcher).has_value());
+    narval::NfcService nfc{f.handles, heap.value(), vfs, f.work_queue};
+    ASSERT_TRUE(nfc.register_handlers(f.dispatcher).has_value());
+
+    // 45-page NTAG213 image, zeroed user memory.
+    std::vector<std::uint8_t> image(45 * 4, 0);
+    nfc.notify_card_detected({0}, {0x04, 0xaa, 0xbb, 0xcc, 0xdd}, 0x0004, 0x08, image);
+
+    // WRITE page 5 = de ad be ef through the standard frame entry.
+    const std::uint32_t tx = f.invoke("bit_buffer_alloc", {32});
+    const std::uint32_t rx = f.invoke("bit_buffer_alloc", {32});
+    ASSERT_NE(tx, 0u);
+    f.invoke("bit_buffer_append_byte", {tx, 0xa2});
+    f.invoke("bit_buffer_append_byte", {tx, 0x05});
+    f.invoke("bit_buffer_append_byte", {tx, 0xde});
+    f.invoke("bit_buffer_append_byte", {tx, 0xad});
+    f.invoke("bit_buffer_append_byte", {tx, 0xbe});
+    f.invoke("bit_buffer_append_byte", {tx, 0xef});
+    const std::uint32_t error = f.invoke("iso14443_3a_poller_send_standard_frame", {0, tx, rx, 1000});
+    ASSERT_EQ(error, 0u);
+
+    // Read back page 5 — the mutation must be visible, byte-exact.
+    const std::uint32_t tx2 = f.invoke("bit_buffer_alloc", {32});
+    const std::uint32_t rx2 = f.invoke("bit_buffer_alloc", {32});
+    f.invoke("bit_buffer_append_byte", {tx2, 0x30});
+    f.invoke("bit_buffer_append_byte", {tx2, 0x05});
+    const std::uint32_t error2 = f.invoke("iso14443_3a_poller_send_standard_frame", {0, tx2, rx2, 1000});
+    ASSERT_EQ(error2, 0u);
+    auto buffer = f.handles.get<narval::FuriService::BitBufferObject>(rx2);
+    ASSERT_TRUE(buffer != nullptr);
+    ASSERT_EQ(buffer->bytes.size(), 16u);
+    EXPECT_EQ(buffer->bytes[0], 0xde);
+    EXPECT_EQ(buffer->bytes[1], 0xad);
+    EXPECT_EQ(buffer->bytes[2], 0xbe);
+    EXPECT_EQ(buffer->bytes[3], 0xef);
+}
+
+TEST(NfcTxrxTest, WriteToUidPagesTimesOut) {
+    Fixture f;
+    auto heap = narval::GuestHeap::create(f.memory, narval::GuestPtr{0x20000000}, 64 * 1024);
+    ASSERT_TRUE(heap.has_value());
+    narval::VirtualFilesystem vfs{std::filesystem::temp_directory_path() / "narval-test-nfc-uidwrite"};
+    narval::FuriService furi{f.handles, heap.value(), f.work_queue};
+    ASSERT_TRUE(furi.register_handlers(f.dispatcher).has_value());
+    narval::NfcService nfc{f.handles, heap.value(), vfs, f.work_queue};
+    ASSERT_TRUE(nfc.register_handlers(f.dispatcher).has_value());
+
+    std::vector<std::uint8_t> image(45 * 4, 0);
+    nfc.notify_card_detected({0}, {0x04, 0xaa, 0xbb, 0xcc, 0xdd}, 0x0004, 0x08, image);
+
+    // WRITE page 0 (uid) — real silicon refuses: honest timeout.
+    const std::uint32_t tx = f.invoke("bit_buffer_alloc", {32});
+    const std::uint32_t rx = f.invoke("bit_buffer_alloc", {32});
+    f.invoke("bit_buffer_append_byte", {tx, 0xa2});
+    f.invoke("bit_buffer_append_byte", {tx, 0x00});
+    f.invoke("bit_buffer_append_byte", {tx, 0x01});
+    f.invoke("bit_buffer_append_byte", {tx, 0x02});
+    f.invoke("bit_buffer_append_byte", {tx, 0x03});
+    f.invoke("bit_buffer_append_byte", {tx, 0x04});
+    const std::uint32_t error = f.invoke("iso14443_3a_poller_send_standard_frame", {0, tx, rx, 1000});
+    EXPECT_NE(error, 0u);
+}

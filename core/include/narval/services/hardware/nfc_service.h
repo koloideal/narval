@@ -157,6 +157,12 @@ private:
         GuestPtr mfu_base_block{0};
         GuestPtr mfu_event_block{0};
         std::uint32_t mfu_stage = 0;
+        // Write-mode continuation state: the application's RequestMode
+        // answer (0=read 1=write 2=dict-attack) captured when the read
+        // completes, and the write_data pointer it answers RequestWriteData
+        // with — the chain resumes past ReadSuccess only in write mode.
+        std::uint32_t mfu_mode = 0;
+        std::uint32_t mfu_write_result_event = 0;
     };
     struct DeviceObject {
         std::uint32_t protocol = 0xffffffffu;
@@ -394,6 +400,8 @@ private:
         std::uint8_t signature[32] = {};
         bool signature_valid = false;
         std::vector<std::uint8_t> pages;  // flat, 4 bytes per page, pages_total entries
+        std::uint32_t counters[3] = {0, 0, 0};
+        bool counters_valid = false;
         std::uint16_t pages_read = 0;
         std::uint16_t pages_total = 0;
     };
@@ -416,6 +424,8 @@ private:
     // returns to idle so the next poll cycle re-activates, exactly like the
     // firmware state machine falling back to its idle state.
     void advance_mfu_chain(PollerObject& poller, GuestMemory& memory);
+    std::uint32_t run_mfu_write_chain(
+        GuestMemory& memory, std::uint32_t write_data_ptr, bool& wrote, std::uint32_t& error_out);
     // Writes a read result into an MfUltralightData struct in guest memory,
     // preserving the struct's own base-data pointer and filling that base
     // block with the card's uid/atqa/sak. Shared by the async poller chain

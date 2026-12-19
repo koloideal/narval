@@ -266,15 +266,32 @@ the snapshot cannot honor — they answer timeout unless the live bridge
 carries them, and ultralight ACK being a 4-bit nibble makes the frame
 semantics genuinely different from reads.
 
-What the chain deliberately does not implement yet: the write and
-dict-attack continuations past `ReadSuccess` (the read phase is common to
-all modes, so reading applications are unblocked, writing ones wait for
-their events), the ultralight-C/NTAG203 detection chain when GET_VERSION
-fails (the zero type is the honest answer for plain Ultralight, and the
-ntag family all answers GET_VERSION), and counters/tearing flags in the
-snapshot backing (counter state is not memory; the frames honestly time
-out, which firmware treats as best-effort failure anyway — the live bridge
-answers them truthfully).
+The write continuation past `ReadSuccess` is implemented state-by-state:
+write mode emits `RequestWriteData`, the application answers with a
+pointer to its prepared image, the firmware check chain runs verbatim —
+type mismatch, password protection (with the honest twist that the
+card's own AUTH0 byte decides whether protection is active at all,
+because blank-card writes are the actual use case), static and dynamic
+lock bits — and then pages 4..end mutate the backing, so writing
+applications complete with `WriteSuccess` and re-reads observe the new
+content. The snapshot backing is a writable virtual card throughout:
+WRITE commands mutate the image, counters and tearing flags answer the
+fresh-card truth (zero) instead of timing out, and out-of-range read
+start pages NAK like silicon — the correction that makes firmware's own
+NTAG203 probe work, so the GET_VERSION-less detection chain now resolves
+NTAG203 honestly instead of collapsing every versionless card to Origin.
+
+What the chain deliberately does not implement: the dict-attack
+continuation and the UL-C authentication family. The reasoning is
+economic rather than technical: dict-attack against the snapshot backing
+is circular — narval defines the virtual card's password, so attacking
+it tests nothing — while attack against physical silicon flows through
+the live bridge, where frames already forward truthfully and the missing
+piece is only the RequestKey event loop. UL-C is 3DES mutual
+authentication, exotic cards at high depth. Both remain available work
+if a real application demonstrates the need, but password-auth emulation
+for the snapshot is invention-adjacent by construction — the password
+bytes are masked in any image read off real silicon.
 
 ### Mifare Classic data objects
 

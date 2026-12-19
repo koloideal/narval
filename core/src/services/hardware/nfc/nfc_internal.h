@@ -97,6 +97,11 @@ constexpr std::uint32_t mfu_error_timeout = 4;
 constexpr std::uint32_t mfu_event_request_mode = 0;
 constexpr std::uint32_t mfu_event_read_success = 4;
 constexpr std::uint32_t mfu_event_read_failed = 5;
+constexpr std::uint32_t mfu_event_request_write_data = 6;
+constexpr std::uint32_t mfu_event_card_mismatch = 7;
+constexpr std::uint32_t mfu_event_card_locked = 8;
+constexpr std::uint32_t mfu_event_write_success = 9;
+constexpr std::uint32_t mfu_event_write_fail = 10;
 constexpr std::uint32_t mfu_event_block_size = 32;
 constexpr std::uint32_t mfu_event_union_offset = 8;
 
@@ -109,6 +114,7 @@ constexpr std::uint8_t mfu_cmd_read_counter = 0x39;
 constexpr std::uint8_t mfu_cmd_check_tearing = 0x3e;
 constexpr std::uint8_t mfu_cmd_pwd_auth = 0x1b;
 constexpr std::uint8_t mfu_cmd_halt = 0x50;
+constexpr std::uint8_t mfu_cmd_write_page = 0xa2;
 
 // Type inference shared by the mf_ultralight_get_type_by_version API handler
 // and the host read engine — exactly the firmware mf_ultralight.c branch

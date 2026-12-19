@@ -883,11 +883,111 @@ void NfcService::maybe_emit_mfu_activation(
 }
 
 void NfcService::advance_mfu_chain(PollerObject& poller, GuestMemory& memory) {
-    if(poller.mfu_stage == 2) {
-        // Terminal answer consumed — back to idle; the cooldown set by the
-        // generic completion path spaces the next activation cycle, matching
-        // the firmware's continuous poll.
+    // Stage machine replicating mf_ultralight_poller.c:
+    //   1: RequestMode emitted, answer pending     -> read card, emit read event
+    //   2: read event consumed                     -> idle (read mode) or emit RequestWriteData (write mode)
+    //   3: RequestWriteData emitted, answer pending -> checks + write loop, emit write verdict
+    //   4: write verdict consumed                  -> idle
+    if(poller.mfu_stage == 4) {
         poller.mfu_stage = 0;
+        return;
+    }
+    if(poller.mfu_stage == 2) {
+        if(poller.mfu_mode != 1 || poller.callback == 0) {
+            // Read mode (and the unimplemented dict-attack fallback) ends at
+            // the read verdict, exactly like firmware halting after ReadSuccess.
+            poller.mfu_stage = 0;
+            return;
+        }
+        // Write mode continues past ReadSuccess into RequestWriteData —
+        // mf_ultralight_poller_handler_read_success: non-read modes move to
+        // the write chain instead of halting.
+        std::vector<std::byte> event_block(mfu_event_block_size, std::byte{0});
+        event_block[0] = static_cast<std::byte>(mfu_event_request_write_data);
+        const std::uint32_t union_ptr = poller.mfu_event_block.value + mfu_event_union_offset;
+        event_block[4] = static_cast<std::byte>(union_ptr & 0xffu);
+        event_block[5] = static_cast<std::byte>((union_ptr >> 8u) & 0xffu);
+        event_block[6] = static_cast<std::byte>((union_ptr >> 16u) & 0xffu);
+        event_block[7] = static_cast<std::byte>((union_ptr >> 24u) & 0xffu);
+        if(!memory.write(
+               poller.mfu_event_block,
+               std::span<const std::byte>(event_block.data(), event_block.size()))) {
+            poller.mfu_stage = 0;
+            return;
+        }
+        GuestWorkItem item;
+        item.function = GuestPtr{poller.callback};
+        if(poller.extended) {
+            item.args = {poller.inner_handle, poller.mfu_event_block.value, poller.context, 0u};
+            item.arg_count = 3;
+        } else {
+            item.args = {6u, poller.inner_handle, poller.mfu_event_block.value, poller.context};
+            item.arg_count = 4;
+        }
+        item.result = std::make_shared<CallbackResult>();
+        item.debug_name = "nfc mfu poller request-write-data";
+        poller.pending_result = item.result;
+        poller.emission_pending = true;
+        poller.mfu_stage = 3;
+        if(work_queue_) work_queue_->push(std::move(item));
+        if(std::getenv("NARVAL_TRACE_NFC") != nullptr) {
+            std::fprintf(stderr, "[nfc] mfu poller request-write-data emitted\n");
+        }
+        return;
+    }
+    if(poller.mfu_stage == 3) {
+        // The RequestWriteData answer is the write_data pointer sitting at
+        // union offset zero — the application points it at its prepared
+        // MfUltralightData, exactly like firmware reading the union member.
+        std::uint32_t verdict = mfu_event_write_fail;
+        std::uint32_t verdict_error = mfu_error_protocol;
+        bool write_ok = false;
+        auto union_bytes = memory.read(
+            GuestPtr{poller.mfu_event_block.value + mfu_event_union_offset}, 4);
+        const std::uint32_t write_data_ptr = union_bytes
+            ? static_cast<std::uint8_t>(union_bytes.value()[0]) |
+                  (static_cast<std::uint32_t>(static_cast<std::uint8_t>(union_bytes.value()[1])) << 8u) |
+                  (static_cast<std::uint32_t>(static_cast<std::uint8_t>(union_bytes.value()[2])) << 16u) |
+                  (static_cast<std::uint32_t>(static_cast<std::uint8_t>(union_bytes.value()[3])) << 24u)
+            : 0;
+        if(write_data_ptr != 0) {
+            verdict = run_mfu_write_chain(memory, write_data_ptr, write_ok, verdict_error);
+        }
+        std::vector<std::byte> event_block(mfu_event_block_size, std::byte{0});
+        event_block[0] = static_cast<std::byte>(verdict);
+        const std::uint32_t union_ptr = poller.mfu_event_block.value + mfu_event_union_offset;
+        event_block[4] = static_cast<std::byte>(union_ptr & 0xffu);
+        event_block[5] = static_cast<std::byte>((union_ptr >> 8u) & 0xffu);
+        event_block[6] = static_cast<std::byte>((union_ptr >> 16u) & 0xffu);
+        event_block[7] = static_cast<std::byte>((union_ptr >> 24u) & 0xffu);
+        if(verdict == mfu_event_write_fail) {
+            // WriteFail carries the error enum at union offset zero.
+            event_block[mfu_event_union_offset] = static_cast<std::byte>(verdict_error & 0xffu);
+        }
+        if(!memory.write(
+               poller.mfu_event_block,
+               std::span<const std::byte>(event_block.data(), event_block.size()))) {
+            poller.mfu_stage = 0;
+            return;
+        }
+        GuestWorkItem item;
+        item.function = GuestPtr{poller.callback};
+        if(poller.extended) {
+            item.args = {poller.inner_handle, poller.mfu_event_block.value, poller.context, 0u};
+            item.arg_count = 3;
+        } else {
+            item.args = {6u, poller.inner_handle, poller.mfu_event_block.value, poller.context};
+            item.arg_count = 4;
+        }
+        item.result = std::make_shared<CallbackResult>();
+        item.debug_name = "nfc mfu poller write verdict";
+        poller.pending_result = item.result;
+        poller.emission_pending = true;
+        poller.mfu_stage = 4;
+        if(work_queue_) work_queue_->push(std::move(item));
+        if(std::getenv("NARVAL_TRACE_NFC") != nullptr) {
+            std::fprintf(stderr, "[nfc] mfu poller write verdict event=%u\n", verdict);
+        }
         return;
     }
     if(poller.mfu_stage != 1) return;
@@ -896,10 +996,13 @@ void NfcService::advance_mfu_chain(PollerObject& poller, GuestMemory& memory) {
         return;
     }
 
-    // The application's RequestMode answer sits in the union's mode byte.
-    // All three modes share the read phase in firmware — write and dict
-    // attack continue past ReadSuccess into their own states, which are a
-    // documented gap; the read itself executes identically either way.
+    // The application's RequestMode answer sits in the union's mode byte —
+    // captured here because the mode decides whether the chain continues
+    // past ReadSuccess into the write states.
+    auto mode_bytes = memory.read(
+        GuestPtr{poller.mfu_event_block.value + mfu_event_union_offset}, 1);
+    poller.mfu_mode = mode_bytes ? static_cast<std::uint8_t>(mode_bytes.value()[0]) : 0;
+
     MfuCardRead read = host_read_ultralight();
     write_mfu_data(memory, poller.mfu_data_block.value, read);
 
@@ -940,10 +1043,106 @@ void NfcService::advance_mfu_chain(PollerObject& poller, GuestMemory& memory) {
     if(work_queue_) work_queue_->push(std::move(item));
     if(std::getenv("NARVAL_TRACE_NFC") != nullptr) {
         std::fprintf(
-            stderr, "[nfc] mfu poller read %s: type=%u pages=%u/%u\n",
+            stderr, "[nfc] mfu poller read %s: type=%u pages=%u/%u mode=%u\n",
             failed ? "failed" : "success",
-            read.type, read.pages_read, read.pages_total);
+            read.type, read.pages_read, read.pages_total, poller.mfu_mode);
     }
+}
+
+std::uint32_t NfcService::run_mfu_write_chain(
+    GuestMemory& memory, std::uint32_t write_data_ptr, bool& wrote, std::uint32_t& error_out) {
+    // mf_ultralight_poller_handler_request_write_data checks +
+    // handler_write_pages loop, run synchronously: the backing answers
+    // writes in-place, so the per-page iteration of the firmware machine
+    // (one page per activation cycle) collapses into one pass with the same
+    // observable end state — either every page mutated or the failure
+    // verdict with the firmware error.
+    wrote = false;
+    error_out = mfu_error_protocol;
+
+    auto type_byte = memory.read(GuestPtr{write_data_ptr + mfu_type_offset}, 1);
+    if(!type_byte) return mfu_event_write_fail;
+    const std::uint32_t write_type = static_cast<std::uint8_t>(type_byte.value()[0]);
+
+    // The presented card's own type comes from a fresh read of the backing —
+    // the same data the ReadSuccess phase reported.
+    MfuCardRead tag = host_read_ultralight();
+    if(tag.error != mfu_error_none) {
+        error_out = tag.error;
+        return mfu_event_write_fail;
+    }
+    if(write_type != tag.type) {
+        return mfu_event_card_mismatch;
+    }
+
+    const std::uint32_t features = tag.type < 12 ? mfu_feature_sets[tag.type] : 0;
+    // Password-gated write protection: firmware requires a successful auth
+    // for password-capable types. The snapshot cannot verify passwords (the
+    // bytes are masked in any real image), but the card's own AUTH0 byte
+    // decides whether protection is active at all: with authlim/auth0 in
+    // the factory state no page is actually password-protected, exactly the
+    // blank-ntag case write applications target. Active protection without
+    // auth is the honest CardLocked.
+    if((features & 0x100u) != 0) {
+        const std::uint32_t cfg = tag.type < 12 ? mfu_config_pages[tag.type] : 0;
+        bool protection_active = false;
+        if(cfg != 0 && tag.pages.size() >= (cfg + 1) * 4u + 4u) {
+            const std::uint8_t auth0 = tag.pages[cfg * 4u + 3u];
+            const std::uint8_t authlim = tag.pages[cfg * 4u + 0u];
+            // AUTH0 = first protected page; 0xff (or beyond memory) disables
+            // protection entirely. AUTH0 inside memory means the tail is
+            // password-gated.
+            if(auth0 != 0xffu && auth0 < tag.pages_total) protection_active = true;
+            (void)authlim;
+        }
+        if(protection_active) {
+            return mfu_event_card_locked;
+        }
+    }
+
+    // Static lock bits: page 2 bytes 2-3 — firmware rejects the card
+    // wholesale when either byte is nonzero, no per-page nuance.
+    if(tag.pages.size() >= 12u && (tag.pages[10] != 0 || tag.pages[11] != 0)) {
+        return mfu_event_card_locked;
+    }
+    // Dynamic lock bits: the page before the config page, bytes 0-1.
+    if((features & 0x4000u) != 0) {
+        const std::uint32_t cfg = tag.type < 12 ? mfu_config_pages[tag.type] : 0;
+        if(cfg >= 1 && tag.pages.size() >= (cfg - 1) * 4u + 2u) {
+            if(tag.pages[(cfg - 1) * 4u] != 0 || tag.pages[(cfg - 1) * 4u + 1] != 0) {
+                return mfu_event_card_locked;
+            }
+        }
+    }
+
+    // WritePages loop: pages 4..end_page out of the application's prepared
+    // image. end_page per mf_ultralight_get_write_end_page — config page
+    // number, minus one for the ntag21x family, total pages for Origin.
+    // The page array in MfUltralightData: 510 entries x 4 bytes at offset
+    // 63 — the write loop indexes it exactly like the firmware machine.
+    auto pages_bytes = memory.read(
+        GuestPtr{write_data_ptr + mfu_pages_offset}, 2040);
+    if(!pages_bytes) return mfu_event_write_fail;
+    std::uint32_t end_page = tag.type < 12 ? mfu_config_pages[tag.type] : 0;
+    if(tag.type >= 5 && tag.type <= 7) end_page -= 1; // NTAG213/215/216
+    if(tag.type == 0) end_page = tag.pages_total;
+    if(end_page == 0 || end_page > tag.pages_total) end_page = tag.pages_total;
+
+    for(std::uint32_t page = 4; page < end_page; ++page) {
+        const std::size_t src = static_cast<std::size_t>(page) * 4u;
+        if(src + 4 > pages_bytes.value().size()) break;
+        std::vector<std::uint8_t> frame = {mfu_cmd_write_page, static_cast<std::uint8_t>(page & 0xffu)};
+        for(std::size_t i = 0; i < 4; ++i) {
+            frame.push_back(static_cast<std::uint8_t>(pages_bytes.value()[src + i]));
+        }
+        auto answer = txrx_exchange(frame);
+        if(!answer) {
+            error_out = mfu_error_timeout;
+            return mfu_event_write_fail;
+        }
+    }
+    wrote = true;
+    return mfu_event_write_success;
 }
 
 } // namespace narval

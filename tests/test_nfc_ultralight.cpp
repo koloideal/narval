@@ -307,3 +307,217 @@ TEST(NfcUltralightTest, AsyncPollerWithoutCardStaysSilent) {
     w.nfc->pump(w.f.memory, 100);
     EXPECT_FALSE(w.f.work_queue.pop().has_value());
 }
+
+// Blank-factory NTAG213: zero lock bits, AUTH0=0xff — the writable shape
+// write applications target.
+void inject_blank_ntag213(narval::NfcService& nfc) {
+    std::vector<std::uint8_t> memory(45 * 4, 0);
+    const std::uint8_t uid[] = {0x04, 0xde, 0xad, 0xbe, 0xef, 0x42, 0x80};
+    memory[0] = uid[0]; memory[1] = uid[1]; memory[2] = uid[2];
+    memory[3] = 0x48;
+    memory[4] = uid[3]; memory[5] = uid[4];
+    memory[6] = uid[5]; memory[7] = uid[6];
+    // page 2 lock bytes stay zero — writable card. AUTH0 at the config
+    // page (41) byte 3 = 0xff: password protection factory-disabled.
+    memory[41 * 4 + 3] = 0xff;
+    const std::vector<std::uint8_t> version = {0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x0f, 0x03};
+    std::vector<std::uint8_t> signature(32);
+    for(std::size_t i = 0; i < signature.size(); ++i) {
+        signature[i] = static_cast<std::uint8_t>(0xa5 ^ i);
+    }
+    nfc.notify_card_detected(
+        {0}, {0x04, 0xde, 0xad, 0xbe, 0xef, 0x42, 0x80}, 0x0044, 0x00,
+        memory, version, signature);
+}
+
+TEST(NfcUltralightTest, WriteModeChainWritesImageAndEmitsSuccess) {
+    World w;
+    const std::uint32_t nfc_handle = w.f.invoke("nfc_alloc", {});
+    const std::uint32_t poller = w.f.invoke("nfc_poller_alloc", {nfc_handle, 6});
+    ASSERT_NE(poller, 0u);
+    const std::uint32_t callback = 0x00041000;
+    w.f.invoke("nfc_poller_start", {poller, callback, 0xc0ffee});
+
+    inject_blank_ntag213(*w.nfc);
+    w.nfc->pump(w.f.memory, 100);
+
+    // RequestMode — answer Write(1) by overwriting the union mode byte.
+    auto item = w.f.work_queue.pop();
+    ASSERT_TRUE(item.has_value());
+    const std::uint32_t event_ptr = item->args[2];
+    const std::uint32_t union_ptr = w.f.read_u32(event_ptr + 4);
+    ASSERT_NE(union_ptr, 0u);
+    {
+        std::byte mode[1] = {std::byte{1}};
+        ASSERT_TRUE(w.f.memory.write(narval::GuestPtr{union_ptr}, std::span<const std::byte>(mode, 1)).has_value());
+    }
+    item->result->done = true;
+    item->result->r0 = 0;
+    w.nfc->pump(w.f.memory, 110);
+
+    // ReadSuccess emission — consume it.
+    auto second = w.f.work_queue.pop();
+    ASSERT_TRUE(second.has_value());
+    EXPECT_EQ(w.f.read_u8(second->args[2]), 4u);
+    second->result->done = true;
+    second->result->r0 = 0;
+    w.nfc->pump(w.f.memory, 120);
+
+    // Write mode continues: RequestWriteData(6) fires next.
+    auto third = w.f.work_queue.pop();
+    ASSERT_TRUE(third.has_value()) << "write mode must continue past ReadSuccess";
+    const std::uint32_t event3 = third->args[2];
+    EXPECT_EQ(w.f.read_u8(event3), 6u) << "MfUltralightPollerEventTypeRequestWriteData";
+
+    // The application answers with a pointer to its prepared image. Build a
+    // guest-memory MfUltralightData: type NTAG213(5), pages carrying a
+    // marker pattern distinct from the blank card content.
+    const std::uint32_t write_data = 0x20008000;
+    std::vector<std::byte> prepared(2112, std::byte{0});
+    prepared[mfu_type_off] = std::byte{5};
+    for(std::size_t i = 0; i < 45 * 4; ++i) {
+        prepared[mfu_pages_off + i] = std::byte{static_cast<std::uint8_t>(0x40 + (i % 16))};
+    }
+    ASSERT_TRUE(w.f.memory.write(narval::GuestPtr{write_data}, std::span<const std::byte>(prepared.data(), prepared.size())).has_value());
+    {
+        std::byte ptr_bytes[4] = {
+            std::byte{static_cast<std::uint8_t>(write_data & 0xff)},
+            std::byte{static_cast<std::uint8_t>((write_data >> 8) & 0xff)},
+            std::byte{static_cast<std::uint8_t>((write_data >> 16) & 0xff)},
+            std::byte{static_cast<std::uint8_t>((write_data >> 24) & 0xff)},
+        };
+        ASSERT_TRUE(w.f.memory.write(narval::GuestPtr{union_ptr}, std::span<const std::byte>(ptr_bytes, 4)).has_value());
+    }
+    third->result->done = true;
+    third->result->r0 = 0;
+    w.nfc->pump(w.f.memory, 130);
+
+    // Verdict: WriteSuccess(9) on a blank writable card.
+    auto fourth = w.f.work_queue.pop();
+    ASSERT_TRUE(fourth.has_value()) << "write verdict emission expected";
+    EXPECT_EQ(w.f.read_u8(fourth->args[2]), 9u) << "MfUltralightPollerEventTypeWriteSuccess";
+
+    // The backing mutated: reading page 4 back through txrx shows the
+    // prepared pattern byte-exact.
+    const std::uint32_t tx = w.f.invoke("bit_buffer_alloc", {32});
+    const std::uint32_t rx = w.f.invoke("bit_buffer_alloc", {32});
+    w.f.invoke("bit_buffer_append_byte", {tx, 0x30});
+    w.f.invoke("bit_buffer_append_byte", {tx, 0x04});
+    const std::uint32_t error = w.f.invoke("iso14443_3a_poller_send_standard_frame", {0, tx, rx, 1000});
+    ASSERT_EQ(error, 0u);
+    auto buffer = w.f.handles.get<narval::FuriService::BitBufferObject>(rx);
+    ASSERT_TRUE(buffer != nullptr);
+    ASSERT_EQ(buffer->bytes.size(), 16u);
+    for(int i = 0; i < 4; ++i) {
+        EXPECT_EQ(buffer->bytes[i], static_cast<std::uint8_t>(0x40 + (16 + i) % 16))
+            << "page 4 byte " << i << " carries the written pattern";
+    }
+}
+
+TEST(NfcUltralightTest, WriteModeChainRejectsTypeMismatch) {
+    World w;
+    const std::uint32_t nfc_handle = w.f.invoke("nfc_alloc", {});
+    const std::uint32_t poller = w.f.invoke("nfc_poller_alloc", {nfc_handle, 6});
+    w.f.invoke("nfc_poller_start", {poller, 0x00041000, 0xc0ffee});
+
+    inject_blank_ntag213(*w.nfc);
+    w.nfc->pump(w.f.memory, 100);
+    auto item = w.f.work_queue.pop();
+    ASSERT_TRUE(item.has_value());
+    const std::uint32_t union_ptr = w.f.read_u32(item->args[2] + 4);
+    {
+        std::byte mode[1] = {std::byte{1}};
+        ASSERT_TRUE(w.f.memory.write(narval::GuestPtr{union_ptr}, std::span<const std::byte>(mode, 1)).has_value());
+    }
+    item->result->done = true;
+    item->result->r0 = 0;
+    w.nfc->pump(w.f.memory, 110);
+    auto second = w.f.work_queue.pop();
+    ASSERT_TRUE(second.has_value());
+    second->result->done = true;
+    second->result->r0 = 0;
+    w.nfc->pump(w.f.memory, 120);
+    auto third = w.f.work_queue.pop();
+    ASSERT_TRUE(third.has_value());
+
+    // Prepared image with the WRONG type — NTAG215(6) against a 213 card.
+    const std::uint32_t write_data = 0x20008000;
+    std::vector<std::byte> prepared(2112, std::byte{0});
+    prepared[mfu_type_off] = std::byte{6};
+    ASSERT_TRUE(w.f.memory.write(narval::GuestPtr{write_data}, std::span<const std::byte>(prepared.data(), prepared.size())).has_value());
+    {
+        std::byte ptr_bytes[4] = {
+            std::byte{static_cast<std::uint8_t>(write_data & 0xff)},
+            std::byte{static_cast<std::uint8_t>((write_data >> 8) & 0xff)},
+            std::byte{static_cast<std::uint8_t>((write_data >> 16) & 0xff)},
+            std::byte{static_cast<std::uint8_t>((write_data >> 24) & 0xff)},
+        };
+        ASSERT_TRUE(w.f.memory.write(narval::GuestPtr{union_ptr}, std::span<const std::byte>(ptr_bytes, 4)).has_value());
+    }
+    third->result->done = true;
+    third->result->r0 = 0;
+    w.nfc->pump(w.f.memory, 130);
+
+    auto fourth = w.f.work_queue.pop();
+    ASSERT_TRUE(fourth.has_value());
+    EXPECT_EQ(w.f.read_u8(fourth->args[2]), 7u) << "MfUltralightPollerEventTypeCardMismatch";
+}
+
+TEST(NfcUltralightTest, WriteModeChainRejectsLockedCard) {
+    World w;
+    const std::uint32_t nfc_handle = w.f.invoke("nfc_alloc", {});
+    const std::uint32_t poller = w.f.invoke("nfc_poller_alloc", {nfc_handle, 6});
+    w.f.invoke("nfc_poller_start", {poller, 0x00041000, 0xc0ffee});
+
+    // NTAG213 with static lock bits set — page 2 byte 2 nonzero.
+    {
+        std::vector<std::uint8_t> memory(45 * 4, 0);
+        memory[0] = 0x04; memory[1] = 0xde; memory[2] = 0xad; memory[3] = 0x48;
+        memory[4] = 0xbe; memory[5] = 0xef; memory[6] = 0x42; memory[7] = 0x80;
+        memory[10] = 0x01; // static lock bit
+        memory[41 * 4 + 3] = 0xff;
+        const std::vector<std::uint8_t> version = {0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x0f, 0x03};
+        w.nfc->notify_card_detected(
+            {0}, {0x04, 0xde, 0xad, 0xbe, 0xef, 0x42, 0x80}, 0x0044, 0x00,
+            memory, version, std::vector<std::uint8_t>(32, 0));
+    }
+    w.nfc->pump(w.f.memory, 100);
+    auto item = w.f.work_queue.pop();
+    ASSERT_TRUE(item.has_value());
+    const std::uint32_t union_ptr = w.f.read_u32(item->args[2] + 4);
+    {
+        std::byte mode[1] = {std::byte{1}};
+        ASSERT_TRUE(w.f.memory.write(narval::GuestPtr{union_ptr}, std::span<const std::byte>(mode, 1)).has_value());
+    }
+    item->result->done = true;
+    item->result->r0 = 0;
+    w.nfc->pump(w.f.memory, 110);
+    auto second = w.f.work_queue.pop();
+    ASSERT_TRUE(second.has_value());
+    second->result->done = true;
+    second->result->r0 = 0;
+    w.nfc->pump(w.f.memory, 120);
+    auto third = w.f.work_queue.pop();
+    ASSERT_TRUE(third.has_value());
+
+    const std::uint32_t write_data = 0x20008000;
+    std::vector<std::byte> prepared(2112, std::byte{0});
+    prepared[mfu_type_off] = std::byte{5};
+    ASSERT_TRUE(w.f.memory.write(narval::GuestPtr{write_data}, std::span<const std::byte>(prepared.data(), prepared.size())).has_value());
+    {
+        std::byte ptr_bytes[4] = {
+            std::byte{static_cast<std::uint8_t>(write_data & 0xff)},
+            std::byte{static_cast<std::uint8_t>((write_data >> 8) & 0xff)},
+            std::byte{static_cast<std::uint8_t>((write_data >> 16) & 0xff)},
+            std::byte{static_cast<std::uint8_t>((write_data >> 24) & 0xff)},
+        };
+        ASSERT_TRUE(w.f.memory.write(narval::GuestPtr{union_ptr}, std::span<const std::byte>(ptr_bytes, 4)).has_value());
+    }
+    third->result->done = true;
+    third->result->r0 = 0;
+    w.nfc->pump(w.f.memory, 130);
+
+    auto fourth = w.f.work_queue.pop();
+    ASSERT_TRUE(fourth.has_value());
+    EXPECT_EQ(w.f.read_u8(fourth->args[2]), 8u) << "MfUltralightPollerEventTypeCardLocked";
+}

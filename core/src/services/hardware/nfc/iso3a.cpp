@@ -211,15 +211,53 @@ std::optional<std::vector<std::uint8_t>> NfcService::txrx_exchange(const std::ve
     const std::uint8_t command = frame[0];
     if(command == mfu_cmd_read && frame.size() >= 2 && !card_.memory.empty()) {
         // Mifare Ultralight READ: 16 bytes covering pages N..N+3 with
-        // wrap-around at the memory end, exactly like real silicon.
+        // wrap-around inside the answer window at the memory end. A start
+        // page beyond the memory end is NAKed by silicon instead — the
+        // empirical evidence is firmware's own NTAG203 detection, which
+        // probes page 41 and only detects because smaller cards refuse it.
         std::vector<std::uint8_t> response;
         const std::size_t page_count = card_.memory.size() / 4u;
-        const std::size_t start_page = frame[1] % page_count;
+        if(frame[1] >= page_count) return std::nullopt;
+        const std::size_t start_page = frame[1];
         for(std::size_t i = 0; i < 16; ++i) {
             const std::size_t page = (start_page + i / 4u) % page_count;
             response.push_back(card_.memory[page * 4u + i % 4u]);
         }
         return response;
+    }
+    if(command == mfu_cmd_write_page && frame.size() >= 6 && !card_.memory.empty()) {
+        // Ultralight WRITE: 4 bytes at page N. The snapshot is a writable
+        // virtual card — mutation is what real silicon does, so the image
+        // updates and subsequent reads see the new content. Pages 0-1 carry
+        // the uid and are factory-frozen on real silicon; writes there time
+        // out honestly. Lock-bit write protection is enforced at the poller
+        // chain level (the CardLocked check), not here — the frames of apps
+        // driving raw writes against locked pages are a documented edge.
+        const std::size_t page_count = card_.memory.size() / 4u;
+        const std::size_t page = frame[1];
+        if(page < 2 || page >= page_count) return std::nullopt;
+        for(std::size_t i = 0; i < 4; ++i) {
+            card_.memory[page * 4u + i] = frame[2 + i];
+        }
+        // ACK is a 4-bit nibble on the wire; inside the host chain a
+        // non-empty answer is the success signal by construction.
+        return std::vector<std::uint8_t>{0x0a};
+    }
+    if(command == mfu_cmd_read_counter && frame.size() >= 2 && !card_.memory.empty()) {
+        // READ_CNT: the counter is monotonic hardware state, not memory —
+        // but the snapshot is narval's own virtual card and a fresh one
+        // reads zero on every counter, so zeroed answers are the card's
+        // truth rather than invention. NTAG21x carry three counters; the
+        // answer is the 3-byte value little-endian on the wire.
+        if(frame[1] < 3) return std::vector<std::uint8_t>{0x00, 0x00, 0x00};
+        return std::nullopt;
+    }
+    if(command == mfu_cmd_check_tearing && frame.size() >= 2 && !card_.memory.empty()) {
+        // CHECK_TEARING: tearing flags signal interrupted writes; a virtual
+        // card whose writes complete atomically in host memory never tears —
+        // the zero flag is again the card's own truth.
+        if(frame[1] < 3) return std::vector<std::uint8_t>{0x00};
+        return std::nullopt;
     }
     if(command == mfu_cmd_get_version && !card_.version.empty()) {
         // GET_VERSION: replay the bytes the silicon itself answered at

@@ -89,14 +89,20 @@ NfcService::MfuCardRead NfcService::host_read_ultralight() {
     }
 
     // ReadVersion state: GET_VERSION answers identify the ntag family
-    // exactly. When the command times out the firmware falls into
-    // ultralight-c/ntag203 detection — 3des probes and high-page reads;
-    // plain Ultralight (Origin) neither answers GET_VERSION nor supports
-    // auth, so the zero type is the honest answer for the snapshot backing.
-    // The specialized detection chain is a documented refinement gap.
+    // exactly. When the command times out, firmware falls into the
+    // ultralight-c/ntag203 detection chain — replicated here through the
+    // same observable probes: the 3des auth probe is skipped honestly
+    // (nothing defines the virtual card as UL-C, so the probe's silence is
+    // the truth), and the NTAG203 probe is a read of page 41 — answered by
+    // 42-page images exactly like real silicon, refused by smaller memory.
     if(mfu_host_version(out.version) == mfu_error_none) {
         out.version_valid = true;
         out.type = mfu_infer_type(out.version[3], out.version[4], out.version[5], out.version[6]);
+    } else {
+        std::uint8_t probe[16] = {};
+        if(mfu_host_read_pages(41, probe) == mfu_error_none) {
+            out.type = 1; // MfUltralightTypeNTAG203
+        }
     }
     out.pages_total = out.type < 12 ? mfu_total_pages[out.type] : 16;
     out.feature_set = out.type < 12 ? mfu_feature_sets[out.type] : 0x80u;
@@ -132,12 +138,24 @@ NfcService::MfuCardRead NfcService::host_read_ultralight() {
         return out;
     }
 
-    // Counters and tearing flags are best-effort bonus data in the firmware
-    // — failures degrade to the next state, never fail the read. The
-    // snapshot backing cannot know counter state (counters are not memory
-    // pages), so those frames time out honestly there; the live bridge
-    // answers truthfully. Either way the struct fields stay zero when
-    // unanswered, which reads exactly like an unanswered card.
+    // ReadCounters state, best-effort like firmware — failures degrade to
+    // the next state, never fail the read. The snapshot backing answers
+    // with the virtual card's own counter state (a fresh card reads zero);
+    // the live bridge answers truthfully. Unanswered frames leave the
+    // struct fields zero, which reads exactly like an unanswered card.
+    if((out.feature_set & 0x4u) != 0) {
+        bool any = false;
+        for(std::uint32_t idx = 0; idx < 3; ++idx) {
+            auto answer = txrx_exchange(
+                {mfu_cmd_read_counter, static_cast<std::uint8_t>(idx)});
+            if(!answer || answer->size() < 3) continue;
+            out.counters[idx] = static_cast<std::uint32_t>(answer->at(0)) |
+                (static_cast<std::uint32_t>(answer->at(1)) << 8u) |
+                (static_cast<std::uint32_t>(answer->at(2)) << 16u);
+            any = true;
+        }
+        out.counters_valid = any;
+    }
 
     // TryDefaultPass state shape: with password-capable types the firmware
     // attempts the factory default when authlim permits, and — crucially —
@@ -191,6 +209,14 @@ bool NfcService::write_mfu_data(GuestMemory& memory, std::uint32_t data_ptr, con
     if(read.signature_valid) {
         for(std::size_t i = 0; i < 32; ++i) {
             image[mfu_signature_offset + i] = static_cast<std::byte>(read.signature[i]);
+        }
+    }
+    if(read.counters_valid) {
+        for(std::size_t c = 0; c < 3; ++c) {
+            for(int b = 0; b < 4; ++b) {
+                image[mfu_counter_offset + c * 4 + b] =
+                    static_cast<std::byte>((read.counters[c] >> (8u * b)) & 0xffu);
+            }
         }
     }
     const std::size_t page_bytes = static_cast<std::size_t>(read.pages_read) * 4u;
