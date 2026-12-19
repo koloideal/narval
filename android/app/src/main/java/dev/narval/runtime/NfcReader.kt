@@ -85,6 +85,15 @@ class NfcReader(
     @Volatile
     private var liveIsoDep: android.nfc.tech.IsoDep? = null
 
+    // Mifare Classic session: android exposes classic exclusively through
+    // the high-level tech api — the crypto1 handshake runs inside the nfc
+    // controller, so auth/read/write operations are the only honest channel
+    // that exists. Raw frame forwarding is impossible for classic anyway
+    // (encrypted parity bits), so losing the NfcA session on classic cards
+    // costs nothing real.
+    @Volatile
+    private var liveMifareClassic: android.nfc.tech.MifareClassic? = null
+
     @Volatile
     private var liveTagId: ByteArray? = null
 
@@ -116,6 +125,53 @@ class NfcReader(
         }
     }
 
+    /**
+     * keyType 0 = key A, 1 = key B — the flipper MfClassicKeyType enum
+     * values, mapped onto authenticateSectorWithKeyA/B one-to-one. Android
+     * runs the whole crypto1 handshake inside the controller; the boolean
+     * is exactly the firmware auth verdict.
+     */
+    fun mfClassicAuth(sector: Int, keyType: Int, key: ByteArray): Boolean {
+        val mfc = liveMifareClassic ?: return false
+        if(key.size < 6) return false
+        return try {
+            val key6 = key.copyOf(6)
+            if(keyType == 1) mfc.authenticateSectorWithKeyB(sector, key6)
+            else mfc.authenticateSectorWithKeyA(sector, key6)
+        } catch(_: Exception) {
+            closeLiveSession()
+            false
+        }
+    }
+
+    fun mfClassicReadBlock(block: Int): ByteArray {
+        val mfc = liveMifareClassic ?: return byteArrayOf()
+        return try {
+            mfc.readBlock(block) ?: byteArrayOf()
+        } catch(_: Exception) {
+            closeLiveSession()
+            byteArrayOf()
+        }
+    }
+
+    fun mfClassicWriteBlock(block: Int, data: ByteArray): Boolean {
+        val mfc = liveMifareClassic ?: return false
+        if(data.size < 16) return false
+        return try {
+            mfc.writeBlock(block, data.copyOf(16))
+            true
+        } catch(_: Exception) {
+            closeLiveSession()
+            false
+        }
+    }
+
+    private fun openLiveSession(mfc: android.nfc.tech.MifareClassic, tagId: ByteArray) {
+        closeLiveSession()
+        liveMifareClassic = mfc
+        liveTagId = tagId.copyOf()
+    }
+
     private fun openLiveSession(nfcA: android.nfc.tech.NfcA, tagId: ByteArray) {
         closeLiveSession()
         liveNfcA = nfcA
@@ -131,8 +187,10 @@ class NfcReader(
     private fun closeLiveSession() {
         val nfcA = liveNfcA
         val isoDep = liveIsoDep
+        val mfc = liveMifareClassic
         liveNfcA = null
         liveIsoDep = null
+        liveMifareClassic = null
         liveTagId = null
         if(nfcA != null) {
             try { nfcA.close() } catch(_: Exception) {
@@ -140,6 +198,10 @@ class NfcReader(
         }
         if(isoDep != null) {
             try { isoDep.close() } catch(_: Exception) {
+            }
+        }
+        if(mfc != null) {
+            try { mfc.close() } catch(_: Exception) {
             }
         }
     }
@@ -184,12 +246,25 @@ class NfcReader(
                     openLiveSession(isoDep, id)
                 } catch(_: Exception) {
                 }
-            } else if(nfcA != null) {
-                val probe = probeUltralightCard(nfcA)
-                memory = probe.memory
-                version = probe.version
-                signature = probe.signature
-                openLiveSession(nfcA, id)
+            } else {
+                val mfc = android.nfc.tech.MifareClassic.get(tag)
+                if(mfc != null) {
+                    // Classic card: the high-level session is the only honest
+                    // channel android offers for it. No memory probing — the
+                    // auth wall makes plaintext reads meaningless anyway, and
+                    // the guest's sync operations drive the real flow.
+                    try {
+                        mfc.connect()
+                        openLiveSession(mfc, id)
+                    } catch(_: Exception) {
+                    }
+                } else if(nfcA != null) {
+                    val probe = probeUltralightCard(nfcA)
+                    memory = probe.memory
+                    version = probe.version
+                    signature = probe.signature
+                    openLiveSession(nfcA, id)
+                }
             }
         } catch(_: Exception) {
         }

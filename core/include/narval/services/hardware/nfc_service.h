@@ -77,6 +77,23 @@ public:
     // Empty response means timeout/tag-loss, exactly like the raw bridge.
     void set_iso_dep_bridge(TransceiveBridge bridge);
 
+    // Mifare Classic operation bridge — deliberately NOT frame-level. The
+    // crypto1 encrypted phase mixes encrypted parity bits into the wire
+    // stream (firmware crypto1_encrypt_reader_nonce computes parity as
+    // filter(odd) ^ odd_parity(plaintext)), and byte-oriented host radios
+    // generate parity in hardware — so the frames physically cannot be
+    // forwarded. What stock Android CAN do is the whole handshake inside
+    // its own NFC stack: android.nfc.tech.MifareClassic exposes exactly
+    // authenticate/read/write, and the controller handles the crypto. The
+    // bridge therefore sits at operation level, the same shape IsoDep took
+    // for iso14443-4. Empty optional means no classic session on this card.
+    struct MfClassicBridge {
+        std::function<bool(std::uint8_t sector, std::uint8_t key_type, const std::vector<std::uint8_t>& key6)> auth;
+        std::function<std::vector<std::uint8_t>(std::uint8_t block)> read;   // 16 bytes, empty on failure
+        std::function<bool(std::uint8_t block, const std::vector<std::uint8_t>& data16)> write;
+    };
+    void set_mf_classic_bridge(MfClassicBridge bridge);
+
     // crypto1 cipher state — the firmware struct is technically public
     // ({odd, even} in crypto1.h) but applications treat it as opaque through
     // the function API, so the host-handle object model is the faithful
@@ -173,6 +190,8 @@ private:
 
     TransceiveBridge transceive_bridge_;
     TransceiveBridge iso_dep_bridge_;
+    MfClassicBridge mfc_bridge_;
+    bool mfc_bridge_set_ = false;
 
     Result<void> nop(ApiInvocation& invocation);
     Result<void> return_false(ApiInvocation& invocation);
@@ -233,6 +252,16 @@ private:
     Result<void> mfc_get_base_data(ApiInvocation& invocation);
     Result<void> mfc_get_sector_trailer_by_sector(ApiInvocation& invocation);
     Result<void> mfc_copy(ApiInvocation& invocation);
+    // Mifare Classic sync operations: host-side compositions over the
+    // operation bridge. detect_type derives from the card's own SAK — the
+    // firmware probes interactively, but the sak is equally the card's
+    // claim and standard practice everywhere high-level (android included).
+    // auth/read/write map one-to-one onto the bridge; without a bridge —
+    // or without a card — the honest answer is NotPresent.
+    Result<void> mfc_sync_detect_type(ApiInvocation& invocation);
+    Result<void> mfc_sync_auth(ApiInvocation& invocation);
+    Result<void> mfc_sync_read_block(ApiInvocation& invocation);
+    Result<void> mfc_sync_write_block(ApiInvocation& invocation);
     // iso14443-3a live slice: data is a real struct in guest memory because
     // applications read its fields directly, so these accessors implement the
     // exact firmware semantics over that memory.

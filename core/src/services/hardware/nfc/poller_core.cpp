@@ -146,7 +146,10 @@ Result<void> NfcService::register_handlers(ApiDispatcher& dispatcher) {
         {"nfc_poller_check_presence", &NfcService::return_false},
         {"nfc_protocol_get_parent", &NfcService::protocol_get_parent},
         {"nfc_protocol_has_parent", &NfcService::protocol_has_parent},
-        {"mf_classic_poller_sync_write_block", &NfcService::iso4x_send_block_error},
+        {"mf_classic_poller_sync_write_block", &NfcService::mfc_sync_write_block},
+        {"mf_classic_poller_sync_read_block", &NfcService::mfc_sync_read_block},
+        {"mf_classic_poller_sync_auth", &NfcService::mfc_sync_auth},
+        {"mf_classic_poller_sync_detect_type", &NfcService::mfc_sync_detect_type},
         {"nfc_listener_tx", &NfcService::return_false},
         {"nfc_device_load", &NfcService::device_load},
         {"nfc_device_save", &NfcService::device_save_impl},
@@ -276,12 +279,13 @@ void NfcService::notify_card_detected(
         card_.protocols.push_back(protocol_mf_ultralight);
     }
     // Mifare Classic sak values: 0x08=1K, 0x18=4K, 0x09=mini, 0x10/0x11=plus.
-    // The chain is backed through the live transceive bridge: crypto1 runs in
-    // guest code exactly like on firmware, and auth frames forward to the
-    // real card — the one thing a snapshot could never emulate. Classic
-    // detection pollers probe keys interactively, so this report is only as
-    // truthful as the bridge is present, which matches firmware behavior on
-    // a missing card closely enough: reads simply fail honestly.
+    // The sync chain is backed through the operation-level bridge — crypto1
+    // auth frames can NOT cross a byte-oriented radio (the handshake mixes
+    // encrypted parity bits into the wire stream, which host controllers
+    // generate in hardware), so auth/read/write compose over the high-level
+    // MifareClassic session instead. Without a live card the report is
+    // still truthful: operations fail with honest errors exactly like
+    // firmware on a removed card.
     if((sak == 0x08 || sak == 0x18 || sak == 0x09 || sak == 0x10 || sak == 0x11) && has_3a &&
        std::find(card_.protocols.begin(), card_.protocols.end(), protocol_mf_classic) == card_.protocols.end()) {
         card_.protocols.push_back(protocol_mf_classic);

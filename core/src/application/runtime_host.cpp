@@ -602,6 +602,10 @@ void RuntimeHost::set_nfc_transceive_bridge(NfcService::TransceiveBridge bridge)
     if(impl_ && impl_->nfc) impl_->nfc->set_transceive_bridge(std::move(bridge));
 }
 
+void RuntimeHost::set_nfc_mf_classic_bridge(NfcService::MfClassicBridge bridge) {
+    if(impl_ && impl_->nfc) impl_->nfc->set_mf_classic_bridge(std::move(bridge));
+}
+
 void RuntimeHost::set_nfc_iso_dep_bridge(NfcService::TransceiveBridge bridge) {
     if(impl_ && impl_->nfc) impl_->nfc->set_iso_dep_bridge(std::move(bridge));
 }

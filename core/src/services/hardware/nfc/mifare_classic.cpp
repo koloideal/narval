@@ -302,4 +302,147 @@ Result<void> NfcService::mfc_copy(ApiInvocation& invocation) {
 // Field offsets live in the anonymous namespace above the Mifare Classic
 // section — both slices share them.
 
+// ============================================================================
+// Sync operations — host compositions over the operation bridge. The crypto1
+// handshake cannot cross a byte-oriented radio (encrypted parity, see the
+// bridge comment in the header), so these sit at exactly the abstraction
+// stock Android exposes natively. Error values per mf_classic.h: None=0
+// NotPresent=1 Protocol=2 Auth=3 PartialRead=4 Timeout=5.
+// ============================================================================
+
+void NfcService::set_mf_classic_bridge(MfClassicBridge bridge) {
+    mfc_bridge_ = std::move(bridge);
+    mfc_bridge_set_ = true;
+}
+
+constexpr std::uint32_t mfc_error_none = 0;
+constexpr std::uint32_t mfc_error_not_present = 1;
+constexpr std::uint32_t mfc_error_protocol = 2;
+constexpr std::uint32_t mfc_error_auth = 3;
+constexpr std::uint32_t mfc_error_timeout = 5;
+
+Result<void> NfcService::mfc_sync_detect_type(ApiInvocation& invocation) {
+    // The firmware probes interactively (collect_nt at the geometrically
+    // distinguishing blocks). Through an operation-level backing that probe
+    // is impossible — but unnecessary: the sak the card itself presented at
+    // activation is the same information standard high-level tooling uses.
+    // sak 0x08 = 1k, 0x18 = 4k, 0x09 = mini. Plus-family saks stay honestly
+    // indeterminate — their size does not live in the sak.
+    const std::uint32_t out = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    if(!card_.present || card_.uid.empty()) {
+        invocation.set_result_u32(mfc_error_not_present);
+        return Result<void>::success();
+    }
+    std::uint32_t type = 0xff;
+    if(card_.sak == 0x08) type = mfc_type_1k;
+    if(card_.sak == 0x18) type = mfc_type_4k;
+    if(card_.sak == 0x09) type = mfc_type_mini;
+    if(type == 0xff) {
+        invocation.set_result_u32(mfc_error_protocol);
+        return Result<void>::success();
+    }
+    if(out != 0) {
+        const std::byte byte[1] = {static_cast<std::byte>(type)};
+        auto written = invocation.memory().write(GuestPtr{out}, std::span<const std::byte>(byte, 1));
+        if(!written) return Result<void>::failure(written.error());
+    }
+    invocation.set_result_u32(mfc_error_none);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_sync_auth(ApiInvocation& invocation) {
+    // MfClassicKey is a 6-byte composite passed by pointer. key_type A=0
+    // B=1. The auth context out-argument carries attack-surface data
+    // (nt/nr/at) that the operation-level backing physically cannot expose
+    // — left untouched rather than fabricated.
+    const std::uint32_t block_num = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    const std::uint32_t key_ptr = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+    const std::uint32_t key_type = invocation.arg32(3).has_value() ? invocation.arg32(3).value() : 0;
+    if(!card_.present || card_.uid.empty() || !mfc_bridge_set_ || !mfc_bridge_.auth) {
+        invocation.set_result_u32(mfc_error_not_present);
+        return Result<void>::success();
+    }
+    if(key_ptr == 0) {
+        invocation.set_result_u32(mfc_error_protocol);
+        return Result<void>::success();
+    }
+    auto key_bytes = invocation.memory().read(GuestPtr{key_ptr}, 6);
+    if(!key_bytes) return Result<void>::failure(key_bytes.error());
+    std::vector<std::uint8_t> key;
+    for(std::size_t i = 0; i < 6; ++i) key.push_back(static_cast<std::uint8_t>(key_bytes.value()[i]));
+    const std::uint8_t sector = mfc_sector_by_block(static_cast<std::uint8_t>(block_num & 0xffu));
+    const bool ok = mfc_bridge_.auth(sector, static_cast<std::uint8_t>(key_type & 0xffu), key);
+    invocation.set_result_u32(ok ? mfc_error_none : mfc_error_auth);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_sync_read_block(ApiInvocation& invocation) {
+    // Firmware composition: auth for the sector containing the block, then
+    // read, then halt. The halt is a connection-lifecycle detail the backing
+    // owns; auth + read is the observable contract.
+    const std::uint32_t block_num = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    const std::uint32_t key_ptr = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+    const std::uint32_t key_type = invocation.arg32(3).has_value() ? invocation.arg32(3).value() : 0;
+    const std::uint32_t out_ptr = invocation.arg32(4).has_value() ? invocation.arg32(4).value() : 0;
+    if(!card_.present || card_.uid.empty() || !mfc_bridge_set_ || !mfc_bridge_.auth || !mfc_bridge_.read) {
+        invocation.set_result_u32(mfc_error_not_present);
+        return Result<void>::success();
+    }
+    if(key_ptr == 0 || out_ptr == 0) {
+        invocation.set_result_u32(mfc_error_protocol);
+        return Result<void>::success();
+    }
+    auto key_bytes = invocation.memory().read(GuestPtr{key_ptr}, 6);
+    if(!key_bytes) return Result<void>::failure(key_bytes.error());
+    std::vector<std::uint8_t> key;
+    for(std::size_t i = 0; i < 6; ++i) key.push_back(static_cast<std::uint8_t>(key_bytes.value()[i]));
+    const std::uint8_t sector = mfc_sector_by_block(static_cast<std::uint8_t>(block_num & 0xffu));
+    if(!mfc_bridge_.auth(sector, static_cast<std::uint8_t>(key_type & 0xffu), key)) {
+        invocation.set_result_u32(mfc_error_auth);
+        return Result<void>::success();
+    }
+    std::vector<std::uint8_t> block = mfc_bridge_.read(static_cast<std::uint8_t>(block_num & 0xffu));
+    if(block.size() < 16) {
+        invocation.set_result_u32(mfc_error_timeout);
+        return Result<void>::success();
+    }
+    std::byte bytes[16];
+    for(std::size_t i = 0; i < 16; ++i) bytes[i] = static_cast<std::byte>(block[i]);
+    auto written = invocation.memory().write(GuestPtr{out_ptr}, std::span<const std::byte>(bytes, 16));
+    if(!written) return Result<void>::failure(written.error());
+    invocation.set_result_u32(mfc_error_none);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::mfc_sync_write_block(ApiInvocation& invocation) {
+    const std::uint32_t block_num = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    const std::uint32_t key_ptr = invocation.arg32(2).has_value() ? invocation.arg32(2).value() : 0;
+    const std::uint32_t key_type = invocation.arg32(3).has_value() ? invocation.arg32(3).value() : 0;
+    const std::uint32_t data_ptr = invocation.arg32(4).has_value() ? invocation.arg32(4).value() : 0;
+    if(!card_.present || card_.uid.empty() || !mfc_bridge_set_ || !mfc_bridge_.auth || !mfc_bridge_.write) {
+        invocation.set_result_u32(mfc_error_not_present);
+        return Result<void>::success();
+    }
+    if(key_ptr == 0 || data_ptr == 0) {
+        invocation.set_result_u32(mfc_error_protocol);
+        return Result<void>::success();
+    }
+    auto key_bytes = invocation.memory().read(GuestPtr{key_ptr}, 6);
+    if(!key_bytes) return Result<void>::failure(key_bytes.error());
+    auto data_bytes = invocation.memory().read(GuestPtr{data_ptr}, 16);
+    if(!data_bytes) return Result<void>::failure(data_bytes.error());
+    std::vector<std::uint8_t> key;
+    for(std::size_t i = 0; i < 6; ++i) key.push_back(static_cast<std::uint8_t>(key_bytes.value()[i]));
+    std::vector<std::uint8_t> data;
+    for(std::size_t i = 0; i < 16; ++i) data.push_back(static_cast<std::uint8_t>(data_bytes.value()[i]));
+    const std::uint8_t sector = mfc_sector_by_block(static_cast<std::uint8_t>(block_num & 0xffu));
+    if(!mfc_bridge_.auth(sector, static_cast<std::uint8_t>(key_type & 0xffu), key)) {
+        invocation.set_result_u32(mfc_error_auth);
+        return Result<void>::success();
+    }
+    const bool ok = mfc_bridge_.write(static_cast<std::uint8_t>(block_num & 0xffu), data);
+    invocation.set_result_u32(ok ? mfc_error_none : mfc_error_timeout);
+    return Result<void>::success();
+}
+
 } // namespace narval

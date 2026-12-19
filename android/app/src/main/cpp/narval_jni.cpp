@@ -51,6 +51,9 @@ JavaVM* g_vm = nullptr;
 std::mutex nfc_bridge_mutex;
 jobject g_nfc_bridge = nullptr;
 jmethodID g_nfc_transceive_method = nullptr;
+jmethodID g_nfc_mfc_auth_method = nullptr;
+jmethodID g_nfc_mfc_read_method = nullptr;
+jmethodID g_nfc_mfc_write_method = nullptr;
 jmethodID g_nfc_isodep_method = nullptr;
 
 std::vector<std::uint8_t> kotlin_nfc_call(jmethodID method, const std::vector<std::uint8_t>& tx) {
@@ -93,6 +96,101 @@ std::vector<std::uint8_t> kotlin_nfc_transceive(const std::vector<std::uint8_t>&
 
 std::vector<std::uint8_t> kotlin_nfc_isodep_transceive(const std::vector<std::uint8_t>& tx) {
     return kotlin_nfc_call(g_nfc_isodep_method, tx);
+}
+
+// Mifare Classic operation-level calls: deliberately shaped like the android
+// MifareClassic api because the crypto1 encrypted phase physically cannot
+// cross a byte-oriented radio (encrypted parity bits). Same thread-attach
+// discipline as the transceive path — the runtime thread blocks inside
+// Kotlin for the round-trip, which is exactly how the firmware poller
+// experiences a real card.
+bool kotlin_nfc_mfc_auth(std::uint8_t sector, std::uint8_t key_type, const std::vector<std::uint8_t>& key) {
+    std::lock_guard bridge_lock(nfc_bridge_mutex);
+    if(g_vm == nullptr || g_nfc_bridge == nullptr || g_nfc_mfc_auth_method == nullptr) return false;
+    JNIEnv* env = nullptr;
+    const jint state = g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    bool detach = false;
+    if(state == JNI_EDETACHED) {
+        if(g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return false;
+        detach = true;
+    } else if(state != JNI_OK) {
+        return false;
+    }
+    jbyteArray key_array = env->NewByteArray(static_cast<jsize>(key.size()));
+    jboolean result = JNI_FALSE;
+    if(key_array != nullptr) {
+        std::vector<jbyte> raw(key.size());
+        for(std::size_t i = 0; i < key.size(); ++i) raw[i] = static_cast<jbyte>(key[i]);
+        env->SetByteArrayRegion(key_array, 0, static_cast<jsize>(raw.size()), raw.data());
+        result = env->CallBooleanMethod(
+            g_nfc_bridge, g_nfc_mfc_auth_method,
+            static_cast<jint>(sector), static_cast<jint>(key_type), key_array);
+        if(env->ExceptionCheck()) {
+            env->ExceptionClear();
+            result = JNI_FALSE;
+        }
+        env->DeleteLocalRef(key_array);
+    }
+    if(detach) g_vm->DetachCurrentThread();
+    return result == JNI_TRUE;
+}
+
+std::vector<std::uint8_t> kotlin_nfc_mfc_read(std::uint8_t block) {
+    std::lock_guard bridge_lock(nfc_bridge_mutex);
+    if(g_vm == nullptr || g_nfc_bridge == nullptr || g_nfc_mfc_read_method == nullptr) return {};
+    JNIEnv* env = nullptr;
+    const jint state = g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    bool detach = false;
+    if(state == JNI_EDETACHED) {
+        if(g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return {};
+        detach = true;
+    } else if(state != JNI_OK) {
+        return {};
+    }
+    std::vector<std::uint8_t> out;
+    jobject result = env->CallObjectMethod(g_nfc_bridge, g_nfc_mfc_read_method, static_cast<jint>(block));
+    if(env->ExceptionCheck()) {
+        env->ExceptionClear();
+    } else if(result != nullptr) {
+        auto* result_array = static_cast<jbyteArray>(result);
+        const jsize count = env->GetArrayLength(result_array);
+        out.resize(static_cast<std::size_t>(count));
+        env->GetByteArrayRegion(result_array, 0, count, reinterpret_cast<jbyte*>(out.data()));
+    }
+    if(result != nullptr) env->DeleteLocalRef(result);
+    if(detach) g_vm->DetachCurrentThread();
+    return out;
+}
+
+bool kotlin_nfc_mfc_write(std::uint8_t block, const std::vector<std::uint8_t>& data) {
+    std::lock_guard bridge_lock(nfc_bridge_mutex);
+    if(g_vm == nullptr || g_nfc_bridge == nullptr || g_nfc_mfc_write_method == nullptr) return false;
+    JNIEnv* env = nullptr;
+    const jint state = g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    bool detach = false;
+    if(state == JNI_EDETACHED) {
+        if(g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return false;
+        detach = true;
+    } else if(state != JNI_OK) {
+        return false;
+    }
+    jbyteArray data_array = env->NewByteArray(static_cast<jsize>(data.size()));
+    jboolean result = JNI_FALSE;
+    if(data_array != nullptr) {
+        std::vector<jbyte> raw(data.size());
+        for(std::size_t i = 0; i < data.size(); ++i) raw[i] = static_cast<jbyte>(data[i]);
+        env->SetByteArrayRegion(data_array, 0, static_cast<jsize>(raw.size()), raw.data());
+        result = env->CallBooleanMethod(
+            g_nfc_bridge, g_nfc_mfc_write_method,
+            static_cast<jint>(block), data_array);
+        if(env->ExceptionCheck()) {
+            env->ExceptionClear();
+            result = JNI_FALSE;
+        }
+        env->DeleteLocalRef(data_array);
+    }
+    if(detach) g_vm->DetachCurrentThread();
+    return result == JNI_TRUE;
 }
 
 // Kotlin-side ble peripheral, registered alongside the nfc bridge: the
@@ -660,10 +758,16 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeRegisterNfc
         g_nfc_bridge = bridge != nullptr ? env->NewGlobalRef(bridge) : nullptr;
         g_nfc_transceive_method = nullptr;
         g_nfc_isodep_method = nullptr;
+        g_nfc_mfc_auth_method = nullptr;
+        g_nfc_mfc_read_method = nullptr;
+        g_nfc_mfc_write_method = nullptr;
         if(g_nfc_bridge != nullptr) {
             jclass cls = env->GetObjectClass(g_nfc_bridge);
             g_nfc_transceive_method = env->GetMethodID(cls, "transceive", "([B)[B");
             g_nfc_isodep_method = env->GetMethodID(cls, "transceiveIsoDep", "([B)[B");
+            g_nfc_mfc_auth_method = env->GetMethodID(cls, "mfClassicAuth", "(II[B)Z");
+            g_nfc_mfc_read_method = env->GetMethodID(cls, "mfClassicReadBlock", "(I)[B");
+            g_nfc_mfc_write_method = env->GetMethodID(cls, "mfClassicWriteBlock", "(I[B)Z");
             // A pending NoSuchMethodError would propagate into the caller's
             // Java frame on return — the bridge simply stays disabled instead.
             if(env->ExceptionCheck()) env->ExceptionClear();
@@ -686,6 +790,22 @@ JNIEXPORT void JNICALL Java_dev_narval_runtime_NarvalRuntimeKt_nativeRegisterNfc
         });
     } else {
         entry->host->set_nfc_iso_dep_bridge(nullptr);
+    }
+    if(bridge != nullptr && g_nfc_mfc_auth_method != nullptr &&
+       g_nfc_mfc_read_method != nullptr && g_nfc_mfc_write_method != nullptr) {
+        narval::NfcService::MfClassicBridge mfc;
+        mfc.auth = [](std::uint8_t sector, std::uint8_t key_type, const std::vector<std::uint8_t>& key) {
+            return kotlin_nfc_mfc_auth(sector, key_type, key);
+        };
+        mfc.read = [](std::uint8_t block) {
+            return kotlin_nfc_mfc_read(block);
+        };
+        mfc.write = [](std::uint8_t block, const std::vector<std::uint8_t>& data) {
+            return kotlin_nfc_mfc_write(block, data);
+        };
+        entry->host->set_nfc_mf_classic_bridge(std::move(mfc));
+    } else {
+        entry->host->set_nfc_mf_classic_bridge({});
     }
 }
 

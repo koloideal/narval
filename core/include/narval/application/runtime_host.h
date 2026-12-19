@@ -82,6 +82,7 @@ public:
     // NfcService::set_transceive_bridge for the contract.
     void set_nfc_transceive_bridge(NfcService::TransceiveBridge bridge);
     void set_nfc_iso_dep_bridge(NfcService::TransceiveBridge bridge);
+    void set_nfc_mf_classic_bridge(NfcService::MfClassicBridge bridge);
 
     // Live ble peripheral bridge for the serial gatt profile; see
     // BtService::BleSerialBridge for the contract. The notify_* forwards

@@ -349,3 +349,145 @@ TEST(NfcMfClassicTest, CopyDuplicatesDataButKeepsDestinationBasePointer) {
     ASSERT_TRUE(copied.has_value());
     for(int i = 0; i < 16; ++i) EXPECT_EQ(copied.value()[i], std::byte{0x77});
 }
+
+// ---------------------------------------------------------------------------
+// Sync-operation surface: compositions over the operation bridge. Reference
+// errors per mf_classic.h: None=0 NotPresent=1 Protocol=2 Auth=3 Timeout=5.
+// The mock bridge is a faithful operation-level card: factory keys for both
+// key types, deterministic memory, persistent writes — the exact abstraction
+// android.nfc.tech.MifareClassic exposes natively.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr std::uint32_t err_none = 0;
+constexpr std::uint32_t err_not_present = 1;
+constexpr std::uint32_t err_auth = 3;
+
+std::shared_ptr<std::vector<std::uint8_t>> make_mock_card() {
+    auto state = std::make_shared<std::vector<std::uint8_t>>();
+    for(int block = 0; block < 64; ++block) {
+        for(int byte = 0; byte < 16; ++byte) {
+            state->push_back(static_cast<std::uint8_t>((block * 16 + byte) & 0xff));
+        }
+    }
+    return state;
+}
+
+narval::NfcService::MfClassicBridge make_mock_bridge(std::shared_ptr<std::vector<std::uint8_t>> state) {
+    narval::NfcService::MfClassicBridge mock;
+    mock.auth = [](std::uint8_t, std::uint8_t, const std::vector<std::uint8_t>& key) {
+        static const std::vector<std::uint8_t> factory(6, 0xff);
+        return key == factory;
+    };
+    mock.read = [state](std::uint8_t block) {
+        std::vector<std::uint8_t> out;
+        if(static_cast<std::size_t>(block) * 16 + 16 > state->size()) return out;
+        for(int i = 0; i < 16; ++i) out.push_back(state->at(block * 16 + i));
+        return out;
+    };
+    mock.write = [state](std::uint8_t block, const std::vector<std::uint8_t>& data) {
+        if(data.size() < 16) return false;
+        if(static_cast<std::size_t>(block) * 16 + 16 > state->size()) return false;
+        for(int i = 0; i < 16; ++i) state->at(block * 16 + i) = data[i];
+        return true;
+    };
+    return mock;
+}
+
+void inject_classic(narval::NfcService& nfc, std::uint8_t sak) {
+    nfc.notify_card_detected({0}, {0x04, 0xde, 0xad, 0xbe}, 0x0004, sak, {}, {}, {}, {});
+}
+
+void write_guest_bytes(narval::SegmentedGuestMemory& memory, std::uint32_t addr, std::initializer_list<std::uint8_t> bytes) {
+    std::vector<std::byte> raw;
+    for(std::uint8_t b : bytes) raw.push_back(static_cast<std::byte>(b));
+    (void)memory.write(narval::GuestPtr{addr}, std::span<const std::byte>(raw.data(), raw.size()));
+}
+
+} // namespace
+
+TEST(NfcMfClassicSync, DetectTypeDerivesFromSak) {
+    ServiceFixture fixture;
+    fixture.nfc->set_mf_classic_bridge(make_mock_bridge(make_mock_card()));
+    const std::uint32_t out = 0x30000100;
+
+    inject_classic(*fixture.nfc, 0x08);
+    EXPECT_EQ(fixture.invoke("mf_classic_poller_sync_detect_type", {0, out}), err_none);
+    EXPECT_EQ(fixture.memory.read_u32(narval::GuestPtr{out}).value() & 0xffu, 1u); // 1k
+
+    inject_classic(*fixture.nfc, 0x18);
+    EXPECT_EQ(fixture.invoke("mf_classic_poller_sync_detect_type", {0, out}), err_none);
+    EXPECT_EQ(fixture.memory.read_u32(narval::GuestPtr{out}).value() & 0xffu, 2u); // 4k
+
+    inject_classic(*fixture.nfc, 0x09);
+    EXPECT_EQ(fixture.invoke("mf_classic_poller_sync_detect_type", {0, out}), err_none);
+    EXPECT_EQ(fixture.memory.read_u32(narval::GuestPtr{out}).value() & 0xffu, 0u); // mini
+}
+
+TEST(NfcMfClassicSync, DetectTypeWithoutCardIsNotPresent) {
+    ServiceFixture fixture;
+    fixture.nfc->set_mf_classic_bridge(make_mock_bridge(make_mock_card()));
+    EXPECT_EQ(fixture.invoke("mf_classic_poller_sync_detect_type", {0, 0x30000100}), err_not_present);
+}
+
+TEST(NfcMfClassicSync, AuthAcceptsFactoryKeyAndRejectsWrongKey) {
+    ServiceFixture fixture;
+    fixture.nfc->set_mf_classic_bridge(make_mock_bridge(make_mock_card()));
+    inject_classic(*fixture.nfc, 0x08);
+    write_guest_bytes(fixture.memory, 0x30000100, {0xff, 0xff, 0xff, 0xff, 0xff, 0xff});
+    write_guest_bytes(fixture.memory, 0x30000110, {0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+
+    EXPECT_EQ(fixture.invoke("mf_classic_poller_sync_auth", {0, 4, 0x30000100, 0}), err_none); // key A factory
+    EXPECT_EQ(fixture.invoke("mf_classic_poller_sync_auth", {0, 4, 0x30000110, 0}), err_auth); // wrong key
+}
+
+TEST(NfcMfClassicSync, AuthWithoutBridgeIsNotPresent) {
+    ServiceFixture fixture;
+    inject_classic(*fixture.nfc, 0x08);
+    write_guest_bytes(fixture.memory, 0x30000100, {0xff, 0xff, 0xff, 0xff, 0xff, 0xff});
+    EXPECT_EQ(fixture.invoke("mf_classic_poller_sync_auth", {0, 4, 0x30000100, 0}), err_not_present);
+}
+
+TEST(NfcMfClassicSync, ReadBlockServesMemoryAfterAuth) {
+    ServiceFixture fixture;
+    fixture.nfc->set_mf_classic_bridge(make_mock_bridge(make_mock_card()));
+    inject_classic(*fixture.nfc, 0x08);
+    write_guest_bytes(fixture.memory, 0x30000100, {0xff, 0xff, 0xff, 0xff, 0xff, 0xff});
+
+    // Fifth argument is stack-passed per AAPCS: [sp+0] holds the out pointer.
+    const std::uint32_t out_ptr = 0x30000200;
+    (void)fixture.memory.write_u32(narval::GuestPtr{fixture.cpu.sp}, out_ptr);
+    EXPECT_EQ(fixture.invoke("mf_classic_poller_sync_read_block", {0, 5, 0x30000100, 0}), err_none);
+
+    auto bytes = fixture.memory.read(narval::GuestPtr{out_ptr}, 16);
+    ASSERT_TRUE(bytes.has_value());
+    for(int i = 0; i < 16; ++i) {
+        EXPECT_EQ(static_cast<std::uint8_t>(bytes.value()[i]), static_cast<std::uint8_t>((5 * 16 + i) & 0xff));
+    }
+
+    // Wrong key — auth phase fails before any read.
+    write_guest_bytes(fixture.memory, 0x30000110, {0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+    (void)fixture.memory.write_u32(narval::GuestPtr{fixture.cpu.sp}, out_ptr);
+    EXPECT_EQ(fixture.invoke("mf_classic_poller_sync_read_block", {0, 5, 0x30000110, 0}), err_auth);
+}
+
+TEST(NfcMfClassicSync, WriteBlockPersistsAfterAuth) {
+    ServiceFixture fixture;
+    auto card = make_mock_card();
+    fixture.nfc->set_mf_classic_bridge(make_mock_bridge(card));
+    inject_classic(*fixture.nfc, 0x08);
+    write_guest_bytes(fixture.memory, 0x30000100, {0xff, 0xff, 0xff, 0xff, 0xff, 0xff});
+
+    // Fresh block content in guest memory, data pointer stack-passed.
+    const std::uint32_t data_ptr = 0x30000300;
+    for(int i = 0; i < 16; ++i) {
+        write_guest_bytes(fixture.memory, data_ptr + static_cast<std::uint32_t>(i), {static_cast<std::uint8_t>(0xa0 + i)});
+    }
+    (void)fixture.memory.write_u32(narval::GuestPtr{fixture.cpu.sp}, data_ptr);
+    EXPECT_EQ(fixture.invoke("mf_classic_poller_sync_write_block", {0, 7, 0x30000100, 0}), err_none);
+
+    for(int i = 0; i < 16; ++i) {
+        EXPECT_EQ(card->at(7 * 16 + i), static_cast<std::uint8_t>(0xa0 + i));
+    }
+}

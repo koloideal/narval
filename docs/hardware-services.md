@@ -168,11 +168,19 @@ live refusal** — answering a command the living card just rejected would
 be fabrication, the one sin this subsystem exists to avoid. An empty
 bridge answer is a timeout, and a timeout is the card's truth.
 
-This is what unlocks Mifare Classic in practice: crypto1 runs in the
-application's own guest code exactly as on firmware, and the auth frames
-travel to the real card. Scanner enrichment reports Classic-capable SAKs
-(08/18/09/10/11), so applications select the Classic poller and their own
-crypto does the rest.
+The frame-level bridge has one principled ceiling, and it is Mifare
+Classic's crypto1. The encrypted phase does not just encrypt the data
+bytes — it encrypts the *parity bits* too: firmware computes each parity
+as `filter(odd) ^ odd_parity(plaintext)`, so the parity on the wire is
+deliberately not the odd parity of the transmitted byte. Byte-oriented
+host radios generate parity in hardware per ISO 14443-3A and expose no
+control over it — Android's `NfcA.transceive` included. The auth frames
+therefore physically cannot be forwarded: the first two handshake frames
+are plaintext and cross fine, but the reader's encrypted answer can never
+be put on the wire correctly, and the handshake dies there. This is not a
+missing API in narval — it is why every stock-Android NFC application in
+existence uses the high-level `MifareClassic` tech API instead. How the
+subsystem honestly backs Classic anyway is a later section.
 
 ### iso14443-4a: the thin bridge done right
 
@@ -280,19 +288,57 @@ in r0 — a type parameter never existed, confirmed both by disassembling
 the metroflip call site and by the upstream refactoring commit that
 removed it; the third argument of `set_block_read` is a *pointer to a
 16-byte block*, not a bool; trailer copying takes only access bits 6..9.
-Poller sync operations stay honest-error — the hardware chain runs
-through the live bridge, not through fabrication.
+
+### Mifare Classic sync operations — the operation-level bridge
+
+Since frame-level forwarding is impossible for Classic (the parity
+ceiling above), the bridge inverts the usual direction of compromise:
+it sits at *operation* level, the exact abstraction stock Android
+exposes natively. `android.nfc.tech.MifareClassic` performs the crypto1
+handshake inside the NFC controller — the silicon-level crypto support
+is precisely what the high-level API exists for — so the bridge is three
+functors: `auth(sector, key_type, key)`, `read(block)`, `write(block,
+data)`. Host-side compositions then replicate the firmware sync contract
+one-to-one: `sync_read_block` is auth + read, `sync_write_block` is auth
++ write, `sync_auth` standalone, all with the firmware error enum
+semantics (None/NotPresent/Protocol/Auth/Timeout — auth failure is Auth,
+a missing card or missing bridge is NotPresent, never a fabricated
+success).
+
+`sync_detect_type` deserves its own paragraph because it deviates from
+the firmware method honestly. Firmware probes interactively — it attempts
+nonce collection at the geometrically distinguishing blocks (62 for 1k,
+254 for 4k) and the first success fixes the type. That probe is
+impossible through an operation-level backing — Android does not expose
+bare nonce exchange — and unnecessary: the SAK the card itself presented
+at activation carries the same information (0x08=1k, 0x18=4k, 0x09=mini),
+which is what every high-level tooling in existence uses. Plus-family
+SAKs stay honestly indeterminate: their size does not live in the SAK,
+so the answer is a Protocol error rather than a guess.
+
+What this backing cannot do is equally documented. The attack surface is
+physically unreachable: `sync_collect_nt`, nested authentication, the
+hardnested nonce capture — all of them need frame-level control that
+stock Android radios do not offer, so key-cracking applications (mfkey
+class) receive honest errors rather than fabricated nonces. The
+auth-context out-argument of `sync_auth` (which in firmware carries the
+captured nt/nr/at triple) is left untouched for the same reason — the
+data does not exist on this side of the controller. And the asynchronous
+Classic poller chain — the scan-state machine that drives the detection
+event loop — remains unimplemented, so scanner-driven applications that
+expect poller events rather than sync calls still stall; that is the
+next slice.
 
 ### What remains open
 
 Scanner reporting remains SAK-driven rather than techList-driven: sak zero
 earns the ultralight protocol entry, the classic SAKs earn classic, bit
-0x20 earns iso14443-4a. The report widens only together with the backing —
-the ultralight entry exists because the poller chain above is real, and
-the classic standalone poller stays unreported for the same reason in
-reverse: its interactive auth chain has no host state machine yet, so
-reporting it would send applications down a path that truthfully cannot
-complete.
+0x20 earns iso14443-4a. The report widens only together with the backing.
+The classic entry is backed now — through the operation-level bridge for
+sync operations — but the asynchronous classic poller chain (the scan
+loop the standalone poller drives) still has no host state machine, so
+applications structured around poller events rather than sync calls do
+not complete their read flow yet.
 Card emulation mode is unreachable on stock Android and not planned.
 `nfc_device_get_data` returns null; device-data objects are not full
 containers. The device-data layer that does exist — `.nfc` parse and

@@ -582,6 +582,39 @@ int command_run(const std::string& path, bool trace) {
                         0x0004,
                         0x08,
                         {}, {}, {});
+                    if(std::getenv("NARVAL_NFC_MOCK_CLASSIC") != nullptr) {
+                        // Operation-level mock card for the classic sync
+                        // chain: factory keys accept for both key types,
+                        // memory serves a deterministic pattern, writes
+                        // persist in the shared state — faithful at the
+                        // abstraction the android MifareClassic stack itself
+                        // exposes, which is exactly what the bridge mirrors.
+                        auto card_state = std::make_shared<std::vector<std::uint8_t>>();
+                        for(int block = 0; block < 64; ++block) {
+                            for(int byte = 0; byte < 16; ++byte) {
+                                card_state->push_back(static_cast<std::uint8_t>((block * 16 + byte) & 0xff));
+                            }
+                        }
+                        narval::NfcService::MfClassicBridge mock;
+                        mock.auth = [](std::uint8_t, std::uint8_t, const std::vector<std::uint8_t>& key) {
+                            static const std::vector<std::uint8_t> factory(6, 0xff);
+                            return key == factory;
+                        };
+                        mock.read = [card_state](std::uint8_t block) {
+                            std::vector<std::uint8_t> out;
+                            if(static_cast<std::size_t>(block) * 16 + 16 > card_state->size()) return out;
+                            for(int i = 0; i < 16; ++i) out.push_back(card_state->at(block * 16 + i));
+                            return out;
+                        };
+                        mock.write = [card_state](std::uint8_t block, const std::vector<std::uint8_t>& data) {
+                            if(data.size() < 16) return false;
+                            if(static_cast<std::size_t>(block) * 16 + 16 > card_state->size()) return false;
+                            for(int i = 0; i < 16; ++i) card_state->at(block * 16 + i) = data[i];
+                            return true;
+                        };
+                        host->set_nfc_mf_classic_bridge(std::move(mock));
+                        std::cout << "nfc: mock mf-classic operation bridge installed\n";
+                    }
                 } else if(std::getenv("NARVAL_NFC_ISO4A") != nullptr) {
                     // T=CL test card: sak bit 0x20 set, no ultralight image —
                     // the iso14443-4a chain carries it instead.

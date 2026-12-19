@@ -145,6 +145,7 @@ Verified inventory, grouped by purpose:
 | `NARVAL_INJECT_NFC_AT=<slice>` | present test iso14443-3a card (uid 04DEADBEEF) |
 | `NARVAL_NFC_ISO` / `NARVAL_NFC_CLASSIC` | card type variants |
 | `NARVAL_NFC_MOCK_ISODEP` | mock IsoDep bridge |
+| `NARVAL_NFC_MOCK_CLASSIC` | mock Mifare Classic operation bridge — factory keys auth, deterministic memory, persistent writes |
 | `NARVAL_BLE_MOCK` | mock BLE bridge |
 | `NARVAL_BLE_CONNECT_AT` / `NARVAL_BLE_RX_AT` / `NARVAL_BLE_RX_HEX` | scripted BLE events |
 | `NARVAL_BLE_AUTOCONFIRM` | auto-confirm indications in mock |
