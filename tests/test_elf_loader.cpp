@@ -110,7 +110,7 @@ std::vector<std::byte> make_test_fap(
     symtab[16 + 12] = std::byte{0x12}; // global function
     put_u16(symtab, 16 + 14, 0); // undefined
     put_u32(symtab, 32 + 0, 8); // "main"
-    put_u32(symtab, 32 + 8, 4);
+    put_u32(symtab, 32 + 4, 4); // st_value — the +8 field is st_size
     symtab[32 + 12] = std::byte{0x12};
     put_u16(symtab, 32 + 14, 1); // .text
     const std::size_t symtab_offset = append_bytes(bytes, symtab, 4);

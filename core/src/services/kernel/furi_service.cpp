@@ -240,8 +240,6 @@ Result<void> FuriService::register_handlers(ApiDispatcher& dispatcher) {
         {"cli_vcp_enable", &FuriService::accept_noop},
         {"cli_vcp_disable", &FuriService::accept_noop},
         {"cli_vcp_is_connected", &FuriService::return_zero},
-        {"plugin_manager_alloc", &FuriService::generic_alloc},
-        {"plugin_manager_free", &FuriService::generic_free},
         {"plugin_manager_start", &FuriService::return_zero},
         {"plugin_manager_get_type", &FuriService::return_zero},
         {"ibutton_protocols_alloc", &FuriService::generic_alloc},

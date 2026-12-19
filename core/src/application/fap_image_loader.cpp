@@ -79,7 +79,8 @@ Result<LoadedFapImage> FapImageLoader::load(
         catalog,
         options.resolution_mode,
         options.api_thunk_base,
-        options.api_variable_base);
+        options.api_variable_base,
+        options.extra_symbols.empty() ? nullptr : &options.extra_symbols);
     if(!api_layout_result) {
         unload_image(memory, memory_layout, {});
         return Result<LoadedFapImage>::failure(api_layout_result.error());

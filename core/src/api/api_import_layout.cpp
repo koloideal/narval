@@ -31,7 +31,8 @@ Result<ApiImportLayoutPlan> ApiImportPlanner::plan(
     const ApiCatalog& catalog,
     ApiResolutionMode mode,
     GuestPtr thunk_base,
-    GuestPtr variable_base) {
+    GuestPtr variable_base,
+    const std::vector<std::pair<std::uint32_t, std::uint32_t>>* extra_symbols) {
     ApiImportLayoutPlan plan;
     plan.thunk_base = thunk_base;
     plan.variable_base = variable_base;
@@ -45,6 +46,28 @@ Result<ApiImportLayoutPlan> ApiImportPlanner::plan(
         placement.hash = import.hash;
 
         const ApiSymbolDescription* symbol = catalog.find_by_hash(import.hash);
+        // Composite-resolver symbols fill exactly the gap firmware consults
+        // the resolver interface for: the catalog misses, and the plugin
+        // tables answer in chain order — first hit wins.
+        bool direct_hit = false;
+        std::uint32_t direct_address = 0;
+        if(symbol == nullptr && extra_symbols != nullptr) {
+            for(const auto& entry : *extra_symbols) {
+                if(entry.first == import.hash) {
+                    direct_hit = true;
+                    direct_address = entry.second;
+                    break;
+                }
+            }
+        }
+        if(direct_hit) {
+            placement.kind = ApiSymbolKind::Function;
+            placement.state = ApiResolutionState::Implemented;
+            placement.direct_guest_code = true;
+            placement.resolved_address = GuestPtr{direct_address | 1u};
+            plan.placements.push_back(std::move(placement));
+            continue;
+        }
         if(symbol == nullptr) {
             placement.state = ApiResolutionState::Missing;
             placement.kind = infer_kind(import);
@@ -118,6 +141,10 @@ Result<void> ApiImportMapper::materialize(
 
         for(const auto& placement : plan.placements) {
             if(placement.kind != ApiSymbolKind::Function) continue;
+            // Direct guest-code resolutions point inside another plugin's
+            // .text — no interception thunk exists for them, and stamping
+            // udf at thunk_base+0 would corrupt the first real thunk.
+            if(placement.direct_guest_code) continue;
             const GuestPtr address = plan.thunk_base + placement.thunk_offset;
             const std::array<std::byte, 8> thunk{
                 std::byte{0x00}, std::byte{0xde}, // udf #0: execution must be intercepted before this

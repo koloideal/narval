@@ -99,7 +99,7 @@ void FuriService::process_bt_api_message(
         // runtime runs, so the default is enabled, and SetSettings toggles
         // are honored sessionally exactly like the firmware service honors
         // them within its lifetime.
-        const std::vector<std::byte> enabled{std::byte{bt_enabled_ ? 1 : 0}};
+        const std::vector<std::byte> enabled{bt_enabled_ ? std::byte{1} : std::byte{0}};
         (void)invocation.memory().write(GuestPtr{data_ptr}, enabled);
     } else if(type == bt_msg_set_settings && data_ptr != 0) {
         auto bytes = invocation.memory().read(GuestPtr{data_ptr}, 1);

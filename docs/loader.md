@@ -15,6 +15,8 @@ Read before touching `core/loader` or `core/application/fap_image_loader.cpp`.
 5. [The veneer pool](#5-the-veneer-pool)
 6. [`.fapassets` extraction](#6-fapassets-extraction)
 7. [Plugin loading](#7-plugin-loading)
+8. [Composite api resolver and the plugin manager](#8-composite-api-resolver-and-the-plugin-manager)
+9. [The catalog truthfulness requirement](#9-the-catalog-truthfulness-requirement)
 8. [The catalog truthfulness requirement](#8-the-catalog-truthfulness-requirement)
 
 ---
@@ -200,11 +202,66 @@ memory the guest reads directly; a handle would not fit the usage.
 
 The verified state: dndcharactersheet works end-to-end — preload through
 descriptor through plugin view rendering — and flipcraft completes its
-whole map chain. The composite_api_resolver import family (a handful of
-applications) is the missing half of plugin API resolution and the
-natural next step when plugin work resumes.
+whole map chain.
 
-## 8. The catalog truthfulness requirement
+## 8. Composite api resolver and the plugin manager
+
+The second half of plugin resolution exists because plugins import
+symbols the firmware catalog cannot know: the host application's own
+exports. Firmware's mechanism (lib/flipper_application/plugins/) is a
+chain of hashtable interfaces — `composite_api_resolver_add` appends
+`ElfApiInterface` pointers, the loader's fallback callback walks the
+chain first-hit-wins after the firmware table misses. Firmware chains
+resolver *callbacks* — guest code inside each exporting module — but
+every shipped interface is a `HashtableApiInterface`: the elf header
+(u16 major, u16 minor, callback pointer) followed by `table_cbegin` /
+`table_cend` bracketing a sorted array of `{hash u32, address u32}` in
+the exporter's own guest memory. The table data is the whole content,
+so narval parses tables host-side at add time and never executes guest
+code for resolution. `composite_api_resolver_get` returns the resolver
+identity unchanged — firmware can do this because the interface struct
+leads the resolver struct; narval can because handles are the identity
+unit either way.
+
+Resolution integrates at exactly the point firmware consults the chain:
+`ApiImportPlanner::plan` tries the firmware catalog first (applications
+add `firmware_api_interface` to the composite first, so catalog order is
+authoritative), and on a miss walks the harvested chain. A chain hit
+produces a `direct_guest_code` placement: the resolved address is the
+exporter's real `.text` with the thumb bit, written straight into the
+relocation site with no thunk materialized — execution flows into the
+exporting image exactly as it does on hardware, because both images are
+already dispatchable guest memory. The materializer skips direct
+placements when stamping udf thunks; treating them as thunk owners
+would corrupt slot zero (they allocate no cursor).
+
+`plugin_manager_*` replaces what were bare stubs with the firmware
+composition step for step (plugin_manager.c): alloc captures the appid
+filter, api version and resolver — a composite handle, or a raw
+hashtable interface pointer for apps that chain nothing. `load_single`
+replicates the validation chain: parse, `is_plugin` (stack_size == 0),
+map with the chain as extra symbols, descriptor discovery through the
+entry-stub literal, then appid string equality and `ep_api_version`
+equality, each failure mapping to the firmware error enum and unloading
+the image. `load_all` enumerates `.fal` files in sorted order — fat
+order is filesystem noise, determinism is the honest reproducible
+contract — and stops at the first failure while still returning None,
+because that is what the firmware loop does. `get` hands back the
+descriptor pointer, `get_ep` the field at descriptor+8, duck-typed per
+plugin family exactly as firmware leaves it: js modules point it at
+static module descriptor structs, other families at real functions.
+
+The verified state: elementis_zeta — a game importing 64 application-
+private symbols (`bc_move_set` and family) that exist nowhere in the
+firmware catalog — harvests 109 symbols from its own exported interface,
+loads `ez_ui.fal` through the manager with full descriptor validation in
+strict mode, consumes `get_ep`, and cycles the whole
+alloc/load/consume/free round per scene. Strict-mode success there is
+the causation proof: a single unresolved chain import is fatal to the
+load, so the running game is evidence every private import resolved
+through the harvested chain.
+
+## 9. The catalog truthfulness requirement
 
 A latent bug surfaced by plugins deserves recording as a design rule.
 `RuntimeHost` historically initialized its API catalog with variables

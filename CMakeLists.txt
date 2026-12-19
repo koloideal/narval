@@ -163,6 +163,7 @@ if(BUILD_TESTING)
         tests/test_unicorn_cpu_engine.cpp
         tests/test_host_sync_invoker.cpp
         tests/test_firmware_api_batch.cpp
+        tests/test_plugin_manager.cpp
     )
     target_link_libraries(narval_core_tests PRIVATE narval::core GTest::gtest_main)
     # Test-only seam: application-layer internals (host_sync_invoker.h) live

@@ -26,6 +26,12 @@ struct ApiImportPlacement {
     std::uint32_t thunk_offset = 0;
     std::uint32_t backing_offset = 0;
     std::size_t backing_size = 0;
+    // Resolution came from a composite-resolver plugin table rather than the
+    // firmware catalog: the target is guest code inside an already-loaded
+    // plugin image, so resolved_address IS the final jump target and no udf
+    // thunk is materialized — the relocation consumer writes it directly,
+    // which is exactly what firmware's resolver-callback path produces.
+    bool direct_guest_code = false;
 };
 
 struct ApiImportLayoutPlan {
@@ -44,7 +50,8 @@ public:
         const ApiCatalog& catalog,
         ApiResolutionMode mode,
         GuestPtr thunk_base,
-        GuestPtr variable_base);
+        GuestPtr variable_base,
+        const std::vector<std::pair<std::uint32_t, std::uint32_t>>* extra_symbols = nullptr);
 };
 
 class ApiImportMapper {

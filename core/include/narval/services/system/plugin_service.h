@@ -64,8 +64,64 @@ private:
     Result<void> plugin_get_descriptor(ApiInvocation& invocation);
     Result<void> load_name_and_icon(ApiInvocation& invocation);
 
+    // Composite api resolver (lib/flipper_application/plugins/composite_resolver.c):
+    // a chain of hash tables harvested from loaded plugins' HashtableApiInterface
+    // structs. Firmware chains resolver callbacks — guest code inside each
+    // plugin — but every shipped table is a sorted {hash, address} array in
+    // guest memory, so the host parses tables directly at add time and never
+    // executes guest code for resolution.
+    struct CompositeResolverObject {
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> symbols;
+    };
+
+    // Plugin manager (plugin_manager.c): the composition apps like metroflip,
+    // js_app, the system nfc/subghz actually use — alloc with an appid filter
+    // and a resolver, load .fal files, validate descriptor appid/version,
+    // hand descriptors and entry points back by index.
+    struct PluginManagerObject {
+        std::string appid;
+        std::uint32_t api_version = 0;
+        std::uint32_t resolver_handle = 0;
+        // Single-interface case: the app passed a raw hashtable interface
+        // rather than a composite — captured at alloc time.
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> direct_symbols;
+        struct Entry {
+            FapManifest manifest;
+            std::optional<LoadedFapImage> image;
+            std::uint32_t descriptor = 0;
+            std::uint32_t window_index = 0;
+        };
+        std::vector<Entry> loaded;
+    };
+
+    Result<void> composite_resolver_alloc(ApiInvocation& invocation);
+    Result<void> composite_resolver_free(ApiInvocation& invocation);
+    Result<void> composite_resolver_get(ApiInvocation& invocation);
+    Result<void> composite_resolver_add(ApiInvocation& invocation);
+    Result<void> manager_alloc(ApiInvocation& invocation);
+    Result<void> manager_free(ApiInvocation& invocation);
+    Result<void> manager_load_single(ApiInvocation& invocation);
+    Result<void> manager_load_all(ApiInvocation& invocation);
+    Result<void> manager_get_count(ApiInvocation& invocation);
+    Result<void> manager_get(ApiInvocation& invocation);
+    Result<void> manager_get_ep(ApiInvocation& invocation);
+
+    // Reads a HashtableApiInterface from guest memory: elf header (u16 major
+    // @0, u16 minor @2, resolver callback @4) then table_cbegin @8 / table_cend
+    // @12; entries are sorted {hash u32, address u32} pairs. Returns false
+    // when the shape is implausible — zero pointers, inverted range, or a
+    // table spanning megabytes are not a hashtable interface.
+    bool harvest_hashtable(
+        std::uint32_t interface_ptr,
+        std::vector<std::pair<std::uint32_t, std::uint32_t>>& out);
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> collect_chain_symbols(const PluginManagerObject& manager);
+    std::uint32_t read_descriptor_entry_field(std::uint32_t descriptor, std::uint32_t offset);
+
     Result<void> preload_impl(ApiInvocation& invocation, PluginObject& object);
     Result<std::uint32_t> map_impl(PluginObject& object);
+    Result<std::uint32_t> map_impl(
+        PluginObject& object,
+        const std::vector<std::pair<std::uint32_t, std::uint32_t>>& extra_symbols);
 
     HandleTable* handles_;
     GuestMemory* memory_;

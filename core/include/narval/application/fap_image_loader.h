@@ -22,6 +22,11 @@ struct FapLoadOptions {
     GuestPtr api_variable_base{0x70000000};
     ApiResolutionMode resolution_mode = ApiResolutionMode::Compatibility;
     std::size_t section_start_alignment = 1;
+    // Composite-resolver hash→guest-address pairs harvested from previously
+    // loaded plugins' api tables, in chain order. Consumed only when the
+    // firmware catalog misses — the exact point firmware consults the
+    // resolver interface.
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> extra_symbols;
 };
 
 struct LoadedFapImage {
