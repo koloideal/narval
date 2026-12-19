@@ -14,8 +14,6 @@ Runs unmodified <code>.fap</code> binaries: real Cortex-M4 guest code, the firmw
 
 <p align="center">
 <img src="assets/gameplay_doom.gif" alt="doom running inside narval on a real phone" width="700"/>
-<br/>
-<i>DOOM, unmodified, on a phone — <a href="assets/gameplay_doom.mp4">full footage with sound</a></i>
 </p>
 
 ---
