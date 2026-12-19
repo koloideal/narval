@@ -140,6 +140,16 @@ to the repository nor bundled in the APK — the client downloads them at
 runtime and caches locally. The same applies to the official resources
 bundle.
 
+The listing is paginated to exhaustion — the api answers a short or empty
+page at the end — because the catalog is the whole point of the store
+screen. An earlier revision capped the walk at 200 entries out of ~576,
+and the store silently showed only the most recently updated third; the
+cap read as a safety and behaved as a lie. What stays bounded is the
+detail prefetch horizon (first 60 rows in display order): detail payloads
+carry every screenshot, and warming the full catalog would burn hundreds
+of megabytes of metered traffic on rows nobody scrolls to. Cold entries
+cost one roundtrip on first tap through the lazy path.
+
 ## 7. Permissions and degradation
 
 On the current feature set everything except BLE is install-time normal

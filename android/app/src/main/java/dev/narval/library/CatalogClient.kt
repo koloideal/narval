@@ -189,11 +189,11 @@ object CatalogClient {
      *  answer, so callers can tell "offline" apart from "no entries". A
      *  failed refresh keeps the stale cache instead of erasing it, which is
      *  what made the catalog look broken the moment connectivity dropped. */
-    suspend fun fetchApplications(limit: Int = 200, forceRefresh: Boolean = false): List<CatalogApp>? = withContext(Dispatchers.IO) {
+    suspend fun fetchApplications(forceRefresh: Boolean = false): List<CatalogApp>? = withContext(Dispatchers.IO) {
         if (!forceRefresh) {
             memoryCache?.let { return@withContext it }
         }
-        val fresh = fetchApplicationsRemote(limit)
+        val fresh = fetchApplicationsRemote()
         if (fresh != null) {
             memoryCache = fresh
             writeDiskCache(fresh)
@@ -208,11 +208,15 @@ object CatalogClient {
         }
     }
 
-    private suspend fun fetchApplicationsRemote(limit: Int): List<CatalogApp>? = withContext(Dispatchers.IO) {
+    // Pagination self-terminates: the api answers a short or empty page at
+    // the end of the listing. An earlier revision capped the walk at 200
+    // entries — a third of the real catalog — and the store silently showed
+    // only the most recently updated slice.
+    private suspend fun fetchApplicationsRemote(): List<CatalogApp>? = withContext(Dispatchers.IO) {
         val apps = mutableListOf<CatalogApp>()
         var offset = 0
         val pageSize = 100
-        while (apps.size < limit) {
+        while (true) {
             val json = httpGet("$BASE/application?limit=$pageSize&offset=$offset&sort_by=updated_at&sort_order=-1")
                 ?: return@withContext null
             val array = JSONArray(json)
@@ -236,7 +240,6 @@ object CatalogClient {
                         sdkApi = sdk?.optString("api")?.ifBlank { API } ?: API,
                     ),
                 )
-                if (apps.size >= limit) break
             }
             offset += array.length()
             if (array.length() < pageSize) break
@@ -266,7 +269,13 @@ object CatalogClient {
         if (!prefetchRunning.compareAndSet(false, true)) return
         prefetchScope.launch {
             try {
-                val cold = apps.filter { !detailsCache.containsKey(it.uid) }
+                // The warm horizon is bounded deliberately: detail payloads
+                // carry every screenshot, and walking the full catalog would
+                // burn hundreds of megabytes of metered traffic on entries
+                // nobody scrolls to. Sixty rows covers real browsing depth
+                // in display order; anything colder warms through the lazy
+                // path at a one-roundtrip cost on first tap.
+                val cold = apps.take(60).filter { !detailsCache.containsKey(it.uid) }
                 for (chunk in cold.chunked(3)) {
                     val results = chunk.map { app ->
                         async { fetchDetail(app) }
