@@ -225,10 +225,11 @@ Result<void> FuriService::queue_put(ApiInvocation& invocation) {
         fprintf(stderr, "[queue] put handle=%u size=%zu\n", handle.value(), queue->messages.size());
     }
     queue->messages.push_back(std::move(bytes.value()));
-    while(queue->power_api && !queue->messages.empty()) {
+    while((queue->power_api || queue->bt_api) && !queue->messages.empty()) {
         auto message = std::move(queue->messages.front());
         queue->messages.pop_front();
-        process_power_api_message(message, invocation);
+        if(queue->power_api) process_power_api_message(message, invocation);
+        if(queue->bt_api) process_bt_api_message(message, invocation);
     }
     invocation.set_result_u32(status_ok);
     return Result<void>::success();

@@ -651,13 +651,15 @@ Result<void> FuriService::record_open(ApiInvocation& invocation) {
     if(name.value() == "bt") {
         // struct Bt (bt_i.h): firmware-internal settings apps read
         // bt->message_queue at +0x18 and do request/response puts+gets on it.
-        // Materialize with a real MessageQueueObject: puts succeed, the
-        // response wait blocks idle — matching a firmware without the bt
-        // stack running.
+        // The queue is bt_api-marked: the host consumes BtMessages
+        // synchronously at put time exactly like the power service does —
+        // firmware-internal apps (bt_settings) compile the private client
+        // side of bt_api.c into themselves and deadlock without a consumer.
         if(bt_record_ptr_ == 0) {
             auto queue = std::make_shared<MessageQueueObject>();
             queue->capacity = 8;
             queue->message_size = 24;
+            queue->bt_api = true;
             const std::uint32_t queue_handle = handles_->insert(queue);
             auto record = heap_->allocate(0x60, 4);
             if(record) {

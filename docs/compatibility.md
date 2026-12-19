@@ -179,9 +179,13 @@ Fifteen blank applications decompose into four classes (full details in
   flipperpwn, sam ×4;
 - **compute-density** — continuous guest compute, performance class:
   deadzone, mode7_demo, cfw_app;
-- **event-gated dispatchers** — UI built, zero draws, waiting for service
-  events: bt_settings, blackhat — open investigation whether narval should
-  synthesize initial-state events;
+- **event-gated dispatchers** — SOLVED as a class: bt_settings froze on
+  the unconsumed bt service-api queue (synchronous consumer pattern,
+  `abi.md` §8), blackhat wedged in the incoherent otg state machine
+  (enable accepted, disabled forever). Both render and navigate now;
+  blackhat's remaining blank end-state in scans is the documented
+  expansion-UART hardware-wait once input enters its devboard scenes —
+  correct, not a freeze;
 - **complex emulation** — tama_p1: ROM loads correctly, but the worker
   waits for thread flags never set — deep-reverse territory.
 

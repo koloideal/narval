@@ -69,6 +69,51 @@ void FuriService::process_power_api_message(
     }
 }
 
+void FuriService::process_bt_api_message(
+    const std::vector<std::byte>& message,
+    ApiInvocation& invocation) {
+    // BtMessage { FuriApiLock lock @0; BtMessageType type @4 (1 byte under
+    // -fshort-enums, padded); BtMessageData data @8; bool* result @12;
+    // profile_instance @16 } — bt_i.h. Firmware answers these in the bt
+    // service thread; Narval answers synchronously at put time, the same
+    // contract the power api messages already use. The one invariant that
+    // must never break: the lock is always raised — an unanswered bt api
+    // message is a permanent deadlock for the settings-app class, because
+    // the client side is compiled into the fap and blocks inside
+    // api_lock_wait_unlock_and_free.
+    if(message.size() < 12) return;
+    const auto u32 = [&message](std::size_t off) {
+        return static_cast<std::uint32_t>(message[off]) |
+            (static_cast<std::uint32_t>(message[off + 1]) << 8u) |
+            (static_cast<std::uint32_t>(message[off + 2]) << 16u) |
+            (static_cast<std::uint32_t>(message[off + 3]) << 24u);
+    };
+    const std::uint32_t lock = u32(0);
+    const std::uint32_t type = static_cast<std::uint32_t>(message[4]);
+    const std::uint32_t data_ptr = u32(8);
+    constexpr std::uint32_t bt_msg_get_settings = 8;
+    constexpr std::uint32_t bt_msg_set_settings = 9;
+    if(type == bt_msg_get_settings && data_ptr != 0) {
+        // BtSettings { bool enabled } — one byte. The honest state of the
+        // host subsystem: narval's bt service is operational whenever the
+        // runtime runs, so the default is enabled, and SetSettings toggles
+        // are honored sessionally exactly like the firmware service honors
+        // them within its lifetime.
+        const std::vector<std::byte> enabled{std::byte{bt_enabled_ ? 1 : 0}};
+        (void)invocation.memory().write(GuestPtr{data_ptr}, enabled);
+    } else if(type == bt_msg_set_settings && data_ptr != 0) {
+        auto bytes = invocation.memory().read(GuestPtr{data_ptr}, 1);
+        if(bytes) {
+            bt_enabled_ = static_cast<std::uint8_t>(bytes.value()[0]) != 0;
+        }
+    }
+    if(lock != 0) {
+        if(auto flag = handles_->get<EventFlagObject>(lock)) {
+            flag->flags |= 0xffffffffu;
+        }
+    }
+}
+
 Result<void> FuriService::pubsub_alloc(ApiInvocation& invocation) {
     invocation.set_result_u32(handles_->insert(std::make_shared<PubSubObject>()));
     return Result<void>::success();

@@ -1292,7 +1292,11 @@ Result<void> PeripheralService::register_handlers(ApiDispatcher& dispatcher) {
         {"furi_hal_usb_is_locked", &PeripheralService::return_zero},
         {"furi_hal_bt_is_active", &PeripheralService::return_zero},
         {"furi_hal_bt_is_alive", &PeripheralService::return_zero},
-        {"furi_hal_bt_is_gatt_gap_supported", &PeripheralService::return_zero},
+        // GATT is genuinely supported: the whole gatt hle registration layer
+        // in bt_service materializes real services in the android peripheral.
+        // Apps gate their settings ui on this (bt_settings adds its item
+        // list only when gatt/gap exists), so zero here froze the feature.
+        {"furi_hal_bt_is_gatt_gap_supported", &PeripheralService::return_one},
         {"furi_hal_bt_is_testing_supported", &PeripheralService::return_zero},
         {"furi_hal_bt_reinit", &PeripheralService::return_zero},
         {"furi_hal_bt_ensure_c2_mode", &PeripheralService::return_zero},

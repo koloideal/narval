@@ -553,10 +553,17 @@ microphone, radio tuner, devboard, speaker path. Compute-density blanks
 continuously, and their visibility is a performance question rather than
 a correctness one; this class is what motivated the hook-cost inversion
 and pump-loop work documented in `execution-model.md`. Event-gated
-dispatchers (bt_settings, blackhat) build their full UI and then draw
-nothing, waiting for BT/power service events before their first frame —
-an open investigation into whether narval should synthesize initial-state
-events. And tama_p1 stands alone: its ROM loads correctly — all 12288
+dispatchers are a solved class: bt_settings froze before its first frame
+because the private half of bt_api.c is compiled into the fap and posts
+BtMessages into the service queue nobody consumed — the synchronous
+consumer pattern documented in `abi.md` §8 unblocked it, and the menu now
+renders with real content. blackhat's startup gate was different but the
+same nature: it loops `furi_hal_power_enable_otg`/`is_otg_enabled`
+waiting for the 5v line, and narval's incoherent original state machine
+(accept the enable, report disabled forever) wedged it. State tracking
+fixed the loop — the menu renders and navigates — though pressing into
+its main function still hits the expansion-UART wall documented above,
+which is the correct honest end state for a devboard app on a phone. And tama_p1 stands alone: its ROM loads correctly — all 12288
 bytes embedded in `.fapassets` — but the emulation worker waits for
 thread flags that nothing in the trace ever sets, a handshake failure in
 deep-reverse territory.

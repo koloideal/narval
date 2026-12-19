@@ -210,6 +210,39 @@ pointers in pointer slots, cached per name — preserving firmware identity
 semantics (same record, same pointer) — and the application gets the
 truthful negative: the record exists, the service behind it is inert.
 
+### Service-api queues: the synchronous consumer pattern
+
+Materializing the record struct is only half of the contract for services
+whose client API is message-based. Firmware-internal applications — the
+settings suite above all — do not call the exported service api for
+everything; the private half of `bt_api.c`/`power` client code is compiled
+into the fap itself, and it speaks to the service thread directly: post a
+message struct into the service's queue, block on an api lock (an event
+flag), wait for the service thread to consume the request and raise the
+lock. Without a consumer the wait is forever — bt_settings built its
+entire interface and then froze before the first frame on exactly this.
+
+Narval's answer is the synchronous consumer, power first and bt following
+the same shape. Queues created for service records carry a marker
+(`power_api`, `bt_api`); `furi_message_queue_put` drains marked queues
+immediately and processes the message host-side: the request payload is
+parsed out of guest memory per the firmware struct layout, the operation
+is performed or answered truthfully, out-parameters are written back, and
+the lock's flag bits are raised — so the application's
+`api_lock_wait_unlock_and_free` completes the moment it runs. The
+invariant that must never break is the raise: an unanswered service-api
+message is a permanent deadlock for this application class, because the
+client side inside the fap has no timeout.
+
+Two message ABI facts the implementation depends on, because the structs
+differ per service: PowerMessage is `{ type u8 @0; union @4; lock @8 }`
+while BtMessage is `{ lock @0; type @4; data @8; result @12;
+profile_instance @16 }` — the lock sits at opposite ends, and both are
+laid out under `-fshort-enums`. State answers reflect host truth rather
+than fabrication: bt settings `enabled` is a sessional flag mirroring
+that narval's bt subsystem is operational, exactly as firmware mirrors
+its own service state within its lifetime.
+
 One conflict in this space remains unresolved, and it is documented rather
 than fixed because the fix requires information nobody has yet extracted.
 plugin_demo dereferences the gui record as a struct and crashes on the

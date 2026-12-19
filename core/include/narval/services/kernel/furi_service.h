@@ -173,6 +173,7 @@ private:
         // The power record's api_queue: firmware-internal apps push PowerMessage
         // values here and expect the power service to answer synchronously.
         bool power_api = false;
+        bool bt_api = false;
     };
     struct TimerObject {
         std::uint32_t callback = 0;
@@ -481,6 +482,9 @@ private:
     std::uint32_t notification_record_ptr_ = 0;
     std::uint32_t notification_pubsub_handle_ = 0;
     void process_power_api_message(const std::vector<std::byte>& message, ApiInvocation& invocation);
+    void process_bt_api_message(const std::vector<std::byte>& message, ApiInvocation& invocation);
+    bool bt_enabled_ = true;
+    bool otg_enabled_ = false;
     // Records created by the guest itself via furi_record_create: open must
     // hand back the very data pointer it registered (cross-app data sharing).
     std::unordered_map<std::string, std::uint32_t> guest_records_;

@@ -193,3 +193,102 @@ TEST(QueueSatisfaction, FullWaitStaysBlockedWhileQueueFull) {
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// Service-api queue consumption: firmware-internal apps compile the private
+// client side of bt_api.c into themselves — they post BtMessages into the bt
+// record's queue and block on the api lock. The host consumes synchronously
+// at put time; these tests pin the message ABI and the lock contract.
+// ---------------------------------------------------------------------------
+
+TEST(FuriServiceApiQueues, BtGetSettingsIsAnsweredAndLockRaised) {
+    Fixture fixture;
+    CpuContext cpu;
+    cpu.sp = 0x3000f000;
+
+    // Open the bt record — materializes the struct with queue at +0x18.
+    fixture.write_bytes(0x30000100, {'b', 't', 0});
+    const std::uint32_t record = fixture.call("furi_record_open", {0x30000100}, cpu);
+    ASSERT_NE(record, 0u);
+    auto queue_bytes = fixture.read_bytes(record + 0x18, 4);
+    ASSERT_EQ(queue_bytes.size(), 4u);
+    const std::uint32_t queue = queue_bytes[0] | (queue_bytes[1] << 8u) |
+        (queue_bytes[2] << 16u) | (queue_bytes[3] << 24u);
+    ASSERT_NE(queue, 0u);
+
+    const std::uint32_t flag = fixture.call("furi_event_flag_alloc", {}, cpu);
+    ASSERT_NE(flag, 0u);
+
+    // BtMessage { lock @0, type @4 (1 byte), data ptr @8 } — GetSettings = 8.
+    const std::uint32_t msg = 0x30000200;
+    const std::uint32_t settings_out = 0x30000300;
+    fixture.write_bytes(msg, {
+        static_cast<std::uint8_t>(flag & 0xff), static_cast<std::uint8_t>((flag >> 8u) & 0xff),
+        static_cast<std::uint8_t>((flag >> 16u) & 0xff), static_cast<std::uint8_t>((flag >> 24u) & 0xff),
+        8, 0, 0, 0,
+        static_cast<std::uint8_t>(settings_out & 0xff), static_cast<std::uint8_t>((settings_out >> 8u) & 0xff),
+        static_cast<std::uint8_t>((settings_out >> 16u) & 0xff), static_cast<std::uint8_t>((settings_out >> 24u) & 0xff),
+    });
+    fixture.write_bytes(settings_out, {0});
+
+    const std::uint32_t put = fixture.call("furi_message_queue_put", {queue, msg, 0}, cpu);
+    EXPECT_EQ(put, 0u); // FuriStatusOk
+
+    // Settings answered: enabled byte nonzero (host bt subsystem operational).
+    auto settings = fixture.read_bytes(settings_out, 1);
+    ASSERT_EQ(settings.size(), 1u);
+    EXPECT_NE(settings[0], 0u);
+
+    // Lock raised: a zero-timeout wait observes bits instead of timing out.
+    const std::uint32_t wait = fixture.call("furi_event_flag_wait", {flag, 1, 0}, cpu);
+    EXPECT_NE(wait, 0x80000000u + 3u); // not a timeout status
+}
+
+TEST(FuriServiceApiQueues, BtSetSettingsTogglesState) {
+    Fixture fixture;
+    CpuContext cpu;
+    cpu.sp = 0x3000f000;
+    fixture.write_bytes(0x30000100, {'b', 't', 0});
+    const std::uint32_t record = fixture.call("furi_record_open", {0x30000100}, cpu);
+    auto queue_bytes = fixture.read_bytes(record + 0x18, 4);
+    const std::uint32_t queue = queue_bytes[0] | (queue_bytes[1] << 8u) |
+        (queue_bytes[2] << 16u) | (queue_bytes[3] << 24u);
+    const std::uint32_t flag = fixture.call("furi_event_flag_alloc", {}, cpu);
+
+    const std::uint32_t msg = 0x30000200;
+    const std::uint32_t settings_in = 0x30000300;
+    const std::uint32_t settings_out = 0x30000400;
+    // SetSettings = 9 with enabled=false.
+    fixture.write_bytes(settings_in, {0});
+    fixture.write_bytes(msg, {
+        static_cast<std::uint8_t>(flag & 0xff), static_cast<std::uint8_t>((flag >> 8u) & 0xff),
+        static_cast<std::uint8_t>((flag >> 16u) & 0xff), static_cast<std::uint8_t>((flag >> 24u) & 0xff),
+        9, 0, 0, 0,
+        static_cast<std::uint8_t>(settings_in & 0xff), static_cast<std::uint8_t>((settings_in >> 8u) & 0xff),
+        static_cast<std::uint8_t>((settings_in >> 16u) & 0xff), static_cast<std::uint8_t>((settings_in >> 24u) & 0xff),
+    });
+    fixture.call("furi_message_queue_put", {queue, msg, 0}, cpu);
+
+    // Follow-up GetSettings must reflect the toggled state.
+    fixture.write_bytes(settings_out, {0xff});
+    fixture.write_bytes(msg + 4, {8, 0, 0, 0});
+    fixture.write_bytes(msg + 8, {
+        static_cast<std::uint8_t>(settings_out & 0xff), static_cast<std::uint8_t>((settings_out >> 8u) & 0xff),
+        static_cast<std::uint8_t>((settings_out >> 16u) & 0xff), static_cast<std::uint8_t>((settings_out >> 24u) & 0xff),
+    });
+    fixture.call("furi_message_queue_put", {queue, msg, 0}, cpu);
+    auto settings = fixture.read_bytes(settings_out, 1);
+    ASSERT_EQ(settings.size(), 1u);
+    EXPECT_EQ(settings[0], 0u);
+}
+
+TEST(FuriServiceApiQueues, OtgStateTracksEnableDisable) {
+    Fixture fixture;
+    CpuContext cpu;
+    cpu.sp = 0x3000f000;
+    EXPECT_EQ(fixture.call("furi_hal_power_is_otg_enabled", {}, cpu), 0u);
+    EXPECT_EQ(fixture.call("furi_hal_power_enable_otg", {}, cpu), 1u);
+    EXPECT_EQ(fixture.call("furi_hal_power_is_otg_enabled", {}, cpu), 1u);
+    fixture.call("furi_hal_power_disable_otg", {}, cpu);
+    EXPECT_EQ(fixture.call("furi_hal_power_is_otg_enabled", {}, cpu), 0u);
+}

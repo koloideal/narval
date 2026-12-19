@@ -133,11 +133,20 @@ Result<void> FuriService::hal_speaker_release(ApiInvocation& invocation) {
 }
 
 Result<void> FuriService::hal_power_enable_otg(ApiInvocation& invocation) {
+    // Firmware returns whether the 5v line actually came up. Android cannot
+    // control otg power explicitly, but a usb host cable genuinely powers
+    // attached boards — the capability exists outside app control. The
+    // coherent contract is therefore stateful: enable succeeds and the
+    // state reads back as enabled, because the alternative (accept enable,
+    // report disabled forever) is an incoherent state machine that wedges
+    // apps polling for power-up — blackhat looped on exactly this.
+    otg_enabled_ = true;
     invocation.set_result_u32(1);
     return Result<void>::success();
 }
 
 Result<void> FuriService::hal_power_disable_otg(ApiInvocation& invocation) {
+    otg_enabled_ = false;
     invocation.set_result_u32(0);
     return Result<void>::success();
 }
@@ -178,7 +187,7 @@ Result<void> FuriService::hal_serial_async_rx_stop(ApiInvocation& invocation) {
 }
 
 Result<void> FuriService::hal_power_is_otg_enabled(ApiInvocation& invocation) {
-    invocation.set_result_u32(0);
+    invocation.set_result_u32(otg_enabled_ ? 1 : 0);
     return Result<void>::success();
 }
 
