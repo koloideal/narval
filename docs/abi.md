@@ -197,7 +197,18 @@ firmware laid the field lower and that is the observed read site.
 `desktop` gets a generous block whose every pointer slot aims at a shared
 zeroed filler — any pointer-field read lands in mapped memory.
 `input_events` yields the same shared pubsub to every opener, because
-that is what a broadcast channel is.
+that is what a broadcast channel is. `gui` materializes as well — a
+late reversal after years of token-dom: plugin_demo dereferences the
+record through a fork-sdk internal layout (`ldr [record, #0x48]`), which
+a small-integer token cannot survive. The wrinkle that delayed the fix
+for a whole round: the materialized gui record must ALSO be registered
+in the handle table, because furious_birds freezes at its splash screen
+iff `record_open("gui")` performs no registry insert. The control
+experiments were exhaustive — magnitude, heap layout, backing content,
+and handle numbering each isolated and ruled out — and the residual
+mechanism is scheduling-order sensitivity amplified through host-side
+container iteration order, not fully reversed. The insert is part of the
+gui record contract; do not optimize it away.
 
 The hard-won rule concerns unknown names. The original fallback — a
 small-integer handle for anything unrecognized — was itself a crash

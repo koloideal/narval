@@ -688,17 +688,21 @@ Result<void> FuriService::record_open(ApiInvocation& invocation) {
     // backing keeps every pointer-shaped slot mapped; data writes land in a
     // real zeroed struct the app owns. Cached per name: same record, same
     // pointer — firmware identity semantics.
-    // Builtin service records stay opaque handle tokens: nothing in practice
-    // dereferences them (apps pass them back into matching service APIs), and
-    // a guest-memory pointer here demonstrably perturbs value-sensitive app
-    // logic — furious_birds freezes at its splash screen if and only if the
-    // gui record is a heap pointer instead of a small handle; the mechanism
-    // inside the app is unreversed, but the control experiments were clean
-    // (same heap layout, same body content — only the returned magnitude
-    // differs). Materialization below is for fork/service records apps DO
-    // dereference through internal layouts (input_settings precedent).
+    // Builtin service records are opaque handle tokens — apps pass them back
+    // into matching service APIs and nothing in practice dereferences them,
+    // EXCEPT gui: plugin_demo dereferences it through a fork-sdk internal
+    // layout (ldr [record, #0x48] — a crash at the first load when the record
+    // is a small-integer token). The gui record therefore materializes like
+    // the fork records below, AND is additionally registered in the handle
+    // table: the registration-insert is load-bearing for furious_birds,
+    // which freezes at its splash screen iff record_open("gui") performs no
+    // insert — magnitude, heap layout, backing content and handle numbering
+    // were each isolated by control experiments and ruled out; the residual
+    // mechanism is scheduling-order sensitivity through host-side container
+    // iteration, not fully reversed. Treat the insert as part of the gui
+    // record contract, not dead weight to optimize away.
     static const char* kTokenRecords[] = {
-        "storage", "gui", "input_events", "loader", "dialogs", "cli",
+        "storage", "input_events", "loader", "dialogs", "cli",
         "cli_vcp", "rpc", "expansion", "dolphin",
     };
     for(const char* token : kTokenRecords) {
@@ -708,6 +712,11 @@ Result<void> FuriService::record_open(ApiInvocation& invocation) {
             invocation.set_result_u32(handles_->insert(object));
             return Result<void>::success();
         }
+    }
+    if(name.value() == "gui") {
+        auto object = std::make_shared<RecordObject>();
+        object->name = name.value();
+        (void)handles_->insert(object);
     }
     auto materialized = materialized_records_.find(name.value());
     if(materialized != materialized_records_.end()) {
