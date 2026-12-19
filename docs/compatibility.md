@@ -123,12 +123,12 @@ Latest validated scan (2025-12-18, post performance-work, interactive
 rotating-input, slices=300):
 
 ```text
-interactive  848-857   — reacts to input verifiably (borderline noise ±few)
-frozen       ~107      — predominantly hardware-faithful waiting
-running        17      — alive, unclassifiable by reactions
-blank          15      — triaged, see below
-exited         12      — correct applet exits + scan artifacts, triaged
-crash           1      — documented with mechanism, see below
+interactive  858       — reacts to input verifiably (borderline noise ±few)
+frozen       108       — predominantly hardware-faithful waiting, triaged §7
+running        16      — alive, unclassifiable by reactions
+blank          14      — triaged, see below
+exited         13      — correct applet exits + scan artifacts, triaged
+crash           0      — crash-free since the gui-record round
 animated        1
 ```
 
@@ -139,14 +139,10 @@ invariant.
 
 ## 6. Documented crashes
 
-One remaining crash has an understood mechanism and a deliberate
-resolution:
-
-- **plugin_demo** — dereferences the gui record as a struct, conflicting
-  directly with furious_birds' sensitivity to the record value. Resolved in
-  favor of the popular game; full analysis in `abi.md` §8. Fixing requires
-  either reversing why furious_birds cares about the gui pointer magnitude
-  or a per-app profile.
+The corpus is crash-free as of the gui-record round: **plugin_demo** —
+the last one — dereferenced the gui record through a fork-sdk layout;
+the resolution (materialize + register, both halves load-bearing) and
+the furious_birds control experiments are in `abi.md` §8.
 
 Crash history lessons encoded as rules live in the relevant docs:
 blackjack (heap recycling → zero-fill policy, `memory.md`), input_settings
@@ -159,11 +155,23 @@ freed its view port — the work-queue validate gate,
 
 ## 7. Classified non-crash states
 
-**Frozen cluster**: mostly correct hardware waiting (IR entropy, BLE/USB/
-UART pairing, GPIO peripherals). Scanner blind spots verified as classes:
-one-item menus (no visible reaction), dialogs navigating on left/right
-instead of ok, static clock faces. Internal application logic on top of
-byte-correct input delivery.
+**Frozen cluster**: systematically triaged (108 apps, profiled by tail
+api-call shape). The class is heterogeneous — NO systemic crack exists;
+the distribution: hardware-faithful waiting dominates (GPIO bit-bang
+loops on `furi_hal_gpio`/`furi_delay_us`, queue-polling for peripheral
+events that never arrive — pc_monitor/sensors; IR/BLE/USB/UART pairing),
+data-file dependence in the scan context (dnd* viewers read their /ext
+documents), slow-render artifacts (avocado_zero repaints thousands of
+`canvas_draw_dot` per frame — too compute-dense for the scan budget, a
+performance-class artifact rather than a logic freeze), and scanner
+blind spots verified as classes: one-item menus (no visible reaction),
+dialogs navigating on left/right instead of ok, static clock faces.
+Games in the class were the highest-value suspects (no hardware needed);
+input delivery to them is byte-correct and callbacks verifiably execute
+— the non-reaction is internal application logic, crackable only per-app
+at low value density. Negative result, deliberately not re-litigated:
+before picking a frozen app to reverse, check here whether its shape is
+already explained.
 
 **Exited cluster**: hardware-dependent applets exit on missing
 peripherals/config files (hardware-faithful), missing data files
