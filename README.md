@@ -84,9 +84,9 @@ Honesty is cheaper than issue reports.
   byte-exact against the firmware's own descriptor tables and verified
   end-to-end through the in-process bridge; pairing against picky real
   hosts is the remaining mile, and it is on the v0.2.x roadmap.
-- **Two documented crashes** remain in the corpus (0.2%), each with a
-  mechanism write-up in `docs/compatibility.md` — including one popular
-  game traded deliberately against a dev-demo plugin conflict.
+- **One documented crash** remains in the corpus (0.1%), with a mechanism
+  write-up in `docs/compatibility.md` — a dev-demo plugin traded
+  deliberately against a popular game.
 
 ## Installing
 

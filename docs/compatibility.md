@@ -128,7 +128,7 @@ frozen       ~107      — predominantly hardware-faithful waiting
 running        17      — alive, unclassifiable by reactions
 blank          15      — triaged, see below
 exited         12      — correct applet exits + scan artifacts, triaged
-crash           2      — both documented with mechanisms, see below
+crash           1      — documented with mechanism, see below
 animated        1
 ```
 
@@ -139,23 +139,23 @@ invariant.
 
 ## 6. Documented crashes
 
-Both remaining crashes have understood mechanisms and deliberate
-resolutions:
+One remaining crash has an understood mechanism and a deliberate
+resolution:
 
 - **plugin_demo** — dereferences the gui record as a struct, conflicting
   directly with furious_birds' sensitivity to the record value. Resolved in
   favor of the popular game; full analysis in `abi.md` §8. Fixing requires
   either reversing why furious_birds cares about the gui pointer magnitude
-  or a per-app profile;
-- **f0_claude_remote** — mutex `furi_check` failure after bt_disconnect,
-  entangled with BLE lifecycle semantics. One application; deep water.
+  or a per-app profile.
 
 Crash history lessons encoded as rules live in the relevant docs:
 blackjack (heap recycling → zero-fill policy, `memory.md`), input_settings
 (record materialization, `abi.md`), hid_ble (`bt_profile_start` must
 invoke guest constructors, `hardware-services.md`), sigdiary
 (use-after-free race the hardware always wins → tombstone model,
-`memory.md`).
+`memory.md`), f0_claude_remote (stale queued draw firing after teardown
+freed its view port — the work-queue validate gate,
+`execution-model.md` §8).
 
 ## 7. Classified non-crash states
 

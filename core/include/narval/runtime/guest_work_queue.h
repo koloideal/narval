@@ -37,6 +37,13 @@ struct GuestWorkItem {
     // Host-side hook executed immediately before the guest invocation, e.g.
     // to reset per-frame rendering state at dispatch time rather than enqueue time.
     std::function<void()> prepare;
+    // Lifetime gate evaluated at dispatch time (and again on resume): the
+    // work queue outlives the objects its callbacks reference whenever guest
+    // teardown frees gui state with draws still queued — firmware serializes
+    // removal through the gui thread so a stale draw never fires there, and
+    // the validator is what reproduces that invariant here. Returning false
+    // drops the item silently.
+    std::function<bool()> validate;
     // Host-side hook executed once the guest invocation fully completes
     // (not on suspension), e.g. to merge raw guest framebuffer writes made
     // through a materialized struct pointer back into the host canvas.

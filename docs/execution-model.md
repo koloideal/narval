@@ -260,6 +260,18 @@ multimillion-instruction draw callbacks (software renderers) work: the
 frame. The stack copies are efficient — only the used window is copied, not
 the whole stack page.
 
+Work items optionally carry a `validate` hook — a lifetime gate evaluated
+at dispatch time. The queue outlives the objects its callbacks reference
+whenever teardown frees gui state with draws still queued: firmware
+serializes removal through the owning thread, so a stale draw never fires
+there, and the gate is what reproduces that invariant here. The observed
+crash without it: an app frees its view port mid-teardown, the already
+queued draw executes during a later `furi_delay_ms` yield, and the draw's
+first `furi_mutex_acquire` touches the freed mutex — `furi_crash` inside
+guest code. View-port draws validate against live attachment state;
+dropping is silent because the frame simply never happened, exactly like
+a removal that won the race on hardware.
+
 ## 9. Synchronous guest invocation (`invoke_sync`)
 
 Some firmware APIs *call back into guest code synchronously* before

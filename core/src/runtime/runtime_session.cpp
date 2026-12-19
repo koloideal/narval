@@ -355,6 +355,16 @@ Result<bool> RuntimeSession::pump_guest_work(std::uint64_t max_instructions) {
     auto item = work_queue_->pop();
     if(!item) return Result<bool>::success(false);
 
+    // Stale-work lifetime gate: teardown may have freed the object this
+    // callback draws or probes while the item waited in the queue. Firmware
+    // never fires these because removal serializes through the owning
+    // thread; the gate is that serialization, and dropping is silent because
+    // the frame simply never happened — exactly like a removal that won the
+    // race on hardware.
+    if(item->validate && !item->validate()) {
+        return Result<bool>::success(true);
+    }
+
     CpuContext callback_context;
     const bool resuming = item->suspended_context.has_value();
     if(resuming) {

@@ -769,6 +769,13 @@ Result<bool> GuiService::inject_input(InputKey key, InputType type, GuestMemory&
     item.arg_count = 2;
     item.stack_payload = std::move(payload);
     item.debug_name = "view-port-input";
+    // Same lifetime gate as draws: back-press teardown is the commonest
+    // free-with-input-queued sequence there is.
+    const std::uint32_t vp_handle = active_input_viewport_;
+    item.validate = [this, vp_handle]() {
+        auto live = handles_->get<ViewPortObject>(vp_handle);
+        return live && live->enabled;
+    };
     work_queue_->push(std::move(item));
     // Firmware gui redraws the viewport after every input event it consumes:
     // games whose state advanced inside the input callback paint the result
@@ -1042,6 +1049,17 @@ void GuiService::pump_redraw(std::uint32_t current_tick, GuestMemory& memory) {
             item.args = {canvas_arg(), vp->draw_context, 0, 0};
             item.arg_count = 2;
             item.debug_name = "view-port-draw";
+            // The queue outlives teardown: an app freeing the port with this
+            // draw still queued must not execute it — the draw callback runs
+            // guest code that touches the freed object graph (the mutex
+            // acquire crash in f0_claude_remote was exactly this). Validate
+            // against live attachment state at dispatch time.
+            item.validate = [this, handle]() {
+                auto live = handles_->get<ViewPortObject>(handle);
+                if(!live || !live->enabled) return false;
+                return std::any_of(attached_view_ports_.begin(), attached_view_ports_.end(),
+                    [handle](const auto& e) { return e.second == handle; });
+            };
             const bool clear = first;
             item.prepare = [this, clear, orientation]() {
                 if(clear) framebuffer_.clear();
