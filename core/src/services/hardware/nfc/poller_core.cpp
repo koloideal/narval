@@ -62,6 +62,33 @@ Result<void> NfcService::register_handlers(ApiDispatcher& dispatcher) {
         {"mf_ultralight_get_config_page_num", &NfcService::mfu_get_config_page_num},
         {"mf_ultralight_get_type_by_version", &NfcService::mfu_get_type_by_version},
         {"mf_ultralight_free", &NfcService::protocol_data_free},
+        // mf_ultralight poller chain: the sync api applications block on,
+        // the poller-level command operations custom callbacks drive, and
+        // the pure-data helpers over the materialized struct.
+        {"mf_ultralight_poller_sync_read_card", &NfcService::mfu_sync_read_card},
+        {"mf_ultralight_poller_sync_read_page", &NfcService::mfu_sync_read_page},
+        {"mf_ultralight_poller_sync_read_version", &NfcService::mfu_sync_read_version},
+        {"mf_ultralight_poller_sync_read_signature", &NfcService::mfu_sync_read_signature},
+        {"mf_ultralight_poller_sync_read_counter", &NfcService::mfu_sync_read_counter},
+        {"mf_ultralight_poller_sync_read_tearing_flag", &NfcService::mfu_sync_read_tearing_flag},
+        {"mf_ultralight_poller_sync_write_page", &NfcService::mfu_sync_write_page},
+        {"mf_ultralight_poller_read_page", &NfcService::mfu_poller_read_page},
+        {"mf_ultralight_poller_read_page_from_sector", &NfcService::mfu_poller_read_page},
+        {"mf_ultralight_poller_write_page", &NfcService::mfu_poller_write_page},
+        {"mf_ultralight_poller_read_version", &NfcService::mfu_poller_read_version},
+        {"mf_ultralight_poller_read_signature", &NfcService::mfu_poller_read_signature},
+        {"mf_ultralight_poller_read_counter", &NfcService::mfu_poller_read_counter},
+        {"mf_ultralight_poller_read_tearing_flag", &NfcService::mfu_poller_read_tearing_flag},
+        {"mf_ultralight_copy", &NfcService::mfu_copy},
+        {"mf_ultralight_reset", &NfcService::mfu_reset},
+        {"mf_ultralight_get_base_data", &NfcService::mfu_get_base_data},
+        {"mf_ultralight_get_uid", &NfcService::mfu_get_uid},
+        {"mf_ultralight_set_uid", &NfcService::mfu_set_uid},
+        {"mf_ultralight_is_all_data_read", &NfcService::mfu_is_all_data_read},
+        {"mf_ultralight_get_feature_support_set", &NfcService::mfu_get_feature_support_set},
+        {"mf_ultralight_support_feature", &NfcService::mfu_support_feature},
+        {"mf_ultralight_get_config_page", &NfcService::mfu_get_config_page},
+        {"mf_ultralight_detect_protocol", &NfcService::mfu_detect_protocol},
         {"mf_classic_alloc", &NfcService::mf_classic_data_alloc},
         {"mf_classic_free", &NfcService::mf_classic_data_free},
         // Mifare Classic pure-data surface: geometry and data-model helpers
@@ -98,6 +125,9 @@ Result<void> NfcService::register_handlers(ApiDispatcher& dispatcher) {
         {"iso14443_3a_poller_activate", &NfcService::iso3a_poller_activate},
         {"iso14443_3a_poller_check_presence", &NfcService::iso3a_poller_check_presence},
         {"iso14443_3a_poller_halt", &NfcService::iso3a_poller_halt},
+        {"iso14443_3a_poller_sync_read", &NfcService::iso3a_poller_sync_read},
+        {"iso14443_3a_reset", &NfcService::iso3a_reset},
+        {"nfc_poller_trx", &NfcService::poller_trx},
         // Frame-level tx is not bridged to android transceive yet; the honest
         // answer is the timeout error, never a fabricated success.
         {"iso14443_3a_poller_txrx", &NfcService::iso3a_poller_txrx},
@@ -310,6 +340,16 @@ void NfcService::pump(GuestMemory& memory, std::uint32_t time_ms) {
                 poller->activated = false;
             }
             poller->cooldown_until_ms = time_ms + 100;
+            if(poller->protocol == 6 && poller->running) {
+                // Reset drops the whole chain back to idle without the
+                // read — re-activation starts over, exactly the firmware
+                // semantics of NfcCommandReset mid-activation.
+                if(command == 1) {
+                    poller->mfu_stage = 0;
+                } else {
+                    advance_mfu_chain(*poller, memory);
+                }
+            }
         }
     }
     if(!card_.present) return;
@@ -396,9 +436,14 @@ void NfcService::maybe_emit_activation(
     PollerObject& poller,
     GuestMemory& memory,
     std::uint32_t time_ms) {
-    // Backed poller chains: iso14443-3a (0) through the txrx surface and
-    // iso14443-4a (2) through the IsoDep bridge. Higher chains (ultralight,
-    // classic as standalone pollers) still stay silent — documented road map.
+    // Backed poller chains: iso14443-3a (0) through the txrx surface,
+    // iso14443-4a (2) through the IsoDep bridge, and mf_ultralight (6)
+    // through the host-side read state machine. Classic as a standalone
+    // poller stays silent — documented road map.
+    if(poller.protocol == 6) {
+        maybe_emit_mfu_activation(poller, memory, time_ms);
+        return;
+    }
     if(poller.protocol != 0 && poller.protocol != 2) return;
     if(!poller.running || poller.callback == 0) return;
     if(poller.emission_pending) return;
@@ -476,6 +521,7 @@ Result<void> NfcService::poller_start(ApiInvocation& invocation) {
         poller->pending_result.reset();
         poller->cooldown_until_ms = 0;
         poller->extended = false;
+        poller->mfu_stage = 0;
     }
     invocation.set_result_u32(0);
     return Result<void>::success();
@@ -529,6 +575,16 @@ Result<void> NfcService::poller_get_data(ApiInvocation& invocation) {
     // Before the first activation the block reads as zeros, matching a
     // freshly allocated firmware data struct.
     auto poller = object_from<PollerObject>(*handles_, invocation);
+    if(poller && poller->protocol == 6) {
+        // The ultralight poller owns its MfUltralightData from alloc time in
+        // firmware; applications probe it even before the first activation.
+        if(!ensure_mfu_blocks(*poller, invocation.memory())) {
+            invocation.set_result_u32(0);
+            return Result<void>::success();
+        }
+        invocation.set_result_u32(poller->mfu_data_block.value);
+        return Result<void>::success();
+    }
     if(!poller || (poller->protocol != 0 && poller->protocol != 2)) {
         invocation.set_result_u32(0);
         return Result<void>::success();
@@ -727,6 +783,163 @@ Result<void> NfcService::bit_lib_num_to_bytes_le(ApiInvocation& invocation) {
     }
     invocation.set_result_u32(0);
     return Result<void>::success();
+}
+
+bool NfcService::ensure_mfu_blocks(PollerObject& poller, GuestMemory& memory) {
+    if(poller.mfu_data_block.value != 0) return true;
+    auto data = heap_->allocate(mfu_struct_size, 4);
+    auto base = heap_->allocate(mfu_base_data_size, 4);
+    auto event = heap_->allocate(mfu_event_block_size, 4);
+    if(!data || !base || !event) return false;
+    poller.mfu_data_block = data.value();
+    poller.mfu_base_block = base.value();
+    poller.mfu_event_block = event.value();
+    std::vector<std::byte> zeros(mfu_struct_size, std::byte{0});
+    const std::uint32_t base_ptr = poller.mfu_base_block.value;
+    zeros[0] = static_cast<std::byte>(base_ptr & 0xffu);
+    zeros[1] = static_cast<std::byte>((base_ptr >> 8u) & 0xffu);
+    zeros[2] = static_cast<std::byte>((base_ptr >> 16u) & 0xffu);
+    zeros[3] = static_cast<std::byte>((base_ptr >> 24u) & 0xffu);
+    auto written = memory.write(
+        poller.mfu_data_block, std::span<const std::byte>(zeros.data(), zeros.size()));
+    return static_cast<bool>(written);
+}
+
+void NfcService::maybe_emit_mfu_activation(
+    PollerObject& poller,
+    GuestMemory& memory,
+    std::uint32_t time_ms) {
+    if(!poller.running || poller.callback == 0) return;
+    if(poller.emission_pending) return;
+    if(time_ms < poller.cooldown_until_ms) return;
+    if(card_.uid.empty()) return;
+    // The chain advances strictly inside the completion path; a nonzero
+    // stage here means the terminal answer has not been consumed yet.
+    if(poller.mfu_stage != 0) return;
+    if(!ensure_mfu_blocks(poller, memory)) return;
+
+    // Idle state replication: the activation copies the card's iso14443-3a
+    // data into the data struct's base block, so applications reading uid
+    // straight out of the data object see the presented card.
+    std::vector<std::byte> base(14, std::byte{0});
+    for(std::size_t i = 0; i < card_.uid.size() && i < 10; ++i) {
+        base[i] = static_cast<std::byte>(card_.uid[i]);
+    }
+    base[iso3a_uid_len_offset] = static_cast<std::byte>(card_.uid.size());
+    base[iso3a_atqa_offset] = static_cast<std::byte>(card_.atqa & 0xffu);
+    base[iso3a_atqa_offset + 1] = static_cast<std::byte>((card_.atqa >> 8u) & 0xffu);
+    base[iso3a_sak_offset] = static_cast<std::byte>(card_.sak);
+    if(!memory.write(poller.mfu_base_block, std::span<const std::byte>(base.data(), base.size()))) return;
+
+    // RequestMode emission: the union is zeroed (poller_mode pre-fills to
+    // Read, which is zero) and the event struct points at it. The union is
+    // writable on purpose — the application answers by overwriting the mode
+    // byte, and the completion path reads the answer back.
+    std::vector<std::byte> event_block(mfu_event_block_size, std::byte{0});
+    const std::uint32_t union_ptr = poller.mfu_event_block.value + mfu_event_union_offset;
+    event_block[0] = static_cast<std::byte>(mfu_event_request_mode);
+    event_block[4] = static_cast<std::byte>(union_ptr & 0xffu);
+    event_block[5] = static_cast<std::byte>((union_ptr >> 8u) & 0xffu);
+    event_block[6] = static_cast<std::byte>((union_ptr >> 16u) & 0xffu);
+    event_block[7] = static_cast<std::byte>((union_ptr >> 24u) & 0xffu);
+    if(!memory.write(
+           poller.mfu_event_block,
+           std::span<const std::byte>(event_block.data(), event_block.size()))) {
+        return;
+    }
+
+    GuestWorkItem item;
+    item.function = GuestPtr{poller.callback};
+    if(poller.extended) {
+        item.args = {
+            poller.inner_handle,
+            poller.mfu_event_block.value,
+            poller.context,
+            0u,
+        };
+        item.arg_count = 3;
+    } else {
+        item.args = {
+            6u,  // NfcProtocolMfUltralight — general_event.protocol in firmware
+            poller.inner_handle,
+            poller.mfu_event_block.value,
+            poller.context,
+        };
+        item.arg_count = 4;
+    }
+    item.result = std::make_shared<CallbackResult>();
+    item.debug_name = "nfc mfu poller request-mode";
+    poller.pending_result = item.result;
+    poller.emission_pending = true;
+    poller.mfu_stage = 1;
+    if(work_queue_) work_queue_->push(std::move(item));
+    if(std::getenv("NARVAL_TRACE_NFC") != nullptr) {
+        std::fprintf(stderr, "[nfc] mfu poller request-mode emitted\n");
+    }
+}
+
+void NfcService::advance_mfu_chain(PollerObject& poller, GuestMemory& memory) {
+    if(poller.mfu_stage == 2) {
+        // Terminal answer consumed — back to idle; the cooldown set by the
+        // generic completion path spaces the next activation cycle, matching
+        // the firmware's continuous poll.
+        poller.mfu_stage = 0;
+        return;
+    }
+    if(poller.mfu_stage != 1) return;
+    if(poller.callback == 0) {
+        poller.mfu_stage = 0;
+        return;
+    }
+
+    // The application's RequestMode answer sits in the union's mode byte.
+    // All three modes share the read phase in firmware — write and dict
+    // attack continue past ReadSuccess into their own states, which are a
+    // documented gap; the read itself executes identically either way.
+    MfuCardRead read = host_read_ultralight();
+    write_mfu_data(memory, poller.mfu_data_block.value, read);
+
+    const bool failed = read.error != mfu_error_none;
+    std::vector<std::byte> event_block(mfu_event_block_size, std::byte{0});
+    event_block[0] = static_cast<std::byte>(failed ? mfu_event_read_failed : mfu_event_read_success);
+    const std::uint32_t union_ptr = poller.mfu_event_block.value + mfu_event_union_offset;
+    event_block[4] = static_cast<std::byte>(union_ptr & 0xffu);
+    event_block[5] = static_cast<std::byte>((union_ptr >> 8u) & 0xffu);
+    event_block[6] = static_cast<std::byte>((union_ptr >> 16u) & 0xffu);
+    event_block[7] = static_cast<std::byte>((union_ptr >> 24u) & 0xffu);
+    if(failed) {
+        // ReadFailed carries the error in the union — a single-byte enum at
+        // union offset zero under -fshort-enums.
+        event_block[mfu_event_union_offset] = static_cast<std::byte>(read.error & 0xffu);
+    }
+    if(!memory.write(
+           poller.mfu_event_block,
+           std::span<const std::byte>(event_block.data(), event_block.size()))) {
+        poller.mfu_stage = 0;
+        return;
+    }
+
+    GuestWorkItem item;
+    item.function = GuestPtr{poller.callback};
+    if(poller.extended) {
+        item.args = {poller.inner_handle, poller.mfu_event_block.value, poller.context, 0u};
+        item.arg_count = 3;
+    } else {
+        item.args = {6u, poller.inner_handle, poller.mfu_event_block.value, poller.context};
+        item.arg_count = 4;
+    }
+    item.result = std::make_shared<CallbackResult>();
+    item.debug_name = failed ? "nfc mfu poller read-failed" : "nfc mfu poller read-success";
+    poller.pending_result = item.result;
+    poller.emission_pending = true;
+    poller.mfu_stage = 2;
+    if(work_queue_) work_queue_->push(std::move(item));
+    if(std::getenv("NARVAL_TRACE_NFC") != nullptr) {
+        std::fprintf(
+            stderr, "[nfc] mfu poller read %s: type=%u pages=%u/%u\n",
+            failed ? "failed" : "success",
+            read.type, read.pages_read, read.pages_total);
+    }
 }
 
 } // namespace narval

@@ -193,12 +193,61 @@ Result<void> NfcService::iso3a_poller_halt(ApiInvocation& invocation) {
     return Result<void>::success();
 }
 
+// One frame exchange against whatever backing is truthful right now. The
+// live bridge takes precedence whenever the host can talk to the real card:
+// interactive commands (crypto1 auth, writes) are dynamic by nature and no
+// snapshot can answer them. Timeouts coming back from the bridge are the
+// card's own truth — there is deliberately no fallback to the detection-time
+// image, because answering a command the live card just refused would be
+// fabrication. Payload in, payload out — crc bookkeeping stays at the API
+// surface because it depends on which entry point the guest used.
+std::optional<std::vector<std::uint8_t>> NfcService::txrx_exchange(const std::vector<std::uint8_t>& frame) {
+    if(frame.empty() || !card_.present) return std::nullopt;
+    if(transceive_bridge_) {
+        std::vector<std::uint8_t> live = transceive_bridge_(frame);
+        if(live.empty()) return std::nullopt;
+        return live;
+    }
+    const std::uint8_t command = frame[0];
+    if(command == mfu_cmd_read && frame.size() >= 2 && !card_.memory.empty()) {
+        // Mifare Ultralight READ: 16 bytes covering pages N..N+3 with
+        // wrap-around at the memory end, exactly like real silicon.
+        std::vector<std::uint8_t> response;
+        const std::size_t page_count = card_.memory.size() / 4u;
+        const std::size_t start_page = frame[1] % page_count;
+        for(std::size_t i = 0; i < 16; ++i) {
+            const std::size_t page = (start_page + i / 4u) % page_count;
+            response.push_back(card_.memory[page * 4u + i % 4u]);
+        }
+        return response;
+    }
+    if(command == mfu_cmd_get_version && !card_.version.empty()) {
+        // GET_VERSION: replay the bytes the silicon itself answered at
+        // detection. Type inference from memory size would be guesswork —
+        // the capture is the truth by construction.
+        return card_.version;
+    }
+    if(command == mfu_cmd_read_signature && !card_.signature.empty()) {
+        return card_.signature;
+    }
+    // Everything else — HALT (whose correct answer is silence), WRITE,
+    // PWD_AUTH, counters — honestly times out the way cards without those
+    // features do. PWD_AUTH in particular cannot be reconstructed from the
+    // snapshot: the password bytes are masked in any read image, so an
+    // answered authentication would be invention, not emulation. Pollers
+    // degrade gracefully; the live bridge covers the truthful cases.
+    return std::nullopt;
+}
+
 Result<void> NfcService::iso3a_poller_txrx(ApiInvocation& invocation) {
-    // Card-emulation transceive: the firmware poller state machines live in
-    // guest code and drive everything through this one primitive, so
-    // answering truthfully here unlocks the whole ultralight-family read
-    // chain. Answers come from the card image the host bridge captured at
-    // detection time; without a card the honest answer is a timeout.
+    // Card-emulation transceive: firmware ultralight-family operations drive
+    // everything through this one primitive, so answering truthfully here
+    // unlocks the whole read chain. CRC does not go into the rx buffer at
+    // the standard-frame level — the radio validates it and reports validity
+    // through the error code, so guest protocol logic expects exactly the
+    // payload bytes and rejects longer frames as protocol errors. Raw entry
+    // points are the inverse: callers append crc to tx themselves and expect
+    // it on rx.
     auto tx_handle = invocation.arg32(1);
     auto rx_handle = invocation.arg32(2);
     if(!tx_handle || !rx_handle) {
@@ -211,90 +260,24 @@ Result<void> NfcService::iso3a_poller_txrx(ApiInvocation& invocation) {
         invocation.set_result_u32(iso3a_error_timeout);
         return Result<void>::success();
     }
-    if(!card_.present) {
-        if(trace_nfc) std::fprintf(stderr, "[nfc] txrx cmd=%02x -> timeout (no card)\n", tx->bytes[0]);
-        invocation.set_result_u32(iso3a_error_timeout);
-        return Result<void>::success();
-    }
-
     const std::uint8_t command = tx->bytes[0];
     const bool raw_entry = std::string(invocation.placement().name) != "iso14443_3a_poller_send_standard_frame";
 
-    // Live bridge takes precedence whenever the host can talk to the real
-    // card: interactive commands (crypto1 auth, writes) are dynamic by
-    // nature and no snapshot can answer them. Timeouts coming back from the
-    // bridge are the card's own truth — there is deliberately no fallback to
-    // the detection-time image, because answering a command the live card
-    // just refused would be fabrication.
-    if(transceive_bridge_) {
-        std::vector<std::uint8_t> wire = tx->bytes;
-        if(raw_entry && wire.size() > 2) {
-            // Raw callers append crc themselves; the host radio layer adds it
-            // again on transmit, so the trailing crc bytes must not go twice.
-            wire.resize(wire.size() - 2);
-        }
-        std::vector<std::uint8_t> live = transceive_bridge_(wire);
-        if(live.empty()) {
-            if(trace_nfc) {
-                std::fprintf(stderr, "[nfc] txrx cmd=%02x txlen=%zu -> timeout (live)\n", command, tx->bytes.size());
-            }
-            invocation.set_result_u32(iso3a_error_timeout);
-            return Result<void>::success();
-        }
-        if(raw_entry) {
-            const std::uint16_t crc = crc16_iso14443a(live.data(), live.size());
-            live.push_back(static_cast<std::uint8_t>(crc & 0xffu));
-            live.push_back(static_cast<std::uint8_t>((crc >> 8u) & 0xffu));
-        }
-        fill_rx_bit_buffer(*rx, live);
-        if(trace_nfc) {
-            std::fprintf(stderr, "[nfc] txrx cmd=%02x txlen=%zu -> rxlen=%zu (live)\n", command, tx->bytes.size(), rx->bytes.size());
-        }
-        invocation.set_result_u32(iso3a_error_none);
-        return Result<void>::success();
+    std::vector<std::uint8_t> wire = tx->bytes;
+    if(raw_entry && wire.size() > 2) {
+        // Raw callers append crc themselves; the host radio layer adds it
+        // again on transmit, so the trailing crc bytes must not go twice.
+        wire.resize(wire.size() - 2);
     }
-
-    std::vector<std::uint8_t> response;
-    bool answered = false;
-    if(command == 0x30u && tx->bytes.size() >= 2 && !card_.memory.empty()) {
-        // Mifare Ultralight READ: 16 bytes covering pages N..N+3 with
-        // wrap-around at the memory end, exactly like real silicon. CRC does
-        // NOT go into the buffer: at the standard-frame level the radio
-        // validates it and reports validity through the error code, so guest
-        // protocol logic expects exactly 16 payload bytes and rejects longer
-        // frames as protocol errors (mf_ultralight_poller_read_page).
-        const std::size_t page_count = card_.memory.size() / 4u;
-        const std::size_t start_page = tx->bytes[1] % page_count;
-        for(std::size_t i = 0; i < 16; ++i) {
-            const std::size_t page = (start_page + i / 4u) % page_count;
-            response.push_back(card_.memory[page * 4u + i % 4u]);
-        }
-        answered = true;
-    } else if(command == 0x60u && !card_.version.empty()) {
-        // GET_VERSION: replay the bytes the silicon itself answered at
-        // detection. Type inference from memory size would be guesswork —
-        // the capture is the truth by construction.
-        response = card_.version;
-        answered = true;
-    } else if(command == 0x3cu && !card_.signature.empty()) {
-        // READ_SIGNATURE: same replay logic, 32 bytes of per-chip ECC data.
-        response = card_.signature;
-        answered = true;
-    } else if(command == 0x50u) {
-        // HALT: the card correct answer is silence.
-        invocation.set_result_u32(iso3a_error_timeout);
-        return Result<void>::success();
-    }
-    // Unsupported commands (GET_VERSION, WRITE, auth, ...) honestly time out
-    // the way cards without those features do; pollers degrade gracefully.
-
-    if(!answered) {
+    auto answer = txrx_exchange(wire);
+    if(!answer) {
         if(trace_nfc) {
-            std::fprintf(stderr, "[nfc] txrx cmd=%02x txlen=%zu -> timeout (unanswered)\n", command, tx->bytes.size());
+            std::fprintf(stderr, "[nfc] txrx cmd=%02x txlen=%zu -> timeout\n", command, tx->bytes.size());
         }
         invocation.set_result_u32(iso3a_error_timeout);
         return Result<void>::success();
     }
+    std::vector<std::uint8_t> response = std::move(answer.value());
     if(raw_entry) {
         const std::uint16_t crc = crc16_iso14443a(response.data(), response.size());
         response.push_back(static_cast<std::uint8_t>(crc & 0xffu));
@@ -303,10 +286,74 @@ Result<void> NfcService::iso3a_poller_txrx(ApiInvocation& invocation) {
     fill_rx_bit_buffer(*rx, response);
     if(trace_nfc) {
         std::fprintf(
-            stderr, "[nfc] txrx cmd=%02x txlen=%zu -> rxlen=%zu (%s)\n",
-            command, tx->bytes.size(), rx->bytes.size(), raw_entry ? "raw+crc" : "standard");
+            stderr, "[nfc] txrx cmd=%02x txlen=%zu -> rxlen=%zu (%s%s)\n",
+            command, tx->bytes.size(), rx->bytes.size(),
+            raw_entry ? "raw+crc" : "standard",
+            transceive_bridge_ ? " live" : "");
     }
     invocation.set_result_u32(iso3a_error_none);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso3a_poller_sync_read(ApiInvocation& invocation) {
+    // Firmware: a blocking activation composition — the observable contract
+    // is the caller's struct filled with the activation data plus the error
+    // code. Identical in effect to iso3a_poller_activate with the data
+    // pointer in a different argument slot (r1 here, r0 there).
+    const std::uint32_t data_out = invocation.arg32(1).has_value() ? invocation.arg32(1).value() : 0;
+    if(!card_.present || card_.uid.empty() || data_out == 0) {
+        invocation.set_result_u32(iso3a_error_not_present);
+        return Result<void>::success();
+    }
+    std::vector<std::byte> block(iso3a_struct_size, std::byte{0});
+    for(std::size_t i = 0; i < card_.uid.size() && i < 10; ++i) {
+        block[i] = static_cast<std::byte>(card_.uid[i]);
+    }
+    block[iso3a_uid_len_offset] = static_cast<std::byte>(card_.uid.size());
+    block[iso3a_atqa_offset] = static_cast<std::byte>(card_.atqa & 0xff);
+    block[iso3a_atqa_offset + 1] = static_cast<std::byte>((card_.atqa >> 8) & 0xff);
+    block[iso3a_sak_offset] = static_cast<std::byte>(card_.sak);
+    auto written = invocation.memory().write(
+        GuestPtr{data_out}, std::span<const std::byte>(block.data(), 14));
+    if(!written) return Result<void>::failure(written.error());
+    invocation.set_result_u32(iso3a_error_none);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::iso3a_reset(ApiInvocation& invocation) {
+    const std::uint32_t data = invocation.arg32(0).has_value() ? invocation.arg32(0).value() : 0;
+    if(data != 0) {
+        std::vector<std::byte> zeros(iso3a_struct_size, std::byte{0});
+        (void)invocation.memory().write(
+            GuestPtr{data}, std::span<const std::byte>(zeros.data(), zeros.size()));
+    }
+    invocation.set_result_u32(0);
+    return Result<void>::success();
+}
+
+Result<void> NfcService::poller_trx(ApiInvocation& invocation) {
+    // Raw type-A transceive through the poller surface: payload in, payload
+    // out through the same backing as every other frame exchange. NfcError
+    // values: None=0 — timeout answers as nonzero the way the firmware
+    // reports failed radio transactions.
+    auto tx_handle = invocation.arg32(1);
+    auto rx_handle = invocation.arg32(2);
+    if(!tx_handle || !rx_handle) {
+        return Result<void>::failure(Error::make(ErrorCode::InvalidArgument, "poller_trx args"));
+    }
+    auto tx = handles_->get<FuriService::BitBufferObject>(tx_handle.value());
+    auto rx = handles_->get<FuriService::BitBufferObject>(rx_handle.value());
+    if(!tx || !rx || tx->bytes.empty()) {
+        invocation.set_result_u32(1);
+        return Result<void>::success();
+    }
+    auto answer = txrx_exchange(tx->bytes);
+    if(!answer) {
+        invocation.set_result_u32(1);
+        return Result<void>::success();
+    }
+    fill_rx_bit_buffer(*rx, std::move(answer.value()));
+    invocation.set_result_u32(0);
     return Result<void>::success();
 }
 

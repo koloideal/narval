@@ -197,6 +197,77 @@ T=CL cards get an IsoDep session *instead of* raw NfcA. In practice the
 exclusion is clean because ultralight/classic cards never carry IsoDep;
 true hybrids of the mifare-plus class are the documented casualty.
 
+### The ultralight poller chain — the state machine moves host-side
+
+Everything described so far involved the application driving transaction
+primitives itself. The dominant pattern in real applications is different —
+fifty NFC applications in the corpus import the generic poller surface and
+expect firmware to run the protocol state machine for them: allocate
+`nfc_poller_alloc(nfc, NfcProtocolMfUltralight)`, start it with a callback,
+and receive *already-read cards*. In firmware that state machine lives in
+`lib/nfc`, linked into firmware rather than into the application — which
+makes it host-side territory in narval, and it is now implemented as one.
+
+The chain replicates `mf_ultralight_poller.c` state by state. Activation
+begins exactly like firmware's idle state: the card's iso14443-3a data is
+copied into the poller-owned `MfUltralightData` base block, and the
+application receives `RequestMode` — an event whose data union is
+deliberately *writable* guest memory, because the application answers by
+overwriting the mode byte and the machine reads the answer back. Since all
+three modes share the read phase, the read executes synchronously when the
+callback answer arrives: GET_VERSION, type inference through the firmware
+table, signature when the feature set advertises it, then the page loop —
+stride-4 reads exploiting the full 16-byte answer, observably identical to
+firmware's one-page-at-a-time loop because reads are idempotent, at a
+quarter of the live-bridge round trips. Then `ReadSuccess` (or `ReadFailed`
+when not even the first page answered) is emitted with the filled data
+object, the application consumes it, and the machine falls back to idle for
+the next poll cycle — continuous scanning, exactly like firmware.
+
+The `MfUltralightData` struct in guest memory follows the firmware layout
+computed from C rules rather than guessed: 2112 bytes, with the byte-packed
+version at offset 5 and signature at 13, the counter unions re-aligning to
+4 at offset 48, pages at 63, and the u16 read/total counters at 2104 after
+the odd-sized page array. `-fshort-enums` makes every enum a single byte —
+the type field at offset 4, the event type in the event struct, the mode in
+the union. The allocation size question looks trivial and is not: an
+earlier power-of-two guess of 2048 would have silently truncated the tail
+pages of every NTAG216 image, because applications write into the struct's
+deepest offsets during normal operation.
+
+The sync api — `mf_ultralight_poller_sync_read_card` and family — is in
+firmware a blocking composition over this same machinery driven by thread
+flags. Blocking is a timing detail; the contract is the filled data object
+plus the error code. So the sync layer executes the identical host read
+synchronously inside the api call, ami_tool being the first application to
+walk this path end-to-end: alloc, sync read, uid consumed, free. The
+poller-level command operations (`mf_ultralight_poller_read_page` and
+family) are single frame exchanges against the same backing, for
+applications that drive transactions inside their own callbacks.
+
+Two deliberate honesty boundaries live inside the read engine. First,
+PWD_AUTH cannot be answered by the snapshot emulator: password bytes are
+masked in any image read off real silicon, so an answered authentication
+would be invention rather than emulation. The consequence is a faithful
+reproduction of firmware's locked-card shape — for password-capable types
+without successful auth, `pages_read` stops two pages short of
+`pages_total`, hiding the pwd/pack pages exactly as firmware hides them.
+With the live bridge, factory cards answer the default password for real
+and the full count survives. Second, writes are dynamic state mutations
+the snapshot cannot honor — they answer timeout unless the live bridge
+carries them, and ultralight ACK being a 4-bit nibble makes the frame
+semantics genuinely different from reads.
+
+What the chain deliberately does not implement yet: the write and
+dict-attack continuations past `ReadSuccess` (the read phase is common to
+all modes, so reading applications are unblocked, writing ones wait for
+their events), the ultralight-C/NTAG203 detection chain when GET_VERSION
+fails (the zero type is the honest answer for plain Ultralight, and the
+ntag family all answers GET_VERSION), and counters/tearing flags in the
+snapshot backing (counter state is not memory; the frames honestly time
+out, which firmware treats as best-effort failure anyway — the live bridge
+answers them truthfully).
+
 ### Mifare Classic data objects
 
 Where Classic data is concerned, the object is not an opaque container
@@ -214,10 +285,14 @@ through the live bridge, not through fabrication.
 
 ### What remains open
 
-Scanner reporting deliberately under-reports: only the rf layer appears,
-even when the Android techList knows more — because reporting a protocol
-whose poller chain is not backed would send applications down a path that
-truthfully cannot work. The report widens only together with the backing.
+Scanner reporting remains SAK-driven rather than techList-driven: sak zero
+earns the ultralight protocol entry, the classic SAKs earn classic, bit
+0x20 earns iso14443-4a. The report widens only together with the backing —
+the ultralight entry exists because the poller chain above is real, and
+the classic standalone poller stays unreported for the same reason in
+reverse: its interactive auth chain has no host state machine yet, so
+reporting it would send applications down a path that truthfully cannot
+complete.
 Card emulation mode is unreachable on stock Android and not planned.
 `nfc_device_get_data` returns null; device-data objects are not full
 containers. The device-data layer that does exist — `.nfc` parse and

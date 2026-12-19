@@ -4,6 +4,7 @@
 #include <memory>
 #include <functional>
 #include <vector>
+#include <optional>
 #include <narval/api/api_dispatcher.h>
 #include <narval/domain/error.h>
 #include <narval/memory/guest_heap.h>
@@ -128,6 +129,17 @@ private:
         bool emission_pending = false;
         std::uint32_t cooldown_until_ms = 0;
         std::shared_ptr<CallbackResult> pending_result;
+        // MfUltralight chain (protocol 6): the poller owns a full
+        // MfUltralightData struct plus its iso14443-3a base-data block and a
+        // stable event block (event struct at +0, data union at +8), because
+        // the firmware poller allocates all of them at alloc time and events
+        // carry interior pointers. mfu_stage drives the host-side read state
+        // machine across pump cycles: 0 idle, 1 RequestMode emitted and
+        // awaiting the application's answer, 2 terminal read event emitted.
+        GuestPtr mfu_data_block{0};
+        GuestPtr mfu_base_block{0};
+        GuestPtr mfu_event_block{0};
+        std::uint32_t mfu_stage = 0;
     };
     struct DeviceObject {
         std::uint32_t protocol = 0xffffffffu;
@@ -239,6 +251,9 @@ private:
     Result<void> iso3a_poller_txrx(ApiInvocation& invocation);
     Result<void> iso3a_poller_check_presence(ApiInvocation& invocation);
     Result<void> iso3a_poller_halt(ApiInvocation& invocation);
+    Result<void> iso3a_poller_sync_read(ApiInvocation& invocation);
+    Result<void> iso3a_reset(ApiInvocation& invocation);
+    Result<void> poller_trx(ApiInvocation& invocation);
     Result<void> iso4x_send_block_error(ApiInvocation& invocation);
     // iso14443-4a live slice: activation materializes the 4a data chain
     // (3a struct + 4a struct + ats) and send_block bridges to IsoDep.
@@ -252,6 +267,37 @@ private:
     Result<void> mfu_get_pages_total(ApiInvocation& invocation);
     Result<void> mfu_get_config_page_num(ApiInvocation& invocation);
     Result<void> mfu_get_type_by_version(ApiInvocation& invocation);
+    // mf_ultralight poller-level command operations: one frame exchange each
+    // against the txrx backing, result payload written to the caller's
+    // struct. Applications drive these inside their own poller callbacks,
+    // exactly like the firmware's sync layer does internally.
+    Result<void> mfu_poller_read_page(ApiInvocation& invocation);
+    Result<void> mfu_poller_write_page(ApiInvocation& invocation);
+    Result<void> mfu_poller_read_version(ApiInvocation& invocation);
+    Result<void> mfu_poller_read_signature(ApiInvocation& invocation);
+    Result<void> mfu_poller_read_counter(ApiInvocation& invocation);
+    Result<void> mfu_poller_read_tearing_flag(ApiInvocation& invocation);
+    // mf_ultralight sync api: in firmware a blocking composition over the
+    // poller machinery; here the same read executed synchronously host-side.
+    // Observable contract identical: data object filled, error code returned.
+    Result<void> mfu_sync_read_card(ApiInvocation& invocation);
+    Result<void> mfu_sync_read_page(ApiInvocation& invocation);
+    Result<void> mfu_sync_read_version(ApiInvocation& invocation);
+    Result<void> mfu_sync_read_signature(ApiInvocation& invocation);
+    Result<void> mfu_sync_read_counter(ApiInvocation& invocation);
+    Result<void> mfu_sync_read_tearing_flag(ApiInvocation& invocation);
+    Result<void> mfu_sync_write_page(ApiInvocation& invocation);
+    // mf_ultralight pure-data helpers over the materialized struct.
+    Result<void> mfu_copy(ApiInvocation& invocation);
+    Result<void> mfu_reset(ApiInvocation& invocation);
+    Result<void> mfu_get_base_data(ApiInvocation& invocation);
+    Result<void> mfu_get_uid(ApiInvocation& invocation);
+    Result<void> mfu_set_uid(ApiInvocation& invocation);
+    Result<void> mfu_is_all_data_read(ApiInvocation& invocation);
+    Result<void> mfu_get_feature_support_set(ApiInvocation& invocation);
+    Result<void> mfu_support_feature(ApiInvocation& invocation);
+    Result<void> mfu_get_config_page(ApiInvocation& invocation);
+    Result<void> mfu_detect_protocol(ApiInvocation& invocation);
     Result<void> iso4a_send_block(ApiInvocation& invocation);
     Result<void> iso4a_get_uid(ApiInvocation& invocation);
     Result<void> iso4a_set_uid(ApiInvocation& invocation);
@@ -297,6 +343,61 @@ private:
         GuestMemory& memory,
         std::uint32_t time_ms);
     bool write_activation_data(PollerObject& poller, GuestMemory& memory);
+
+    // One ultralight-family frame exchange against whatever backing is
+    // truthful right now: the live bridge when a real card session is open,
+    // otherwise the detection-time snapshot emulator. nullopt is the honest
+    // timeout — no card, unanswered command, tag loss. Shared by the iso3a
+    // txrx API surface and the host-side ultralight read engine.
+    std::optional<std::vector<std::uint8_t>> txrx_exchange(const std::vector<std::uint8_t>& frame);
+
+    // Host-side replication of the firmware ultralight read path
+    // (mf_ultralight_poller read mode): version, type inference, signature,
+    // sequential page reads, best-effort counters/tearing flags, and the
+    // default-password attempt shape — all through txrx_exchange, so the
+    // snapshot and the live bridge produce identical structure.
+    struct MfuCardRead {
+        std::uint32_t error = 0;  // MfUltralightError
+        std::uint32_t type = 0;
+        std::uint32_t feature_set = 0;
+        std::uint8_t version[8] = {};
+        bool version_valid = false;
+        std::uint8_t signature[32] = {};
+        bool signature_valid = false;
+        std::vector<std::uint8_t> pages;  // flat, 4 bytes per page, pages_total entries
+        std::uint16_t pages_read = 0;
+        std::uint16_t pages_total = 0;
+    };
+    MfuCardRead host_read_ultralight();
+    // Allocates and wires the ultralight chain blocks of a protocol-6
+    // poller on first use: the 2112-byte data struct with its base pointer
+    // at @0, the 64-byte iso3a base block, the 32-byte event block. Shared
+    // by activation and nfc_poller_get_data.
+    bool ensure_mfu_blocks(PollerObject& poller, GuestMemory& memory);
+    // Protocol-6 activation: emits the RequestMode event with the union
+    // pre-filled to Read, exactly like the firmware idle/request-mode
+    // states. The read itself runs when the application's answer arrives.
+    void maybe_emit_mfu_activation(
+        PollerObject& poller,
+        GuestMemory& memory,
+        std::uint32_t time_ms);
+    // Runs when a protocol-6 callback answer arrives: after RequestMode the
+    // host read executes synchronously and the terminal ReadSuccess/
+    // ReadFailed event is emitted; after the terminal event the chain
+    // returns to idle so the next poll cycle re-activates, exactly like the
+    // firmware state machine falling back to its idle state.
+    void advance_mfu_chain(PollerObject& poller, GuestMemory& memory);
+    // Writes a read result into an MfUltralightData struct in guest memory,
+    // preserving the struct's own base-data pointer and filling that base
+    // block with the card's uid/atqa/sak. Shared by the async poller chain
+    // (poller-owned block) and the sync api (caller-provided object).
+    bool write_mfu_data(GuestMemory& memory, std::uint32_t data_ptr, const MfuCardRead& read);
+    // Single command primitives shared by the poller-level and sync-level
+    // read operations: execute one txrx and copy the payload into guest
+    // memory. Return the MfUltralightError the firmware primitive would.
+    std::uint32_t mfu_host_read_pages(std::uint32_t start_page, std::uint8_t* out16);
+    std::uint32_t mfu_host_version(std::uint8_t* out8);
+    std::uint32_t mfu_host_signature(std::uint8_t* out32);
 
     HandleTable* handles_;
     GuestHeap* heap_;

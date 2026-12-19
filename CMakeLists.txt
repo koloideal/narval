@@ -153,6 +153,7 @@ if(BUILD_TESTING)
         tests/test_nfc_mfclassic.cpp
         tests/test_nfc_iso4a.cpp
         tests/test_nfc_crypto1.cpp
+        tests/test_nfc_ultralight.cpp
         tests/test_bt_serial.cpp
         tests/test_guest_printf.cpp
         tests/test_gui_widgets.cpp

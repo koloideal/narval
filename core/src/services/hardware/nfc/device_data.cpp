@@ -247,23 +247,26 @@ Result<void> NfcService::device_save_impl(ApiInvocation& invocation) {
 }
 
 Result<void> NfcService::protocol_data_alloc(ApiInvocation& invocation) {
-    // MfUltralight/MfClassic/etc are firmware-internal structs: member0 is the
-    // iso14443-3a base-data pointer and apps reach in directly (esubghz_chat
-    // reads it to zero session buffers). Hand out real guest memory: a fat
-    // zeroed container whose first word points at a base-data block.
-    auto container = heap_->allocate(2048, 4);
+    // MfUltralightData is a firmware struct with a defined size: 2112 bytes
+    // per the layout math in nfc_internal.h — a power-of-two undersize here
+    // once meant apps writing the tail pages of large ntag images reached
+    // past the allocation. member0 is the iso14443-3a base-data pointer and
+    // apps reach in directly, so the container is real zeroed guest memory
+    // whose first word points at a base-data block.
+    auto container = heap_->allocate(mfu_struct_size, 4);
     auto base = heap_->allocate(64, 4);
     if(!container || !base) {
         invocation.set_result_u32(0);
         return Result<void>::success();
     }
     const std::uint32_t base_ptr = base.value().value;
-    std::vector<std::byte> head{
-        static_cast<std::byte>(base_ptr & 0xffu),
-        static_cast<std::byte>((base_ptr >> 8u) & 0xffu),
-        static_cast<std::byte>((base_ptr >> 16u) & 0xffu),
-        static_cast<std::byte>((base_ptr >> 24u) & 0xffu)};
-    (void)invocation.memory().write(container.value(), head);
+    std::vector<std::byte> image(mfu_struct_size, std::byte{0});
+    image[0] = static_cast<std::byte>(base_ptr & 0xffu);
+    image[1] = static_cast<std::byte>((base_ptr >> 8u) & 0xffu);
+    image[2] = static_cast<std::byte>((base_ptr >> 16u) & 0xffu);
+    image[3] = static_cast<std::byte>((base_ptr >> 24u) & 0xffu);
+    (void)invocation.memory().write(
+        container.value(), std::span<const std::byte>(image.data(), image.size()));
     invocation.set_result_u32(container.value().value);
     return Result<void>::success();
 }

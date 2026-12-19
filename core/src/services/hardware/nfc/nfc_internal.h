@@ -50,6 +50,93 @@ constexpr std::int32_t nfc_protocol_parents[14] = {
 constexpr std::uint16_t mfu_total_pages[] = {16, 42, 48, 20, 41, 45, 135, 231, 231, 485, 236, 492};
 constexpr std::uint16_t mfu_config_pages[] = {0, 0, 0, 16, 37, 41, 131, 227, 0, 0, 227, 227};
 
+// Feature support bitmask per type, machine-extracted from the same firmware
+// table — MfUltralightFeatureSupport bits: ReadVersion=1 ReadSignature=2
+// ReadCounter=4 CheckTearingFlag=8 PasswordAuth=256 SingleCounter=2048.
+
+constexpr std::uint32_t mfu_feature_sets[] = {
+    0x00080, 0x02080, 0x08080, 0x003bf, 0x043bf, 0x05997,
+    0x05997, 0x05997, 0x04411, 0x04411, 0x04553, 0x04553,
+};
+
+// MfUltralightData firmware layout in guest memory, computed per C layout
+// rules from lib/nfc/protocols/mf_ultralight/mf_ultralight.h with the
+// firmware's -fshort-enums (MfUltralightType = 1 byte): the byte-packed
+// version/signature section needs no alignment padding, the counter union
+// (u32 member) re-aligns to 4 at offset 48, and the trailing u16/u32 fields
+// re-align after the byte-packed page array. sizeof = 2112, not the 2048
+// a power-of-two guess would hand out — apps writing the last pages of an
+// NTAG216 image reach the very end of the struct.
+
+constexpr std::uint32_t mfu_iso3a_ptr_offset = 0;
+constexpr std::uint32_t mfu_type_offset = 4;
+constexpr std::uint32_t mfu_version_offset = 5;
+constexpr std::uint32_t mfu_signature_offset = 13;
+constexpr std::uint32_t mfu_counter_offset = 48;
+constexpr std::uint32_t mfu_tearing_offset = 60;
+constexpr std::uint32_t mfu_pages_offset = 63;
+constexpr std::uint32_t mfu_pages_read_offset = 2104;
+constexpr std::uint32_t mfu_pages_total_offset = 2106;
+constexpr std::uint32_t mfu_struct_size = 2112;
+constexpr std::uint32_t mfu_base_data_size = 64;
+constexpr std::uint32_t mfu_max_pages = 510;
+
+// MfUltralightError values (mf_ultralight.h).
+
+constexpr std::uint32_t mfu_error_none = 0;
+constexpr std::uint32_t mfu_error_not_present = 1;
+constexpr std::uint32_t mfu_error_protocol = 2;
+constexpr std::uint32_t mfu_error_timeout = 4;
+
+// MfUltralightPollerEventType values (mf_ultralight_poller.h) — the two the
+// read-path state machine emits. The event struct in guest memory: type as
+// one byte @0 (-fshort-enums), data union pointer @4, sizeof 8. The union is
+// 24 bytes (the auth context is the largest member); poller_mode and error
+// are both single-byte enums at union offset 0.
+
+constexpr std::uint32_t mfu_event_request_mode = 0;
+constexpr std::uint32_t mfu_event_read_success = 4;
+constexpr std::uint32_t mfu_event_read_failed = 5;
+constexpr std::uint32_t mfu_event_block_size = 32;
+constexpr std::uint32_t mfu_event_union_offset = 8;
+
+// Ultralight command opcodes the txrx emulator/host engine speak.
+
+constexpr std::uint8_t mfu_cmd_read = 0x30;
+constexpr std::uint8_t mfu_cmd_get_version = 0x60;
+constexpr std::uint8_t mfu_cmd_read_signature = 0x3c;
+constexpr std::uint8_t mfu_cmd_read_counter = 0x39;
+constexpr std::uint8_t mfu_cmd_check_tearing = 0x3e;
+constexpr std::uint8_t mfu_cmd_pwd_auth = 0x1b;
+constexpr std::uint8_t mfu_cmd_halt = 0x50;
+
+// Type inference shared by the mf_ultralight_get_type_by_version API handler
+// and the host read engine — exactly the firmware mf_ultralight.c branch
+// structure: storage_size keys most branches, ntag-i2c keys off
+// subtype/major/minor first.
+
+inline std::uint32_t mfu_infer_type(
+    std::uint8_t prod_subtype,
+    std::uint8_t prod_ver_major,
+    std::uint8_t prod_ver_minor,
+    std::uint8_t storage_size) {
+    if(storage_size == 0x0b || storage_size == 0x00) return 3;  // UL11
+    if(storage_size == 0x0e) return 4;  // UL21
+    if(storage_size == 0x0f) return 5;  // NTAG213
+    if(storage_size == 0x11) return 6;  // NTAG215
+    if(prod_subtype == 5 && prod_ver_major == 2) {
+        if(prod_ver_minor == 1) {
+            if(storage_size == 0x13) return 8;   // NTAGI2C1K
+            if(storage_size == 0x15) return 9;   // NTAGI2C2K
+        } else if(prod_ver_minor == 2) {
+            if(storage_size == 0x13) return 10;  // NTAGI2CPlus1K
+            if(storage_size == 0x15) return 11;  // NTAGI2CPlus2K
+        }
+    }
+    if(storage_size == 0x13) return 7;  // NTAG216
+    return 0;  // Origin
+}
+
 // Protocol enum order matches nfc_protocol.h exactly; names match the
 // protocol_name strings files are serialized with.
 
