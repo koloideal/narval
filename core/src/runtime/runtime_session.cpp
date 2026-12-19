@@ -1,4 +1,5 @@
 #include <narval/runtime/runtime_session.h>
+#include <unordered_set>
 #include <chrono>
 
 #include <algorithm>
@@ -160,9 +161,94 @@ RuntimeSession::RuntimeSession(
             empty_args_storage_ = allocated.value().value;
         }
     }
+
+    // In-hook fast dispatch: for allowlisted never-blocking pure-host apis the
+    // handler runs inside the unicorn hook and execution resumes at lr with
+    // no emu_stop/capture/restore cycle at all — the cycle whose fixed cost
+    // dominated io-heavy workloads (mode7_demo: one dispatch per ~35 guest
+    // instructions). Handlers not on the list, and any call that blocks, fall
+    // back to the classic stop path unchanged. The list is deliberately
+    // conservative: eligibility requires integer-only arguments (aapcs r0-r3
+    // plus stack — fp argument registers are not captured in the fast path),
+    // no blocking, no synchronous guest re-invocation, and no writes to
+    // registers other than the r0/r1 result pair.
+    static const std::unordered_set<std::string> fast_eligible = {
+        "storage_file_read", "storage_file_write", "storage_file_seek",
+        "storage_file_tell", "storage_file_size", "storage_file_eof",
+        "storage_file_is_open",
+        "malloc", "free", "calloc", "realloc",
+        "memcpy", "memmove", "memset", "memcmp", "strlen", "strcmp",
+        "strncmp", "strncpy", "strcpy",
+        // Canvas drawing dominates classic dispatch counts in every
+        // framebuffer-heavy game measured (tetris: canvas_draw_dot 445k and
+        // canvas_set_color 223k of 856k classic dispatches in 4s). Pure host
+        // framebuffer state mutation, integer/pointer arguments only.
+        "canvas_set_color", "canvas_draw_dot", "canvas_draw_rframe",
+        "canvas_draw_line", "canvas_draw_box", "canvas_draw_frame",
+        "canvas_draw_str", "canvas_draw_str_aligned", "canvas_draw_circle",
+        "canvas_draw_disc", "canvas_draw_triangle", "canvas_draw_icon",
+        "canvas_draw_xbm", "canvas_clear", "canvas_set_font",
+        "canvas_width", "canvas_height", "canvas_set_bitmap_mode",
+        // Blocking-capable but safe by construction: the synchronous-success
+        // path completes in-hook; contention/empty-queue arms a wait and the
+        // fallback path handles it exactly like the classic flow.
+        "furi_mutex_acquire", "furi_mutex_release",
+        "furi_message_queue_get", "furi_message_queue_put",
+        // Frame-commit notification — host-side dirty marking.
+        "view_port_update",
+    };
+    cpu.set_fast_thunk_handler([this](const ThunkFastRegs& regs) -> FastThunkResult {
+        FastThunkResult result;
+        const std::string* name = dispatcher_->peek_placement_name(
+            image_.api_import_plan, GuestPtr{regs.thunk_pc});
+        if(name == nullptr || fast_eligible.find(*name) == fast_eligible.end()) {
+            return result;
+        }
+        fast_context_ = CpuContext{};
+        fast_context_.r[0] = regs.r[0];
+        fast_context_.r[1] = regs.r[1];
+        fast_context_.r[2] = regs.r[2];
+        fast_context_.r[3] = regs.r[3];
+        fast_context_.sp = regs.sp;
+        fast_context_.lr = regs.lr;
+        fast_context_.pc = regs.thunk_pc;
+        if(trace_api_enabled()) {
+            fprintf(stderr, "[api-fast] %s r0=%08x r1=%08x r2=%08x r3=%08x lr=%08x sp=%08x\n",
+                name->c_str(), regs.r[0], regs.r[1], regs.r[2], regs.r[3], regs.lr, regs.sp);
+        }
+        auto dispatched = dispatcher_->dispatch(
+            image_.api_import_plan,
+            GuestPtr{regs.thunk_pc},
+            fast_context_,
+            *memory_);
+        if(!dispatched) return result;
+        if(dispatched.value().placement_name != nullptr) {
+            trail_record(*dispatched.value().placement_name, fast_context_);
+        }
+        if(dispatched.value().block_requested) {
+            // The handler ran and armed its wait — the classic path must not
+            // dispatch it again. Execution stops as usual; execute_context
+            // consumes the slot.
+            pending_fast_outcome_ = std::move(dispatched.value());
+            return result;
+        }
+        if(trace_api_enabled() && std::getenv("NARVAL_TRACE_RESULTS") != nullptr) {
+            fprintf(stderr, "  -> r0=%08x\n", fast_context_.r[0]);
+        }
+        result.handled = true;
+        result.r0 = fast_context_.r[0];
+        if(fast_context_.r[1] != regs.r[1]) {
+            result.has_r1 = true;
+            result.r1 = fast_context_.r[1];
+        }
+        return result;
+    });
 }
 
 RuntimeSession::~RuntimeSession() {
+    // The engine can outlive the session — never leave it holding a handler
+    // closure that captures this.
+    if(cpu_ != nullptr) cpu_->set_fast_thunk_handler(nullptr);
     if(memory_ == nullptr) return;
     (void)memory_->unmap(memory_options_.callback_stack_base, memory_options_.callback_stack_size);
     (void)memory_->unmap(stack_base_, stack_size_);
@@ -327,11 +413,20 @@ Result<RuntimeSliceResult> RuntimeSession::execute_context(CpuContext& context, 
             perf_regops_ms += iter_reg_ms;
         }
         const auto disp_t0 = perf_trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        auto dispatched = dispatcher_->dispatch(
-            image_.api_import_plan,
-            GuestPtr{run.value().pc},
-            context,
-            *memory_);
+        Result<ApiDispatchOutcome> dispatched = Result<ApiDispatchOutcome>::failure(
+            Error::make(ErrorCode::Unimplemented, "dispatch result unset"));
+        if(pending_fast_outcome_) {
+            // Fast-path handler already ran this call inside the hook and it
+            // blocked — the slot IS the dispatch outcome.
+            dispatched = Result<ApiDispatchOutcome>::success(std::move(*pending_fast_outcome_));
+            pending_fast_outcome_.reset();
+        } else {
+            dispatched = dispatcher_->dispatch(
+                image_.api_import_plan,
+                GuestPtr{run.value().pc},
+                context,
+                *memory_);
+        }
         if(!dispatched) return Result<RuntimeSliceResult>::failure(dispatched.error());
         // The dispatch resolved the placement through its cache — recording
         // the trail from the outcome is what keeps this loop free of the

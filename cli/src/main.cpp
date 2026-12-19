@@ -475,12 +475,11 @@ int command_bench(const std::string& path, double seconds) {
             return 4;
         }
 
-        // Rotating input identical to the interactive scanner — renderer
-        // benchmarks must measure the input-instrumented reality, not a
-        // keyless ideal case.
-        struct BenchInput { int at; std::uint32_t key; };
-        const std::uint32_t keys[] = {0, 1, 2, 3, 4}; // exercised through inject below
-        (void)keys;
+        // Input-instrumented reality: NARVAL_INPUT_SCRIPT applies with pump
+        // indices standing in for scanner slices — menu-bound renderers only
+        // reach their hot paths after navigation, so a keyless bench measures
+        // the wrong workload.
+        const auto input_script = parse_input_script(std::getenv("NARVAL_INPUT_SCRIPT"));
 
         const auto start = std::chrono::steady_clock::now();
         std::uint64_t total_instructions = 0;
@@ -490,6 +489,11 @@ int command_bench(const std::string& path, double seconds) {
         while(true) {
             const auto now = std::chrono::steady_clock::now();
             if(std::chrono::duration<double>(now - start).count() >= seconds) break;
+            for(const auto& event : input_script) {
+                if(static_cast<std::uint64_t>(event.slice) == pumps) {
+                    (void)host->inject_input(event.key, event.type);
+                }
+            }
             auto run = host->pump_once(20000);
             if(!run) {
                 std::cerr << "runtime error: " << run.error().message << '\n';

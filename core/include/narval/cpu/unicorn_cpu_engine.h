@@ -21,6 +21,7 @@ public:
     Result<void> restore(const CpuContext& context, const CpuContext* baseline = nullptr) override;
     Result<CpuContext> capture() const override;
     Result<RunOutcome> run_slice(RunBudget budget) override;
+    void set_fast_thunk_handler(FastThunkHandler handler) override;
     Result<void> set_api_thunk_region(GuestPtr base, std::size_t size) override;
     Result<void> map_mmio(GuestPtr base, std::size_t size, MmioDevice& device) override;
 

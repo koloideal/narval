@@ -130,6 +130,18 @@ private:
     std::uint32_t blocked_result_ = 0;
     std::string failure_diagnostic_;
 
+    // In-hook fast dispatch state. pending_fast_outcome_ holds the outcome
+    // of a dispatch whose handler already ran inside the hook but which
+    // blocked — execution then stops exactly as the classic path expects,
+    // and execute_context consumes the slot instead of dispatching a second
+    // time. Race-free by construction: the hook stops emulation immediately
+    // after filling the slot, so no other dispatch can interleave.
+    // fast_context_ is the scratch register file the hook-side handler
+    // builds invocations on — separate from context_ because the hook fires
+    // mid-slice while the outer loop's own context bookkeeping is live.
+    std::optional<ApiDispatchOutcome> pending_fast_outcome_;
+    CpuContext fast_context_{};
+
     // Crash trail: bounded ring of recent context entries and api dispatches,
     // dumped into the fault diagnostic. Always on — the cost is a handful of
     // deque pushes per api call — because device-only faults are otherwise

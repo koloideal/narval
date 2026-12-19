@@ -164,3 +164,118 @@ TEST(UnicornCpuEngineTest, StopsBeforeExecutingApiThunk) {
 } // namespace
 
 #endif
+
+// In-hook fast dispatch, engine level: the handler runs inside the code hook,
+// r0/lr write-back redirects execution past the thunk body, and the fallback
+// path (handled=false) preserves the classic emu_stop contract. These tests
+// pin the wiring the session's fast path depends on — the redirect semantics
+// themselves are pinned by test_hook_pc_redirect_probe.cpp.
+TEST(UnicornCpuEngineTest, FastThunkHandlerRunsInHookAndRedirects) {
+    auto engine = EngineFixture::make();
+    ASSERT_NE(engine, nullptr);
+    auto& memory = engine->memory();
+    ASSERT_TRUE(memory.map(code_base, 0x100, MemoryPermission::Read | MemoryPermission::Write | MemoryPermission::Execute, "code"));
+    ASSERT_TRUE(memory.map(GuestPtr{stack_base.value}, 0x1000, MemoryPermission::Read | MemoryPermission::Write, "stack"));
+
+    // movs r0,#7 ; bl thunk ; nop-loop. thunk body: movs r0,#99 ; bx lr —
+    // if the redirect loses, r0 ends up 99; correct fast path yields 111.
+    // bl encoding (thumb): target = (instr + 4) + imm32, imm32/2 split
+    // imm10:imm11 with S=0,J1=1,J2=1 for small positive offsets.
+    const std::uint32_t bl_at = code_base.value + 2;
+    const std::uint32_t thunk_at = code_base.value + 0x40;
+    const std::uint32_t imm32 = thunk_at - (bl_at + 4);
+    const std::uint32_t imm11 = (imm32 >> 1) & 0x7ff;
+    const std::uint16_t first = 0xf000;
+    const std::uint16_t second = static_cast<std::uint16_t>(0xf800 | imm11);
+    std::array<std::byte, 0x50> code{};
+    code[0] = std::byte{0x07}; code[1] = std::byte{0x20};  // movs r0,#7
+    code[2] = std::byte{static_cast<std::uint8_t>(first & 0xff)};
+    code[3] = std::byte{static_cast<std::uint8_t>(first >> 8)};
+    code[4] = std::byte{static_cast<std::uint8_t>(second & 0xff)};
+    code[5] = std::byte{static_cast<std::uint8_t>(second >> 8)};
+    code[6] = std::byte{0x00}; code[7] = std::byte{0xbf};  // nop
+    code[8] = std::byte{0xfd}; code[9] = std::byte{0xe7};  // b -4 (nop loop)
+    code[0x40] = std::byte{0x63}; code[0x41] = std::byte{0x20};  // thunk: movs r0,#99
+    code[0x42] = std::byte{0x70}; code[0x43] = std::byte{0x47};  // bx lr
+    ASSERT_TRUE(memory.write(code_base, code));
+
+    const std::uint32_t thunk_window = 0x200;
+    ASSERT_TRUE(engine->set_api_thunk_region(GuestPtr{code_base.value + 0x40}, thunk_window));
+
+    bool handler_called = false;
+    std::uint32_t seen_r0 = 0;
+    engine->set_fast_thunk_handler([&](const narval::ThunkFastRegs& regs) {
+        narval::FastThunkResult out;
+        handler_called = true;
+        seen_r0 = regs.r[0];
+        out.handled = true;
+        out.r0 = 111;
+        return out;
+    });
+
+    CpuContext context;
+    context.sp = stack_base.value + 0x800;
+    context.lr = stop_pc | 1u;
+    context.pc = code_base.value | 1u;
+    ASSERT_TRUE(engine->restore(context));
+
+    RunBudget budget;
+    budget.max_instructions = 40;
+    budget.stop_pc = stop_pc;
+    budget.has_stop_pc = true;
+    auto run = engine->run_slice(budget);
+    ASSERT_TRUE(run) << run.error().message;
+    EXPECT_TRUE(handler_called);
+    EXPECT_EQ(seen_r0, 7u);
+    // Execution must NOT have stopped at the thunk — the nop loop consumed
+    // the remaining budget.
+    EXPECT_NE(run.value().reason, RunStopReason::ApiThunkHit);
+    auto captured = engine->capture();
+    ASSERT_TRUE(captured);
+    EXPECT_EQ(captured.value().r[0], 111u) << "r0=99 means thunk body executed past redirect; r0=7 means no write-back";
+}
+
+TEST(UnicornCpuEngineTest, FastThunkFallbackStopsLikeClassicPath) {
+    auto engine = EngineFixture::make();
+    ASSERT_NE(engine, nullptr);
+    auto& memory = engine->memory();
+    ASSERT_TRUE(memory.map(code_base, 0x100, MemoryPermission::Read | MemoryPermission::Write | MemoryPermission::Execute, "code"));
+    ASSERT_TRUE(memory.map(GuestPtr{stack_base.value}, 0x1000, MemoryPermission::Read | MemoryPermission::Write, "stack"));
+
+    const std::uint32_t bl_at = code_base.value + 2;
+    const std::uint32_t thunk_at = code_base.value + 0x40;
+    const std::uint32_t imm32 = thunk_at - (bl_at + 4);
+    const std::uint32_t imm11 = (imm32 >> 1) & 0x7ff;
+    const std::uint16_t first = 0xf000;
+    const std::uint16_t second = static_cast<std::uint16_t>(0xf800 | imm11);
+    std::array<std::byte, 0x50> code{};
+    code[0] = std::byte{0x07}; code[1] = std::byte{0x20};
+    code[2] = std::byte{static_cast<std::uint8_t>(first & 0xff)};
+    code[3] = std::byte{static_cast<std::uint8_t>(first >> 8)};
+    code[4] = std::byte{static_cast<std::uint8_t>(second & 0xff)};
+    code[5] = std::byte{static_cast<std::uint8_t>(second >> 8)};
+    code[6] = std::byte{0x00}; code[7] = std::byte{0xbf};
+    code[8] = std::byte{0xfd}; code[9] = std::byte{0xe7};
+    code[0x40] = std::byte{0x70}; code[0x41] = std::byte{0x47};  // bx lr
+    ASSERT_TRUE(memory.write(code_base, code));
+
+    ASSERT_TRUE(engine->set_api_thunk_region(GuestPtr{code_base.value + 0x40}, 0x200));
+    engine->set_fast_thunk_handler([](const narval::ThunkFastRegs&) {
+        return narval::FastThunkResult{};  // handled=false — fall back
+    });
+
+    CpuContext context;
+    context.sp = stack_base.value + 0x800;
+    context.lr = stop_pc | 1u;
+    context.pc = code_base.value | 1u;
+    ASSERT_TRUE(engine->restore(context));
+
+    RunBudget budget;
+    budget.max_instructions = 40;
+    budget.stop_pc = stop_pc;
+    budget.has_stop_pc = true;
+    auto run = engine->run_slice(budget);
+    ASSERT_TRUE(run) << run.error().message;
+    EXPECT_EQ(run.value().reason, RunStopReason::ApiThunkHit);
+    EXPECT_EQ(run.value().pc & ~1u, thunk_at);
+}

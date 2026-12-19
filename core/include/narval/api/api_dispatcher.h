@@ -55,6 +55,14 @@ public:
     const ApiHandler* handler_for(const std::string& name) const;
     void set_trace_sink(ApiTraceSink sink);
 
+    // Cache-sharing lookup without invocation: the in-hook fast path decides
+    // eligibility on the symbol name before committing to a dispatch. Null
+    // when the address is not a known thunk — same scan-then-cache semantics
+    // as dispatch itself, so a peek warms the entry the dispatch then reuses.
+    const std::string* peek_placement_name(
+        const ApiImportLayoutPlan& imports,
+        GuestPtr thunk_pc) const;
+
     Result<ApiDispatchOutcome> dispatch(
         const ApiImportLayoutPlan& imports,
         GuestPtr thunk_pc,

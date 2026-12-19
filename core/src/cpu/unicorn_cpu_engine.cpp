@@ -1,5 +1,7 @@
 #include <narval/cpu/unicorn_cpu_engine.h>
 
+#include <functional>
+
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -358,6 +360,14 @@ struct UnicornCpuEngine::Impl {
     uc_hook mem_invalid_hook_handle = 0;
     GuestPtr api_thunk_base{0};
     std::size_t api_thunk_size = 0;
+    FastThunkHandler fast_handler;
+    // Execution generation: incremented on every uc_emu_start. capture()
+    // stamps it into the context; restore() compares a baseline capture's
+    // generation against the current one — a mismatch means nested guest
+    // execution (a synchronous callback inside a handler) disturbed qemu
+    // state between capture and restore, so the diff baseline is void and
+    // the write must be full.
+    std::uint64_t generation = 0;
     // Debug watchpoint (NARVAL_WATCH_ADDR): fires on every write into the
     // watched 4-byte window, printing the writing pc and value.
     uc_hook watch_hook_handle = 0;
@@ -477,9 +487,34 @@ void UnicornCpuEngine::code_hook(uc_engine* uc, std::uint64_t address, std::uint
     if(impl->api_thunk_size != 0 &&
        address >= impl->api_thunk_base.value &&
        address < static_cast<std::uint64_t>(impl->api_thunk_base.value) + impl->api_thunk_size) {
-        impl->api_thunk_hit = true;
-        impl->api_thunk_hit_pc = static_cast<std::uint32_t>(address);
-        (void)uc_emu_stop(uc);
+        bool continue_running = false;
+        if(impl->fast_handler) {
+            // One batch crossing for the argument registers — the same
+            // io logic as the full capture, a fifth of its width and none
+            // of the fp bank.
+            constexpr uc_arm_reg read_ids[6] = {
+                UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
+                UC_ARM_REG_SP, UC_ARM_REG_LR};
+            ThunkFastRegs regs;
+            regs.thunk_pc = static_cast<std::uint32_t>(address);
+            void* read_ptrs[6] = {&regs.r[0], &regs.r[1], &regs.r[2], &regs.r[3], &regs.sp, &regs.lr};
+            int ids[6] = {read_ids[0], read_ids[1], read_ids[2], read_ids[3], read_ids[4], read_ids[5]};
+            if(uc_reg_read_batch(uc, ids, read_ptrs, 6) == UC_ERR_OK) {
+                FastThunkResult result = impl->fast_handler(regs);
+                if(result.handled) {
+                    std::uint32_t pc = result.handled ? (regs.lr | 1u) : 0;
+                    uc_reg_write(uc, UC_ARM_REG_R0, &result.r0);
+                    if(result.has_r1) uc_reg_write(uc, UC_ARM_REG_R1, &result.r1);
+                    uc_reg_write(uc, UC_ARM_REG_PC, &pc);
+                    continue_running = true;
+                }
+            }
+        }
+        if(!continue_running) {
+            impl->api_thunk_hit = true;
+            impl->api_thunk_hit_pc = static_cast<std::uint32_t>(address);
+            (void)uc_emu_stop(uc);
+        }
     }
 }
 
@@ -615,7 +650,9 @@ Result<void> UnicornCpuEngine::restore(const CpuContext& context, const CpuConte
     // the widest crossing of the cycle — almost never differs, because api
     // handlers read fp argument registers but essentially never write fp
     // state. Context switches pass no baseline and keep the full write.
-    const bool selective = baseline != nullptr;
+    const bool selective = baseline != nullptr &&
+        baseline->engine_generation != 0 &&
+        baseline->engine_generation == impl_->generation;
     const std::uint32_t pc = context.pc & ~1u;
     const std::array<std::uint32_t, 5> core_values{
         context.sp, context.lr, pc, context.cpsr, context.fpscr};
@@ -674,6 +711,7 @@ Result<void> UnicornCpuEngine::restore(const CpuContext& context, const CpuConte
 
 Result<CpuContext> UnicornCpuEngine::capture() const {
     CpuContext context;
+    context.engine_generation = impl_->generation;
     std::array<int, 13 + 5> read_regs{};
     std::array<void*, 13 + 5> read_vals{};
     for(std::size_t i = 0; i < context.r.size(); ++i) {
@@ -710,6 +748,10 @@ Result<CpuContext> UnicornCpuEngine::capture() const {
     return Result<CpuContext>::success(std::move(context));
 }
 
+void UnicornCpuEngine::set_fast_thunk_handler(FastThunkHandler handler) {
+    impl_->fast_handler = std::move(handler);
+}
+
 Result<RunOutcome> UnicornCpuEngine::run_slice(RunBudget budget) {
     if(budget.max_instructions == 0) {
         return Result<RunOutcome>::failure(
@@ -732,6 +774,7 @@ Result<RunOutcome> UnicornCpuEngine::run_slice(RunBudget budget) {
     impl_->mem_fault_address = 0;
 
     const std::uint32_t stop_pc = budget.stop_pc & ~1u;
+    ++impl_->generation;
     error = uc_emu_start(
         impl_->uc,
         start_pc | 1u,

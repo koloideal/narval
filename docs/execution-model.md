@@ -87,7 +87,7 @@ aesthetic — see the next section. Consequences:
 - the stop happens *before* the budget-crossing instruction executes, so a
   resumed context never re-executes or skips anything.
 
-### Register capture/restore is batched
+### Register capture/restore is batched — and mostly skipped
 
 Every API dispatch and every context switch captures or restores the full
 register file. Naively that is ~100 individual qemu register operations per
@@ -95,9 +95,54 @@ dispatch cycle (r0-r15, xpsr, fp registers, in each direction). The engine
 uses `uc_reg_read_batch`/`uc_reg_write_batch` — four batch calls per cycle
 (core + fp, each direction). Measured on the io-heavy reference workload
 (mode7_demo, ~2800 `storage_file_read` calls per slice): −16% wall time.
-The residual dispatch cost — the emu stop/start cycle itself, memory
-sync, service logic — is the architectural price of HLE and is documented
-as a known optimization frontier, not a bug.
+
+Restore is additionally **selective**: qemu state persists across
+`uc_emu_start`/`uc_emu_stop`, so when the caller passes the capture taken at
+dispatch entry as a baseline, restore writes back only the registers the
+handler actually changed — typically just r0. The fp bank, the widest
+crossing of the cycle, almost never differs and its write batch is skipped
+entirely. Context switches pass no baseline and keep the full write.
+
+### In-hook fast dispatch
+
+The stop/start cycle itself was the residual cost the paragraph above used
+to call architectural — it isn't. The unicorn semantics that make it
+avoidable are pinned by `tests/test_hook_pc_redirect_probe.cpp`: a pc write
+inside `UC_HOOK_CODE` wins over the remaining instructions of the current
+translation block (when written with the thumb bit set), so execution can
+be redirected to `lr` from inside the hook and the thunk body never runs.
+
+For allowlisted APIs the handler therefore runs **inside the hook**: the
+engine batch-reads only r0-r3/sp/lr, the session builds the invocation on a
+scratch context, the handler completes, r0 (and r1 for u64 results) is
+written back, `pc = lr|1` — no `uc_emu_stop`, no full capture/restore, no
+context copy. Measured (Release build, `narval bench`): mode7_demo 5.1 →
+10.4M insn/s, tetris pumps 2427 → 4542/s.
+
+Eligibility is conservative and explicit (`fast_eligible` in
+`runtime_session.cpp`): integer-only arguments (the fp argument registers
+are not captured in-hook, which is why printf-family is excluded — `%f`
+would silently print zeros), no synchronous guest re-invocation, no writes
+to registers beyond the r0/r1 result pair. **Blocking is not a disqualifier**:
+when a fast-path handler arms a wait, the hook falls back to the classic
+stop — the outcome travels in a session slot (`pending_fast_outcome_`) so
+the handler never runs twice, and the wake bookkeeping is identical. The
+slot is race-free by construction: emulation stops immediately after it is
+filled, so no other dispatch can interleave.
+
+The classic path remains for everything else — the stop/start cost there is
+the measured price of correctness for handlers with fuller contracts.
+
+### Bench discipline
+
+`narval bench <fap> [seconds]` measures wall-clock throughput in a tight
+pump loop (slice-scaled instruction counting masks real throughput) and
+honors `NARVAL_INPUT_SCRIPT` — menu-bound renderers only reach their hot
+paths after navigation, so keyless benchmarks measure the wrong workload.
+The `NARVAL_PERF` per-dispatch chrono instrumentation distorts Release
+builds heavily (observer effect at hundreds of thousands of dispatches per
+second); trust only the bench line. And measure in a Release tree only —
+Debug qemu translation is ~7x slower, see development.md.
 
 ## 3. The instruction-hook cost investigation
 

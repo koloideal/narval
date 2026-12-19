@@ -66,6 +66,37 @@ void ApiDispatcher::set_trace_sink(ApiTraceSink sink) {
     trace_sink_ = std::move(sink);
 }
 
+const std::string* ApiDispatcher::peek_placement_name(
+    const ApiImportLayoutPlan& imports,
+    GuestPtr thunk_pc) const {
+    const std::uint32_t key = thunk_pc.value & ~1u;
+    auto cached = lookup_cache_.find(key);
+    if(cached != lookup_cache_.end()) return &cached->second.placement.name;
+    const ApiImportPlacement* placement = nullptr;
+    for(const auto& candidate : imports.placements) {
+        if(candidate.kind == ApiSymbolKind::Function &&
+           (candidate.resolved_address.value & ~1u) == key) {
+            placement = &candidate;
+            break;
+        }
+    }
+    const ApiHandler* synthetic_handler = nullptr;
+    if(placement == nullptr) {
+        for(const auto& entry : synthetic_thunks_) {
+            if((entry.placement.resolved_address.value & ~1u) == key) {
+                placement = &entry.placement;
+                synthetic_handler = &entry.handler;
+                break;
+            }
+        }
+    }
+    if(placement == nullptr) return nullptr;
+    LookupEntry entry;
+    entry.placement = *placement;
+    entry.synthetic_handler = synthetic_handler;
+    return &lookup_cache_.emplace(key, std::move(entry)).first->second.placement.name;
+}
+
 Result<ApiDispatchOutcome> ApiDispatcher::dispatch(
     const ApiImportLayoutPlan& imports,
     GuestPtr thunk_pc,
