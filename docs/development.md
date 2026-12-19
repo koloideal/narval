@@ -121,6 +121,19 @@ Verified inventory, grouped by purpose:
 | `NARVAL_TRACE_FILEBROWSER` | file browser flows |
 | `NARVAL_TRACE_NFC` | nfc service internals |
 
+**Performance measurement**
+| Tool | Effect |
+|---|---|
+| `narval bench <fap> [seconds]` | wall-clock throughput benchmark: tight pump loop, reports insn/s and pumps/s. The only honest way to compare perf changes — slice-scaled instruction counting masks real throughput. |
+| `NARVAL_PERF` | per-window breakdown: pump time distribution (work/threads/main) — note the per-dispatch chrono instrumentation in execute_context distorts release builds heavily (observer effect), trust only the bench line. |
+
+**Build type warning**: the default dev build (`build/unicorn` without an explicit
+`CMAKE_BUILD_TYPE`) is Debug — qemu/unicorn translation is ~7x slower than
+Release (mode7_demo measured 0.66M vs 4.4M insn/s). Perf measurements are only
+meaningful against a Release tree (`cmake -B build/release -DCMAKE_BUILD_TYPE=Release`);
+behavioral scans are unaffected either way. The release APKs are NOT affected —
+AGP builds native code optimized for the release variant.
+
 **Watchpoints**
 | Variable | Effect |
 |---|---|

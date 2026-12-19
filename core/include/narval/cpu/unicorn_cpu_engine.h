@@ -18,7 +18,7 @@ public:
 
     GuestMemory& memory();
 
-    Result<void> restore(const CpuContext& context) override;
+    Result<void> restore(const CpuContext& context, const CpuContext* baseline = nullptr) override;
     Result<CpuContext> capture() const override;
     Result<RunOutcome> run_slice(RunBudget budget) override;
     Result<void> set_api_thunk_region(GuestPtr base, std::size_t size) override;

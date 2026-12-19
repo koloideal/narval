@@ -161,6 +161,7 @@ if(BUILD_TESTING)
         tests/test_queue_satisfaction.cpp
         tests/test_scheduler.cpp
         tests/test_unicorn_cpu_engine.cpp
+        tests/test_hook_pc_redirect_probe.cpp
         tests/test_host_sync_invoker.cpp
         tests/test_firmware_api_batch.cpp
         tests/test_plugin_manager.cpp

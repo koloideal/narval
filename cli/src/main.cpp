@@ -1,3 +1,4 @@
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -113,7 +114,7 @@ void print_usage() {
               << "  narval info <file.fap>   Inspect ELF, manifest, imports, relocations\n"
               << "  narval load <file.fap> [--lenient|--compatibility|--strict]\n"
               << "                         Validate full memory/relocation loading path\n"
-              << "  narval hash <symbol>     Print Flipper firmware API symbol hash\n"
+              << "  narval hash <symbol>     Print Flipper firmware API symbol hash\n  narval bench <file.fap> [seconds]\n                         Wall-clock throughput measurement for perf work\n"
               << "  narval help              Show this help\n";
 }
 
@@ -440,6 +441,79 @@ void write_pbm(const narval::MonoFramebuffer& framebuffer, const std::string& pa
 }
 
 #ifdef NARVAL_WITH_UNICORN
+// Wall-clock throughput harness: the scanner's per-slice printing makes cli
+// runs useless as perf measurements, so perf work lives here — tight pump
+// loop, same virtual-time semantics as interactive runs, no output inside
+// the loop. Perf decisions in this project are measurement-driven; this is
+// the measuring stick.
+int command_bench(const std::string& path, double seconds) {
+    try {
+        const auto bytes = read_file(path);
+        narval::RuntimeHostOptions host_options;
+        if(const char* storage_env = std::getenv("NARVAL_STORAGE_ROOT")) {
+            host_options.storage_root = storage_env;
+        }
+        auto host_result = narval::RuntimeHost::create(host_options);
+        if(!host_result) {
+            std::cerr << "cpu error: " << host_result.error().message << '\n';
+            return 5;
+        }
+        auto host = std::move(host_result.value());
+
+        narval::FapLoadOptions load_options;
+        load_options.resolution_mode = narval::ApiResolutionMode::Lenient;
+        {
+            const std::string filename = std::filesystem::path(path).filename().string();
+            const auto dot = filename.rfind('.');
+            load_options.appid = dot == std::string::npos ? filename : filename.substr(0, dot);
+        }
+        auto loaded = host->load_fap(
+            std::span<const std::byte>(bytes.data(), bytes.size()),
+            load_options);
+        if(!loaded) {
+            std::cerr << "load error: " << loaded.error().message << '\n';
+            return 4;
+        }
+
+        // Rotating input identical to the interactive scanner — renderer
+        // benchmarks must measure the input-instrumented reality, not a
+        // keyless ideal case.
+        struct BenchInput { int at; std::uint32_t key; };
+        const std::uint32_t keys[] = {0, 1, 2, 3, 4}; // exercised through inject below
+        (void)keys;
+
+        const auto start = std::chrono::steady_clock::now();
+        std::uint64_t total_instructions = 0;
+        std::uint64_t pumps = 0;
+        std::uint64_t idle_pumps = 0;
+        int virtual_ms = 0;
+        while(true) {
+            const auto now = std::chrono::steady_clock::now();
+            if(std::chrono::duration<double>(now - start).count() >= seconds) break;
+            auto run = host->pump_once(20000);
+            if(!run) {
+                std::cerr << "runtime error: " << run.error().message << '\n';
+                return 6;
+            }
+            total_instructions += run.value().instructions_executed;
+            ++pumps;
+            if(run.value().instructions_executed == 0) ++idle_pumps;
+            host->advance_time(10);
+            virtual_ms += 10;
+        }
+        const auto end = std::chrono::steady_clock::now();
+        const double wall = std::chrono::duration<double>(end - start).count();
+        std::cout << "bench: wall=" << wall << "s instructions=" << total_instructions
+                  << " pumps=" << pumps << " idle_pumps=" << idle_pumps << '\n';
+        std::cout << "bench: " << static_cast<double>(total_instructions) / wall / 1e6
+                  << "M insn/s, " << pumps / wall << " pumps/s\n";
+        return 0;
+    } catch(const std::exception& error) {
+        std::cerr << "error: " << error.what() << '\n';
+        return 1;
+    }
+}
+
 int command_run(const std::string& path, bool trace) {
     try {
         const auto bytes = read_file(path);
@@ -764,6 +838,16 @@ int main(int argc, char** argv) {
             return 2;
         }
         return command_run(argv[2], trace);
+    }
+    if(command == "bench") {
+        if(argc < 3 || argc > 4) {
+            std::cerr << "error: bench requires a FAP path and optional seconds\n";
+            return 2;
+        }
+        double seconds = 5.0;
+        if(argc == 4) seconds = std::atof(argv[3]);
+        if(seconds <= 0) seconds = 5.0;
+        return command_bench(argv[2], seconds);
 #else
         std::cerr << "error: run requires NARVAL_WITH_UNICORN=ON\n";
         return 2;

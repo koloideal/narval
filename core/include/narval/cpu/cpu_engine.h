@@ -39,7 +39,11 @@ class CpuEngine {
 public:
     virtual ~CpuEngine() = default;
 
-    virtual Result<void> restore(const CpuContext& context) = 0;
+    // baseline, when non-null, is the state qemu already holds (the capture
+    // taken at dispatch entry): implementations may skip writing registers
+    // whose values match it. Context switches must pass nullptr — guest
+    // execution invalidates any earlier snapshot wholesale.
+    virtual Result<void> restore(const CpuContext& context, const CpuContext* baseline = nullptr) = 0;
     virtual Result<CpuContext> capture() const = 0;
     virtual Result<RunOutcome> run_slice(RunBudget budget) = 0;
     virtual Result<void> set_api_thunk_region(GuestPtr base, std::size_t size) = 0;

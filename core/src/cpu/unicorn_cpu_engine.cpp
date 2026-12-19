@@ -600,39 +600,74 @@ GuestMemory& UnicornCpuEngine::memory() {
     return *impl_->memory;
 }
 
-Result<void> UnicornCpuEngine::restore(const CpuContext& context) {
+Result<void> UnicornCpuEngine::restore(const CpuContext& context, const CpuContext* baseline) {
     // Batched register io: each individual uc_reg_read/write crosses into
     // qemu with its own locking and dispatch, and a capture/restore pair is
     // ~100 crossings — measured as the dominant per-api-call cost for
     // io-heavy apps streaming assets through thousands of tiny storage reads
     // per frame (mode7_demo: ~2800 storage_file_read per slice). One batch
     // call per bank collapses the fixed cost to a single crossing.
+    //
+    // Selective write-back: when the caller knows which state qemu already
+    // holds (baseline — the capture taken at dispatch entry), only the
+    // registers a handler actually changed cross the boundary at all. The
+    // common dispatch writes back exactly r0; the fp bank — whose batch is
+    // the widest crossing of the cycle — almost never differs, because api
+    // handlers read fp argument registers but essentially never write fp
+    // state. Context switches pass no baseline and keep the full write.
+    const bool selective = baseline != nullptr;
     const std::uint32_t pc = context.pc & ~1u;
+    const std::array<std::uint32_t, 5> core_values{
+        context.sp, context.lr, pc, context.cpsr, context.fpscr};
+    std::array<std::uint32_t, 5> base_core{};
+    if(selective) {
+        base_core = {baseline->sp, baseline->lr, baseline->pc & ~1u, baseline->cpsr, baseline->fpscr};
+    }
+
     std::array<int, 13 + 5> write_regs{};
     std::array<void*, 13 + 5> write_vals{};
-    std::array<std::uint32_t, 5> core_values{
-        context.sp, context.lr, pc, context.cpsr, context.fpscr};
+    std::size_t write_count = 0;
+    // Values must outlive the batch call — the diffed subsets are copied
+    // into this scratch because context.r entries are already stable
+    // lvalues, but core_values is a local either way.
+    std::array<std::uint32_t, 13 + 5> scratch{};
     for(std::size_t i = 0; i < context.r.size(); ++i) {
-        write_regs[i] = general_registers[i];
-        write_vals[i] = const_cast<std::uint32_t*>(&context.r[i]);
+        if(selective && context.r[i] == baseline->r[i]) continue;
+        scratch[write_count] = context.r[i];
+        write_regs[write_count] = general_registers[i];
+        write_vals[write_count] = &scratch[write_count];
+        ++write_count;
     }
     for(std::size_t i = 0; i < 5; ++i) {
-        write_regs[13 + i] = core_register_ids[i];
-        write_vals[13 + i] = &core_values[i];
+        if(selective && core_values[i] == base_core[i]) continue;
+        scratch[write_count] = core_values[i];
+        write_regs[write_count] = core_register_ids[i];
+        write_vals[write_count] = &scratch[write_count];
+        ++write_count;
     }
-    uc_err error = uc_reg_write_batch(
-        impl_->uc, write_regs.data(), write_vals.data(), static_cast<int>(write_regs.size()));
-    if(error != UC_ERR_OK) return Result<void>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_write_batch(core)", error));
+    if(write_count != 0) {
+        uc_err error = uc_reg_write_batch(
+            impl_->uc, write_regs.data(), write_vals.data(), static_cast<int>(write_count));
+        if(error != UC_ERR_OK) return Result<void>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_write_batch(core)", error));
+    }
 
-    std::array<int, 32> fp_regs{};
-    std::array<void*, 32> fp_vals{};
-    for(std::size_t i = 0; i < context.s.size(); ++i) {
-        fp_regs[i] = fp_register(i);
-        fp_vals[i] = const_cast<std::uint32_t*>(&context.s[i]);
+    bool fp_differs = !selective;
+    if(selective) {
+        for(std::size_t i = 0; i < context.s.size(); ++i) {
+            if(context.s[i] != baseline->s[i]) { fp_differs = true; break; }
+        }
     }
-    error = uc_reg_write_batch(
-        impl_->uc, fp_regs.data(), fp_vals.data(), static_cast<int>(context.s.size()));
-    if(error != UC_ERR_OK) return Result<void>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_write_batch(fp)", error));
+    if(fp_differs) {
+        std::array<int, 32> fp_regs{};
+        std::array<void*, 32> fp_vals{};
+        for(std::size_t i = 0; i < context.s.size(); ++i) {
+            fp_regs[i] = fp_register(i);
+            fp_vals[i] = const_cast<std::uint32_t*>(&context.s[i]);
+        }
+        uc_err error = uc_reg_write_batch(
+            impl_->uc, fp_regs.data(), fp_vals.data(), static_cast<int>(context.s.size()));
+        if(error != UC_ERR_OK) return Result<void>::failure(unicorn_error(ErrorCode::IoFailure, "uc_reg_write_batch(fp)", error));
+    }
 
     return Result<void>::success();
 }

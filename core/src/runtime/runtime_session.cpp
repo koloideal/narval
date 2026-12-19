@@ -1,4 +1,5 @@
 #include <narval/runtime/runtime_session.h>
+#include <chrono>
 
 #include <algorithm>
 #include <sstream>
@@ -195,20 +196,67 @@ Result<RuntimeSliceResult> RuntimeSession::execute_context(CpuContext& context, 
     std::uint64_t executed_total = 0;
     trail_record("exec", context);
 
+    // emu-vs-host decomposition behind NARVAL_PERF: the answer decides whether
+    // optimization effort belongs in emulation throughput or in the dispatch
+    // machinery around it.
+    static const bool perf_trace = std::getenv("NARVAL_PERF") != nullptr;
+    static double perf_emu_ms = 0, perf_host_ms = 0;
+    static std::uint64_t perf_dispatches = 0;
+    static std::chrono::steady_clock::time_point perf_window = std::chrono::steady_clock::now();
+
+    static double perf_regops_ms = 0, perf_dispatch_ms = 0;
+    // Post-capture pre-dispatch register snapshot: at the next iteration's
+    // restore, qemu still holds exactly this state (nothing but the dispatch
+    // ran in between, and dispatches mutate only the context copy) — the
+    // engine diffs against it and skips unchanged registers. Reset on any
+    // path where execution doesn't immediately continue the same context.
+    std::optional<CpuContext> dispatch_baseline;
     while(remaining != 0) {
-        auto restored = cpu_->restore(context);
+        const auto iter_t0 = perf_trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        double iter_emu_ms = 0;
+        double iter_reg_ms = 0;
+        (void)iter_emu_ms;
+        if(perf_trace && perf_dispatches != 0 &&
+           std::chrono::duration<double>(std::chrono::steady_clock::now() - perf_window).count() >= 5.0) {
+            const double host_only = perf_host_ms - perf_emu_ms;
+            fprintf(stderr,
+                "[perf-exec] emu=%.0fms host-dispatch=%.0fms dispatches=%llu host/dispatch=%.1fus regops/dispatch=%.1fus service/dispatch=%.1fus\n",
+                perf_emu_ms, host_only, static_cast<unsigned long long>(perf_dispatches),
+                perf_dispatches ? host_only * 1000.0 / perf_dispatches : 0.0,
+                perf_dispatches ? perf_regops_ms * 1000.0 / perf_dispatches : 0.0,
+                perf_dispatches ? perf_dispatch_ms * 1000.0 / perf_dispatches : 0.0);
+            perf_regops_ms = perf_dispatch_ms = 0;
+            perf_emu_ms = perf_host_ms = 0;
+            perf_dispatches = 0;
+            perf_window = std::chrono::steady_clock::now();
+        }
+        const auto reg_t0 = perf_trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        auto restored = cpu_->restore(context, dispatch_baseline ? &*dispatch_baseline : nullptr);
         if(!restored) return Result<RuntimeSliceResult>::failure(restored.error());
+        dispatch_baseline.reset();
+        if(perf_trace) iter_reg_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - reg_t0).count();
 
         RunBudget budget;
         budget.max_instructions = remaining;
         budget.stop_pc = memory_options_.magic_return_pc;
         budget.has_stop_pc = true;
+        const auto emu_t0 = perf_trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         auto run = cpu_->run_slice(budget);
+        if(perf_trace) {
+            const double emu_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - emu_t0).count();
+            perf_emu_ms += emu_ms;
+            iter_emu_ms += emu_ms;
+        }
         if(!run) return Result<RuntimeSliceResult>::failure(run.error());
 
+        const auto cap_t0 = perf_trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         auto captured = cpu_->capture();
+        if(perf_trace) iter_reg_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cap_t0).count();
         if(!captured) return Result<RuntimeSliceResult>::failure(captured.error());
         context = captured.value();
+        if(run.value().reason == RunStopReason::ApiThunkHit) {
+            dispatch_baseline = context;
+        }
         executed_total += run.value().instructions_executed;
         if(run.value().instructions_executed <= remaining) {
             remaining -= run.value().instructions_executed;
@@ -274,23 +322,34 @@ Result<RuntimeSliceResult> RuntimeSession::execute_context(CpuContext& context, 
             }
         }
 
-        for(const auto& placement : image_.api_import_plan.placements) {
-            const std::uint32_t even = placement.resolved_address.value & ~1u;
-            if(even == (run.value().pc & ~1u)) {
-                trail_record("api " + placement.name, context);
-                break;
-            }
+        if(perf_trace) {
+            ++perf_dispatches;
+            perf_regops_ms += iter_reg_ms;
         }
+        const auto disp_t0 = perf_trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         auto dispatched = dispatcher_->dispatch(
             image_.api_import_plan,
             GuestPtr{run.value().pc},
             context,
             *memory_);
         if(!dispatched) return Result<RuntimeSliceResult>::failure(dispatched.error());
+        // The dispatch resolved the placement through its cache — recording
+        // the trail from the outcome is what keeps this loop free of the
+        // per-dispatch placement scan the cache replaced.
+        if(dispatched.value().placement_name != nullptr) {
+            trail_record(*dispatched.value().placement_name, context);
+        }
         if(trace_api_enabled() && std::getenv("NARVAL_TRACE_RESULTS") != nullptr) {
             fprintf(stderr, "  -> r0=%08x\n", context.r[0]);
         }
 
+        if(perf_trace) {
+            const double iter_total = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - iter_t0).count();
+            perf_host_ms += iter_total - iter_emu_ms;
+        }
+        if(perf_trace) {
+            perf_dispatch_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - disp_t0).count();
+        }
         if(dispatched.value().block_requested) {
             result.status = RuntimeSliceStatus::Blocked;
             result.instructions_executed = executed_total;

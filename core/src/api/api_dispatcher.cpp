@@ -71,29 +71,39 @@ Result<ApiDispatchOutcome> ApiDispatcher::dispatch(
     GuestPtr thunk_pc,
     CpuContext& cpu,
     GuestMemory& memory) const {
-    const ApiImportPlacement* placement = nullptr;
-    for(const auto& candidate : imports.placements) {
-        if(candidate.kind == ApiSymbolKind::Function &&
-           (candidate.resolved_address.value & ~1u) == thunk_pc.value) {
-            placement = &candidate;
-            break;
-        }
-    }
-    const ApiHandler* synthetic_handler = nullptr;
-    if(placement == nullptr) {
-        for(const auto& entry : synthetic_thunks_) {
-            if((entry.placement.resolved_address.value & ~1u) == thunk_pc.value) {
-                placement = &entry.placement;
-                synthetic_handler = &entry.handler;
+    const std::uint32_t key = thunk_pc.value & ~1u;
+    auto cached = lookup_cache_.find(key);
+    if(cached == lookup_cache_.end()) {
+        const ApiImportPlacement* placement = nullptr;
+        for(const auto& candidate : imports.placements) {
+            if(candidate.kind == ApiSymbolKind::Function &&
+               (candidate.resolved_address.value & ~1u) == key) {
+                placement = &candidate;
                 break;
             }
         }
+        const ApiHandler* synthetic_handler = nullptr;
+        if(placement == nullptr) {
+            for(const auto& entry : synthetic_thunks_) {
+                if((entry.placement.resolved_address.value & ~1u) == key) {
+                    placement = &entry.placement;
+                    synthetic_handler = &entry.handler;
+                    break;
+                }
+            }
+        }
+        if(placement == nullptr) {
+            return Result<ApiDispatchOutcome>::failure(Error::make(
+                ErrorCode::NotFound,
+                "API thunk hit is not associated with an import"));
+        }
+        LookupEntry entry;
+        entry.placement = *placement;
+        entry.synthetic_handler = synthetic_handler;
+        cached = lookup_cache_.emplace(key, std::move(entry)).first;
     }
-    if(placement == nullptr) {
-        return Result<ApiDispatchOutcome>::failure(Error::make(
-            ErrorCode::NotFound,
-            "API thunk hit is not associated with an import"));
-    }
+    const ApiImportPlacement* placement = &cached->second.placement;
+    const ApiHandler* synthetic_handler = cached->second.synthetic_handler;
 
     if(trace_sink_) {
         trace_sink_(ApiTraceEvent{
@@ -130,6 +140,7 @@ Result<ApiDispatchOutcome> ApiDispatcher::dispatch(
         invocation.block_requested(),
         invocation.wait(),
         invocation.result_when_woken(),
+        &cached->second.placement.name,
     });
 }
 

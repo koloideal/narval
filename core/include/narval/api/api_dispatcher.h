@@ -28,6 +28,10 @@ struct ApiDispatchOutcome {
     bool block_requested = false;
     std::optional<WaitDescriptor> wait;
     std::uint32_t result_when_woken = 0;
+    // Points into the dispatcher's lookup cache — stable for the session
+    // lifetime, null when the thunk resolved to nothing. Exists so callers
+    // recording trails never rescan the placement list per dispatch.
+    const std::string* placement_name = nullptr;
 };
 
 using ApiTraceSink = std::function<void(const ApiTraceEvent&)>;
@@ -67,6 +71,19 @@ private:
     };
     // Stable storage: dispatch() hands out pointers into this deque.
     std::deque<SyntheticThunk> synthetic_thunks_;
+
+    // Per-address dispatch cache. The scans it replaces were the dominant
+    // cost of api-heavy workloads: every dispatch linearly scanned the
+    // image's placement list (hundreds of entries) — twice when counting
+    // the caller's own trail scan. Thunk addresses are unique across all
+    // windows by construction and never change post-load, so a first-hit
+    // insertion never invalidates; unordered_map node storage keeps the
+    // entry references stable across rehashing.
+    struct LookupEntry {
+        ApiImportPlacement placement;
+        const ApiHandler* synthetic_handler = nullptr;
+    };
+    mutable std::unordered_map<std::uint32_t, LookupEntry> lookup_cache_;
     std::uint32_t next_synthetic_thunk_ = 0x60010000;
 };
 

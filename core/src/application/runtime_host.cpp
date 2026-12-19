@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <narval/application/runtime_host.h>
 #include <narval/application/runtime_catalog.h>
 #include <narval/loader/fap_assets.h>
@@ -358,6 +359,34 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
     }
     std::uint64_t thread_instructions = 0;
 
+    // Phase timing accumulators behind NARVAL_PERF — perf decisions in this
+    // project are measurement-driven, and the pump is where wall time goes.
+    static const bool perf_trace = std::getenv("NARVAL_PERF") != nullptr;
+    static double perf_work_ms = 0, perf_threads_ms = 0, perf_main_ms = 0, perf_other_ms = 0;
+    static std::uint64_t perf_pumps = 0;
+    static std::chrono::steady_clock::time_point perf_last_report = std::chrono::steady_clock::now();
+    const auto perf_t0 = perf_trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    auto perf_now = [&]() { return std::chrono::steady_clock::now(); };
+    auto perf_ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    auto perf_report = [&]() {
+        if(!perf_trace) return;
+        ++perf_pumps;
+        const auto now = std::chrono::steady_clock::now();
+        if(std::chrono::duration<double>(now - perf_last_report).count() >= 5.0) {
+            const double total = perf_work_ms + perf_threads_ms + perf_main_ms + perf_other_ms;
+            fprintf(stderr,
+                "[perf] pumps=%llu work=%.0fms(%.0f%%) threads=%.0fms(%.0f%%) main=%.0fms(%.0f%%) other=%.0fms(%.0f%%)\n",
+                static_cast<unsigned long long>(perf_pumps),
+                perf_work_ms, total > 0 ? perf_work_ms * 100 / total : 0,
+                perf_threads_ms, total > 0 ? perf_threads_ms * 100 / total : 0,
+                perf_main_ms, total > 0 ? perf_main_ms * 100 / total : 0,
+                perf_other_ms, total > 0 ? perf_other_ms * 100 / total : 0);
+            perf_work_ms = perf_threads_ms = perf_main_ms = perf_other_ms = 0;
+            perf_pumps = 0;
+            perf_last_report = now;
+        }
+    };
+
     // Guest callbacks run first: they are the producers that can satisfy a
     // blocked main context (input events, timer expirations).
     bool callback_worked = false;
@@ -369,6 +398,8 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
         if(!pumped.value()) break;
         callback_worked = true;
     }
+    const auto perf_t1 = perf_now();
+    if(perf_trace) perf_work_ms += perf_ms(perf_t0, perf_t1);
 
     // Input/navigation callback results drive the view dispatcher state
     // machine before any wait satisfaction is evaluated.
@@ -434,6 +465,9 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
         }
     }
 
+    const auto perf_t2 = perf_now();
+    if(perf_trace) perf_threads_ms += perf_ms(perf_t1, perf_t2);
+
     // Continuation completion: if the main context is blocked, check whether
     // the wait is now satisfiable and resume it with the completion result.
     if(impl_->session->blocked() && impl_->furi) {
@@ -481,11 +515,15 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
         if(impl_->bt) impl_->bt->pump(impl_->engine->memory(), impl_->time_ms);
     }
 
+    const auto perf_t3 = perf_now();
+    if(perf_trace) perf_other_ms += perf_ms(perf_t2, perf_t3);
+
     if(impl_->session->blocked()) {
         result.status = RuntimeSliceStatus::Blocked;
         result.wait = impl_->session->blocked_wait();
         result.instructions_executed += thread_instructions;
         result.work_done = callback_worked || thread_instructions != 0;
+        if(perf_trace) { perf_main_ms += 0; perf_report(); }
         return Result<RuntimeSliceResult>::success(result);
     }
 
@@ -496,6 +534,10 @@ Result<RuntimeSliceResult> RuntimeHost::pump_once(std::uint64_t max_instructions
         result.instructions_executed != 0;
     result.instructions_executed += thread_instructions;
 
+    if(perf_trace) {
+        perf_main_ms += perf_ms(perf_t3, perf_now());
+        perf_report();
+    }
     if(result.status == RuntimeSliceStatus::Finished && !impl_->final_return_value) {
         impl_->final_return_value = result.return_value.value_or(0);
     }
