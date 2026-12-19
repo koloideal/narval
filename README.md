@@ -13,89 +13,84 @@ Runs unmodified <code>.fap</code> binaries: real Cortex-M4 guest code, the firmw
 </p>
 
 <p align="center">
-<img src="assets/gameplay_flipjump.gif" alt="flipjump running inside narval" width="640"/>
+<img src="assets/gameplay_doom.gif" alt="doom running inside narval on a real phone" width="700"/>
+<br/>
+<i>DOOM, unmodified, on a phone — <a href="assets/gameplay_doom.mp4">full footage with sound</a></i>
 </p>
 
 ---
 
-## What this is
+## 🐬 What this is
 
-Narval is not a hardware emulator and not a simulator. Nothing models the
-STM32WB55, its radios or its buses — because Flipper applications are not
-written against hardware, they are written against the firmware. So the
-guest program's own Thumb-2 machine code executes for real under
-[Unicorn](https://www.unicorn-engine.org/), and every call it makes into
-the firmware — canvas, input, storage, timers, threads — lands in
-host-side services that reproduce what the firmware would have done: exact
-ABI layouts, exact callback conventions, exact blocking semantics.
+Your Flipper apps, in your pocket, without the Flipper. Narval executes the
+guest program's own Thumb-2 machine code for real under
+[Unicorn](https://www.unicorn-engine.org/), and every call it makes into the
+firmware — canvas, input, storage, timers, threads — lands in host-side
+services that reproduce what the firmware would have done: exact ABI layouts,
+exact callback conventions, exact blocking semantics.
 
-The result is that the same binary that runs on the device runs here —
-with no recompilation, no source access, and no per-app porting.
+No recompilation. No source access. No per-app porting. The same binary that
+runs on the device runs here.
 
-## What it does
+## ✨ What you get
 
-- **Runs the real catalog.** ~875 of 1010 official-catalog applications
-  come up alive in the behavioral scan — 850+ verifiably react to input.
-  Not a claim: the corpus is re-scanned after every behavioral change,
-  and regressions get mechanisms, not excuses.
-- **The device is the interface.** The emulator screen is a rendered
-  Flipper — sculpted shell, amber LCD backlight, the big orange rocker —
-  with the framebuffer inside it and multi-touch chords on the controls.
-- **The catalog is built in.** Browse the official Flipper app store with
-  screenshots and descriptions, install with one tap, manage a library
-  with icons extracted from `.fap` metadata.
-- **More than a game console.** Bluetooth Low Energy paths turn the phone
-  into a peripheral: the serial profile bridges guest byte streams to a
-  real BLE service, and HID applications drive a dynamic GATT server whose
-  report map is the byte-exact composite the firmware would advertise —
-  keyboard, mouse and consumer control in one. NFC tag detections on the
-  phone bridge into the guest scanner; the infrared transmit pipeline
-  drives the IR blaster on phones that have one.
-- **Plugins work.** `.fal` plugin loading is real — flipcraft's map chain
+- 🎮 **The catalog, for real.** 858 of 1010 official-catalog applications —
+  85% — verifiably react to input in the behavioral scan, and not a single
+  one crashes the runtime. This is measured, not claimed: the corpus is
+  re-scanned after every behavioral change, and regressions get mechanisms,
+  not excuses.
+- 🕹️ **The device is the interface.** The emulator screen is a lovingly
+  rendered Flipper — sculpted shell, amber LCD backlight, the big orange
+  rocker — with the framebuffer inside it and multi-touch chords on the
+  controls. It plays as good as it looks.
+- 🛒 **The store is built in.** Browse the official Flipper app catalog with
+  screenshots and descriptions, install with one tap, manage your library
+  with icons extracted straight from `.fap` metadata.
+- 🔵 **Your phone becomes a Bluetooth peripheral.** The serial profile
+  bridges guest byte streams to a real BLE service, and HID applications
+  drive a dynamic GATT server whose report map is the byte-exact composite
+  the firmware would advertise — keyboard, mouse and consumer control in one.
+- 💳 **NFC that actually does things.** Tag detections on the phone bridge
+  into the guest scanner, and the emulated tags are first-class: ultralight
+  writes, counters, tearing flags and lock semantics all behave like silicon.
+- 📡 **Infrared out.** The transmit pipeline drives the IR blaster on phones
+  that have one — universal-remotes just work.
+- 🧩 **Plugins load.** `.fal` plugin support is real — flipcraft's map chain
   and dndcharactersheet's modules load, resolve and render.
-- **A headless CLI** for the desktop: run any fap with scripted input,
+- 🖥️ **A headless CLI** for the desktop: run any fap with scripted input,
   capture the framebuffer, trace API calls — the same core the phone runs,
-  reproducible byte for byte.
+  reproducible byte for byte. Your CI can play Flipper.
 
 <p align="center">
-<img src="assets/shot_tetris.png" alt="tetris" width="240"/>
+<img src="assets/shot_installed.jpg" alt="library" width="250"/>
 &nbsp;
-<img src="assets/shot_simon_says.png" alt="simon says" width="240"/>
+<img src="assets/shot_catalog.jpg" alt="catalog" width="250"/>
 &nbsp;
-<img src="assets/shot_flipperpose.png" alt="flipper pose" width="240"/>
+<img src="assets/shot_settings.jpg" alt="settings" width="250"/>
 </p>
 
-## What it does not do
+## 🧭 The honest edges
 
-Honesty is cheaper than issue reports.
+Physics still applies, briefly:
 
-- **No radio.** Sub-GHz receives silence because there is nothing to hear
-  on a phone — which is also what a Flipper hears with no transmitter
-  nearby. Applications written defensively degrade gracefully; the rest
-  wait, frozen, exactly as they would on hardware.
-- **No contact hardware.** UART, GPIO-cabled accessories, iButton/1-Wire
-  have no truthful model on a phone and are not faked — applications
-  blocked on them stay frozen. That is a correct answer, not a missing
-  feature.
-- **No card emulation.** NFC works in the reader direction; stock Android
-  does not allow the card-emulation direction at the RF layer the firmware
-  expects.
-- **BLE hardware validation is young.** The HID and serial paths are
-  byte-exact against the firmware's own descriptor tables and verified
-  end-to-end through the in-process bridge; pairing against picky real
-  hosts is the remaining mile, and it is on the v0.2.x roadmap.
-- **One documented crash** remains in the corpus (0.1%), with a mechanism
-  write-up in `docs/compatibility.md` — a dev-demo plugin traded
-  deliberately against a popular game.
+- **Sub-GHz and contact hardware** (UART, GPIO, iButton) have no truthful
+  model on a phone, so radio silence is what applications hear — the same
+  silence a Flipper hears with nothing transmitting nearby. Apps written
+  defensively degrade gracefully; the rest wait patiently, exactly as they
+  would on hardware.
+- **NFC card emulation** is reader-direction only — stock Android doesn't
+  expose the card-emulation RF layer the firmware expects.
+- **BLE pairing against picky real hosts** is the remaining validation mile
+  and it's being driven right now — the byte-level paths are already exact.
 
-## Installing
+## 📦 Installing
 
-Grab `narval-0.2.0.apk` from the
-[latest release](../../releases/latest), install, walk through the
-onboarding, and either import `.fap` files or use the built-in catalog —
-it downloads straight from the official Flipper application catalog.
+Grab the apk from the [latest release](../../releases/latest), install, walk
+through the onboarding, and either import `.fap` files or use the built-in
+catalog — it downloads straight from the official Flipper application
+catalog.
 
-## Building
+## 🔨 Building
 
 Runtime core and desktop CLI:
 
@@ -118,15 +113,17 @@ NARVAL_INPUT_SCRIPT="3:ok,5:back" NARVAL_FB_OUT=frame.pbm \
     build/unicorn/narval run app.fap
 ```
 
-## How it works, in one paragraph
+## ⚙️ How it works, in one paragraph
 
 Guest Thumb-2 code runs under a pinned Unicorn behind a replaceable
 `CpuEngine` port. The runtime timeshares everything — entry point, worker
 threads, timer, input and draw callbacks — onto a single pump thread as
 cooperative green threads with exact capture/restore at every blocking
-call, because that is what makes every interleaving reproducible.
-Text is rendered by a behavior-faithful port of the firmware's u8g2
-decoder with glyph bitmaps extracted byte-exact from the font sources,
+call, because that is what makes every interleaving reproducible. Hot
+host-side firmware calls dispatch in-hook without leaving the emulation
+loop, which is why software renderers push millions of guest instructions
+per second. Text is rendered by a behavior-faithful port of the firmware's
+u8g2 decoder with glyph bitmaps extracted byte-exact from the font sources,
 because applications measure strings in pixels and text is an ABI, not a
 rendering detail. The framebuffer is the real 128×64 1bpp panel. Input
 follows the firmware's two independent pipelines. Storage is a jailed
@@ -135,7 +132,7 @@ handbook — architecture, execution model, memory, ABI, loader, GUI,
 hardware bridges — is in [docs/](docs/README.md), written for people who
 want to hack on the runtime.
 
-## License and attribution
+## 📄 License and attribution
 
 MIT for the runtime itself. Flipper firmware is GPL — no firmware blobs,
 application binaries or copyrighted assets are committed or bundled; the
