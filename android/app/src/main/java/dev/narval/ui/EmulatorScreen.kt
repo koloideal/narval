@@ -415,7 +415,14 @@ fun EmulatorScreen(
         // Hit zones run slightly generous versus the drawn parts: the disc is
         // proportionally smaller after the geometry correction, and thumbs
         // are not cursors.
-        if (dist(x, y, l.backCx, l.backCy) <= l.backR * 1.6f) return PadZone.Back
+        // Priority order is load-bearing: the inflated zones overlap in the
+        // crescent between the disc's lower-right forgiveness ring and the
+        // back button, and a stolen press there is fatal — it reads as back
+        // and most apps exit instantly. The pad must win the overlap: a
+        // missed deliberate back is a harmless retry, a stolen direction is
+        // a dead session. The pad's own hit zone never reaches the visible
+        // back circle (250px vs 260px of clearance on a 2340px-wide screen),
+        // so deliberate back presses are unaffected.
         if (dist(x, y, l.padCx, l.padCy) <= l.okR * 1.15f) return PadZone.Ok
         if (dist(x, y, l.padCx, l.padCy) <= l.padR * 1.18f) {
             val dx = x - l.padCx
@@ -426,6 +433,7 @@ fun EmulatorScreen(
                 if (dy > 0) PadZone.Down else PadZone.Up
             }
         }
+        if (dist(x, y, l.backCx, l.backCy) <= l.backR * 1.6f) return PadZone.Back
         return PadZone.None
     }
 
